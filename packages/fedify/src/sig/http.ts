@@ -626,7 +626,7 @@ export function selectRequestSignature(
  * @returns The RFC 9421 algorithm identifier.
  */
 function getRfc9421SigningAlgorithm(
-  privateKey: CryptoKey,
+  privateKey: CryptoKeyLike,
 ): "rsa-v1_5-sha256" | "ed25519" {
   return privateKey.algorithm.name === "Ed25519"
     ? "ed25519"
