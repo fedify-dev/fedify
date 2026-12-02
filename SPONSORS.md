@@ -29,15 +29,15 @@ Sponsors
 Supporters
 ----------
 
-- [tkgka](https://app.xenon.social/)
 - [Blaine](https://opencollective.com/blaine)
+- [tkgka](https://app.xenon.social/)
 - [Erick González Aguilar](https://opencollective.com/erick-gonzalez-aguilar)
 - [Daniel Supernault](https://pixelfed.org/)
 
 Backers
 -------
 
-Encyclia, Robin Riley, box464, Evan Prodromou, taye, okin, yamanoku, malte, Rafael Goulart, Andy Piper
+Encyclia, Robin Riley, box464, Evan Prodromou, taye, malte, okin, yamanoku, Rafael Goulart, Andy Piper
 
 One-time donations
 ------------------
