@@ -1421,18 +1421,32 @@ federation.<span class="c-fn">setActorDispatcher</span>(
       </div>
     </section>
 
-    <!-- ======================== BACKED BY ========================== -->
-    <section class="lp-backer">
-      <p class="lp-backer-label">Backed by an investment from</p>
-      <a
-        class="lp-backer-link"
-        href="https://www.sovereign.tech/tech/fedify"
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label="Sovereign Tech Agency"
-      >
-        <span class="lp-backer-logo" aria-hidden="true" />
-      </a>
+    <!-- ==================== FUNDING AND SPONSORS =================== -->
+    <section class="lp-backer" aria-label="Project funding and CI sponsorship">
+      <div class="lp-backer-item">
+        <p class="lp-backer-label">Backed by investment from</p>
+        <a
+          class="lp-backer-link"
+          href="https://www.sovereign.tech/tech/fedify"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Sovereign Tech Agency"
+        >
+          <span class="lp-backer-logo lp-backer-logo-sovereign" aria-hidden="true" />
+        </a>
+      </div>
+      <div class="lp-backer-item">
+        <p class="lp-backer-label">CI powered by</p>
+        <a
+          class="lp-backer-link"
+          href="https://www.blacksmith.sh/"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Blacksmith"
+        >
+          <span class="lp-backer-logo lp-backer-logo-blacksmith" aria-hidden="true" />
+        </a>
+      </div>
     </section>
   </div>
 </template>
@@ -1633,7 +1647,6 @@ federation.<span class="c-fn">setActorDispatcher</span>(
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--vp-c-text-2);
-  opacity: 0.7;
 }
 .lp-runtimes .rt {
   display: inline-flex;
@@ -2503,9 +2516,19 @@ a.lp-stack-name::after {
 
 /* --------------------------- Backed by ------------------------- */
 .lp-backer {
-  padding: 2.75rem 24px 3.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1.75rem 3rem;
+  padding: 2.75rem 24px 6rem;
   text-align: center;
   border-top: 1px solid var(--vp-c-divider);
+}
+.lp-backer-item {
+  flex: 0 1 18rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .lp-backer-label {
   margin: 0 0 0.55rem;
@@ -2517,22 +2540,39 @@ a.lp-stack-name::after {
   opacity: 0.7;
 }
 .lp-backer-link {
-  display: inline-block;
+  display: grid;
+  place-items: center;
+  min-height: 48px;
+  margin-top: auto;
   color: var(--vp-c-text-1);
   transition: color 0.2s ease;
 }
 .lp-backer-link:hover {
   color: var(--vp-c-brand-1);
 }
-/* Sovereign Tech Agency logo (104x33), tinted via CSS mask so it follows the
-   theme.  The asset bakes in a solid fill so the mask has a shape to clip. */
+@media (prefers-reduced-motion: no-preference) {
+  .lp-backer-link {
+    transition: color 0.2s ease, transform 0.2s ease;
+  }
+  .lp-backer-link:hover {
+    transform: translateY(-2px);
+  }
+}
+/* Use the logo outlines so their color follows the active VitePress theme. */
 .lp-backer-logo {
   display: block;
+  background-color: currentColor;
+  mask: var(--lp-backer-logo) center / contain no-repeat;
+}
+.lp-backer-logo-sovereign {
+  --lp-backer-logo: url(/logos/sovereign-tech.svg);
   width: 132px;
   height: 42px;
-  background-color: currentColor;
-  -webkit-mask: url(/logos/sovereign-tech.svg) center / contain no-repeat;
-  mask: url(/logos/sovereign-tech.svg) center / contain no-repeat;
+}
+.lp-backer-logo-blacksmith {
+  --lp-backer-logo: url(/logos/blacksmith.svg);
+  width: 152px;
+  height: 36px;
 }
 
 /* --------------------------- Animation ------------------------- */

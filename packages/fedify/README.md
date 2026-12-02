@@ -251,6 +251,23 @@ Robin Riley, malte, Nils Bergmann, Markus P, Rameez, Guest, Guest, Guest, Guest,
 
 <!-- hongdown-enable -->
 
+### Sovereign Tech Fund
+
+[<img src="https://fedify.dev/logos/sovereign-tech.svg" alt="Sovereign Tech Agency" width="132" height="42">][Sovereign Tech Fund]
+
+Fedify received investment in 2025–2026 from the [Sovereign Tech Fund], a
+program run by the Sovereign Tech Agency.
+
+[Sovereign Tech Fund]: https://www.sovereign.tech/tech/fedify
+
+### Blacksmith
+
+[<img src="https://fedify.dev/logos/blacksmith.svg" alt="Blacksmith" width="152" height="36">][Blacksmith]
+
+[Blacksmith] covers Fedify's CI build minutes.
+
+[Blacksmith]: https://www.blacksmith.sh/
+
 ### Become a sponsor
 
 We welcome financial contributions to help us maintain and improve this project.
