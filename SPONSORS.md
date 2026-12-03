@@ -29,8 +29,8 @@ Sponsors
 Supporters
 ----------
 
-- [Blaine](https://opencollective.com/blaine)
 - [tkgka](https://app.xenon.social/)
+- [Blaine](https://opencollective.com/blaine)
 - [Erick González Aguilar](https://opencollective.com/erick-gonzalez-aguilar)
 - [Daniel Supernault](https://pixelfed.org/)
 
