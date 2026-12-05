@@ -3630,6 +3630,49 @@ describe("backfill", () => {
     );
   });
 
+  test("context activity collection skips an unavailable Create target before parsing", async () => {
+    const contextId = new URL("https://example.com/contexts/1");
+    const missingId = new URL("https://example.com/notes/missing");
+    const item = new Note({ id: new URL("https://example.com/notes/2") });
+    let lookupError: unknown;
+    class ObservedCreate extends Create {
+      override async getObject(options?: Parameters<Create["getObject"]>[0]) {
+        try {
+          return await super.getObject(options);
+        } catch (error) {
+          lookupError = error;
+          throw error;
+        }
+      }
+    }
+    const collection = new Collection({
+      items: [
+        new ObservedCreate({ object: missingId }),
+        new Create({ object: item }),
+      ],
+    });
+
+    const items = await collect(
+      {
+        documentLoader: (iri) =>
+          Promise.resolve(iri.href === contextId.href ? collection : null),
+      },
+      new Note({ contexts: [contextId] }),
+      { strategies: ["context-activities"] },
+    );
+
+    deepStrictEqual(
+      items.map(({ id }) => id),
+      [item.id],
+    );
+    ok(lookupError instanceof Error);
+    strictEqual(lookupError.constructor, Error);
+    strictEqual(
+      lookupError.message,
+      `Reply target not found: ${missingId.href}`,
+    );
+  });
+
   test("context activity collection skips unsupported activity type", async () => {
     const contextId = new URL("https://example.com/contexts/1");
     const item = new Note({ id: new URL("https://example.com/notes/2") });
