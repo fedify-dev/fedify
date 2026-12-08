@@ -33,11 +33,13 @@ Supporters
 - [Blaine](https://opencollective.com/blaine)
 - [Erick González Aguilar](https://opencollective.com/erick-gonzalez-aguilar)
 - [Daniel Supernault](https://pixelfed.org/)
+- [Evan Prodromou](https://opencollective.com/evan-prodromou)
+- [tuckerm](https://opencollective.com/tuckerm)
 
 Backers
 -------
 
-Encyclia, Robin Riley, box464, Evan Prodromou, taye, malte, okin, yamanoku, Rafael Goulart, Andy Piper
+Encyclia, Robin Riley, Evan Prodromou, box464, taye, malte, okin, yamanoku, Rafael Goulart, Andy Piper, Sungjoon Moon
 
 One-time donations
 ------------------
