@@ -244,15 +244,22 @@ export class KvKeyCache implements FetchErrorMetadataCache {
    * the proof that vouched for its key expired, however late the underlying
    * store evicts it.
    * @param scope The purpose of the lookups.
+   * @param variant Separates the entries of the same purpose resolved under
+   *                different signature policies.  If omitted, the default
+   *                variant is used, whose entries are stored where they were
+   *                before variants existed.
    * @returns The namespace.
    * @internal
    */
-  compatibleKeyScope(scope: CompatibleKeyScope): Required<CompatibleKeyCache> {
+  compatibleKeyScope(
+    scope: CompatibleKeyScope,
+    variant?: string,
+  ): Required<CompatibleKeyCache> {
     const now = this.options.now ?? (() => Temporal.Now.instant());
     const entryKey = (keyId: URL): KvKey => [
       ...this.prefix,
       COMPATIBLE_KEY_SEGMENT,
-      scope,
+      variant == null ? scope : `${scope}@${variant}`,
       keyId.href,
     ];
     const isExpired = (entry: CompatibleKeyEntry): boolean =>

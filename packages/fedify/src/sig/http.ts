@@ -58,6 +58,7 @@ import {
   fetchKeyDetailed,
   type FetchKeyDetailedResult,
   type FetchKeyErrorResult,
+  isSignedWithKey,
   type KeyCache,
   type PortableKeyResolvers,
   validateCryptoKey,
@@ -69,6 +70,14 @@ import {
   verifyPortableGatewayKeyDocument,
 } from "./portable-key.ts";
 import { parseKeyIdString } from "./portable-key-id.ts";
+import {
+  checkKeyAlgorithm,
+  getProofVerificationCacheVariant,
+  getVerificationPolicy,
+  isVerificationDisabled,
+  type SignaturePolicy,
+  type SignaturePolicyViolation,
+} from "./policy.ts";
 
 const DEFAULT_MAX_REDIRECTION = 20;
 const DOUBLE_KNOCK_TRANSPORT_RETRY_DELAY_MS = 100;
@@ -522,6 +531,17 @@ function parseDraftSignature(signature: string): Record<string, string> {
 }
 
 /**
+ * Whether a request carries a draft-cavage `Signature` header, rather than
+ * the `Signature` header of RFC 9421, which is a dictionary of signatures.
+ */
+function hasDraftSignature(request: Request): boolean {
+  const signature = request.headers.get("Signature");
+  if (signature == null) return false;
+  const parameters = parseDraftSignature(signature);
+  return parameters.keyId != null && parameters.signature != null;
+}
+
+/**
  * A signature that a request claims to carry, which is not verified yet.
  * @internal
  */
@@ -865,6 +885,22 @@ export interface VerifyRequestOptions extends VerificationObservationOptions {
    * @since 2.3.0
    */
   meterProvider?: MeterProvider;
+
+  /**
+   * The signature policy that decides which signatures are accepted.  Only
+   * the `verify` directions of its `httpSignatures` (draft-cavage) and
+   * `httpMessageSignatures` (RFC 9421) entries are used.  A signature that
+   * the policy rejects fails verification with the `"policy-rejected"`
+   * reason; a signature of a disabled scheme fails without its key being
+   * fetched.
+   *
+   * The policy is checked against the key that verifies a signature, not
+   * against the algorithm the signature declares.
+   *
+   * If omitted, every signature Fedify can verify is accepted.
+   * @since 2.5.0
+   */
+  signaturePolicy?: SignaturePolicy;
 }
 
 /**
@@ -883,6 +919,18 @@ export type VerifyRequestFailureReason =
     }
   | {
       readonly type: "noSignature";
+    }
+  | {
+      /**
+       * The signature was rejected by
+       * {@link VerifyRequestOptions.signaturePolicy}.
+       * @since 2.5.0
+       */
+      readonly type: "policy-rejected";
+      /** The ID of the key the rejected signature names, if known. */
+      readonly keyId?: URL;
+      /** Why the policy rejected the signature. */
+      readonly violation: SignaturePolicyViolation;
     };
 
 /**
@@ -931,6 +979,62 @@ function keyFetchErrorResult(
   };
 }
 
+function policyRejectedResult(
+  keyId: URL | null,
+  violation: SignaturePolicyViolation,
+): VerifyRequestDetailedResult {
+  return {
+    verified: false,
+    reason:
+      keyId == null
+        ? { type: "policy-rejected", violation }
+        : { type: "policy-rejected", keyId, violation },
+  };
+}
+
+/**
+ * Checks the key that would verify an HTTP signature against the signature
+ * policy of the signature's scheme.
+ * @returns `null` if the key is allowed, or why it is not.
+ */
+function checkHttpSignatureKey(
+  policy: SignaturePolicy | undefined,
+  spec: HttpMessageSignaturesSpec,
+  key: CryptographicKey & { publicKey: CryptoKey },
+): SignaturePolicyViolation | null {
+  const verify = getVerificationPolicy(
+    policy,
+    spec === "rfc9421" ? "httpMessageSignatures" : "httpSignatures",
+  );
+  if (verify === false) return "scheme-disabled";
+  if (verify == null) return null;
+  return checkKeyAlgorithm(key.publicKey, verify.allow);
+}
+
+/**
+ * Gets the ID of the key that the first signature of a request names,
+ * without verifying anything.
+ */
+function getDeclaredKeyId(
+  request: Request,
+  spec: HttpMessageSignaturesSpec,
+): URL | null {
+  try {
+    if (spec === "rfc9421") {
+      const input = request.headers.get("Signature-Input");
+      if (input == null) return null;
+      const [first] = Object.values(parseRfc9421SignatureInput(input));
+      return parseKeyId(first?.keyId);
+    }
+    const signature = request.headers.get("Signature");
+    return signature == null
+      ? null
+      : parseKeyId(parseDraftSignature(signature).keyId);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Creates the resolvers of keys of FEP-ef61 portable actors, which HTTP
  * Signature verification alone passes to key lookups.
@@ -938,10 +1042,16 @@ function keyFetchErrorResult(
 function createPortableKeyResolvers(
   options: PortableGatewayKeyOptions,
 ): PortableKeyResolvers {
+  const cacheVariant = getProofVerificationCacheVariant(
+    options.signaturePolicy,
+  );
   return {
     gatewayKey: (document, actor, keyId) =>
       verifyPortableGatewayKeyDocument(document, actor, keyId, options),
     actorKey: (keyId) => resolvePortableActorKey(keyId, options),
+    // The keys are vouched for by the proofs of the portable actors'
+    // documents, which the policy may reject:
+    ...(cacheVariant == null ? {} : { cacheVariant }),
   };
 }
 
@@ -990,6 +1100,9 @@ function recordVerificationResult(
   if (result.verified === true) return;
   const reason = result.reason;
   span.setAttribute("http_signatures.failure_reason", reason.type);
+  if (reason.type === "policy-rejected") {
+    span.setAttribute("http_signatures.policy_violation", reason.violation);
+  }
   if ("keyId" in reason && reason.keyId != null) {
     span.setAttribute("http_signatures.key_id", reason.keyId.href);
   }
@@ -1058,7 +1171,10 @@ export async function verifyRequestDetailed(
           observation.attempt!.reason =
             result.reason.type === "noSignature"
               ? { type: "noSignature" }
-              : { type: "signatureVerificationFailed" };
+              : result.reason.type === "policy-rejected" &&
+                  result.reason.violation === "scheme-disabled"
+                ? { type: "policy-rejected", violation: "scheme-disabled" }
+                : { type: "signatureVerificationFailed" };
         }
         return result;
       },
@@ -1088,12 +1204,44 @@ export async function verifyRequestDetailed(
         // Choose implementation based on spec option
         let spec = options.spec;
         if (spec == null) {
-          spec = request.headers.has("Signature-Input")
-            ? "rfc9421"
-            : "draft-cavage-http-signatures-12";
+          // A request that carries a Signature-Input header is verified as
+          // RFC 9421, unless the policy turns RFC 9421 off but still accepts
+          // a draft-cavage Signature header that the request carries as well:
+          spec =
+            request.headers.has("Signature-Input") &&
+            !(
+              isVerificationDisabled(
+                options.signaturePolicy,
+                "httpMessageSignatures",
+              ) &&
+              hasDraftSignature(request) &&
+              !isVerificationDisabled(options.signaturePolicy, "httpSignatures")
+            )
+              ? "rfc9421"
+              : "draft-cavage-http-signatures-12";
         }
 
-        if (spec === "rfc9421") {
+        const signed =
+          spec === "rfc9421"
+            ? request.headers.has("Signature-Input")
+            : request.headers.has("Signature");
+        if (
+          signed &&
+          getVerificationPolicy(
+            options.signaturePolicy,
+            spec === "rfc9421" ? "httpMessageSignatures" : "httpSignatures",
+          ) === false
+        ) {
+          // A disabled scheme fails before any key is fetched:
+          getLogger(["fedify", "sig", "http"]).debug(
+            "Failed to verify; {spec} is disabled by the signature policy.",
+            { spec },
+          );
+          result = policyRejectedResult(
+            getDeclaredKeyId(request, spec),
+            "scheme-disabled",
+          );
+        } else if (spec === "rfc9421") {
           result = await verifyRequestRfc9421(
             request,
             span,
@@ -1185,12 +1333,16 @@ async function verifyRequestDraft(
         ...options,
         [verificationObservation]: observation,
       });
-      if (
-        !result.verified &&
-        result.reason.type === "keyFetchError" &&
-        observation.check != null
-      )
-        observation.check.reason = result.reason;
+      if (!result.verified && observation.check != null) {
+        if (result.reason.type === "keyFetchError") {
+          observation.check.reason = result.reason;
+        } else if (result.reason.type === "policy-rejected") {
+          observation.check.reason = {
+            type: "policy-rejected",
+            violation: result.reason.violation,
+          };
+        }
+      }
       return result.verified ? result.key : null;
     },
   );
@@ -1209,6 +1361,7 @@ async function verifyRequestDraftInternal(
     keyCache,
     meterProvider,
     tracerProvider,
+    signaturePolicy,
     [verificationObservation]: observation,
   }: VerifyRequestOptions = {},
 ): Promise<VerifyRequestDetailedResult> {
@@ -1433,6 +1586,7 @@ async function verifyRequestDraftInternal(
           keyCache,
           tracerProvider,
           meterProvider,
+          signaturePolicy,
         }),
       }),
   );
@@ -1441,6 +1595,22 @@ async function verifyRequestDraftInternal(
     return keyFetchErrorResult(keyIdUrl, fetchError);
   }
   if (key == null) return invalidSignatureResult(keyIdUrl);
+  const violation = checkHttpSignatureKey(
+    signaturePolicy,
+    "draft-cavage-http-signatures-12",
+    key,
+  );
+  // A cached key that the policy rejects may be stale, e.g., a key since
+  // rotated to a larger one, so it is decided below, after the signature is
+  // checked, whether to look the key up again:
+  if (violation != null && !cached) {
+    logger.debug(
+      "Failed to verify; the key {keyId} is not allowed by the signature " +
+        "policy ({violation}).",
+      { keyId, violation },
+    );
+    return policyRejectedResult(keyIdUrl, violation);
+  }
   const headerNames = headers.split(/\s+/g);
   if (
     !headerNames.includes("(request-target)") ||
@@ -1478,6 +1648,43 @@ async function verifyRequestDraftInternal(
     .join("\n");
   const sig = decodeBase64(signature);
   span?.setAttribute("http_signatures.signature", encodeHex(sig));
+  if (violation != null) {
+    // The cached key is not allowed by the signature policy.  If it made
+    // the signature, the signer still uses it, so looking it up again would
+    // only fetch the same key for every request:
+    if (
+      await isSignedWithKey(
+        "RSASSA-PKCS1-v1_5",
+        key.publicKey,
+        sig,
+        new TextEncoder().encode(message),
+      )
+    ) {
+      logger.debug(
+        "Failed to verify; the key {keyId} is not allowed by the signature " +
+          "policy ({violation}).",
+        { keyId, violation },
+      );
+      return policyRejectedResult(keyIdUrl, violation);
+    }
+    logger.debug(
+      "The cached key {keyId} is not allowed by the signature policy " +
+        "({violation}) and did not make the signature; retrying with " +
+        "the freshly fetched key...",
+      { keyId, violation },
+    );
+    return await verifyRequestDraft(originalRequest, span, metricsContext, {
+      documentLoader,
+      contextLoader,
+      timeWindow,
+      currentTime,
+      keyCache: bypassKeyCacheReads(keyCache),
+      meterProvider,
+      tracerProvider,
+      signaturePolicy,
+      [verificationObservation]: observation,
+    });
+  }
   // TODO: support other than RSASSA-PKCS1-v1_5:
   triedKey({ [verificationObservation]: observation }, key);
   const verified = await crypto.subtle.verify(
@@ -1505,6 +1712,7 @@ async function verifyRequestDraftInternal(
         keyCache: bypassKeyCacheReads(keyCache),
         meterProvider,
         tracerProvider,
+        signaturePolicy,
         [verificationObservation]: observation,
       });
     }
@@ -1735,6 +1943,7 @@ async function verifyRequestRfc9421(
     [verificationObservation]: observation,
     meterProvider,
     tracerProvider,
+    signaturePolicy,
   }: VerifyRequestOptions = {},
 ): Promise<VerifyRequestDetailedResult> {
   const logger = getLogger(["fedify", "sig", "http"]);
@@ -1821,6 +2030,7 @@ async function verifyRequestRfc9421(
           keyCache,
           tracerProvider,
           meterProvider,
+          signaturePolicy,
         }),
       }),
     );
@@ -1984,6 +2194,48 @@ async function verifyRequestRfc9421(
             setFailure(invalidSignatureResult(keyId));
             break;
           }
+          const violation = checkHttpSignatureKey(
+            signaturePolicy,
+            "rfc9421",
+            key,
+          );
+          if (violation != null) {
+            if (
+              cached &&
+              !refreshedKeyIds.has(keyId.href) &&
+              // If the cached key made the signature, the signer still uses
+              // it, so looking it up again would only fetch the same key for
+              // every request:
+              !(
+                await verifyRfc9421SignatureWithKey(
+                  request,
+                  sigInput,
+                  sigBytes,
+                  key,
+                  span,
+                )
+              ).verified
+            ) {
+              // The cached key may be stale, e.g., a key since rotated to
+              // a larger one, so look it up again without the cache once:
+              logger.debug(
+                "The cached key {keyId} is not allowed by the signature " +
+                  "policy ({violation}); retrying with fresh key...",
+                { keyId: sigInput.keyId, violation },
+              );
+              refreshedKeyIds.add(keyId.href);
+              lookup = await lookUpKey(keyId, bypassKeyCacheReads(keyCache));
+              keyLookups.set(keyId.href, lookup);
+              continue;
+            }
+            logger.debug(
+              "Failed to verify signature {signatureName}; the key {keyId} " +
+                "is not allowed by the signature policy ({violation}).",
+              { signatureName: sigName, keyId: sigInput.keyId, violation },
+            );
+            setFailure(policyRejectedResult(keyId, violation));
+            break;
+          }
           const result = await verifyRfc9421SignatureWithKey(
             request,
             sigInput,
@@ -2014,12 +2266,16 @@ async function verifyRequestRfc9421(
           setFailure(invalidSignatureResult(keyId), result.algorithm);
           break;
         }
-        if (
-          !failure.verified &&
-          failure.reason.type === "keyFetchError" &&
-          candidateObservation.check != null
-        )
-          candidateObservation.check.reason = failure.reason;
+        if (!failure.verified && candidateObservation.check != null) {
+          if (failure.reason.type === "keyFetchError") {
+            candidateObservation.check.reason = failure.reason;
+          } else if (failure.reason.type === "policy-rejected") {
+            candidateObservation.check.reason = {
+              type: "policy-rejected",
+              violation: failure.reason.violation,
+            };
+          }
+        }
         return null;
       },
     );

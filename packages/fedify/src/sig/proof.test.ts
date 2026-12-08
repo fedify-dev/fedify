@@ -4388,3 +4388,90 @@ test("verifyObjectDetailed() tells who signed the proofs", async () => {
   assertEquals(gone.status, "invalid");
   assertEquals((await verifyObject(Create, json, options)) != null, true);
 });
+
+test("verifyPortableObjectProof() applies the signature policy", async () => {
+  const options: VerifyProofOptions = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signPortableJsonLd({
+    "@context": portableContext,
+    id: `ap://did:key:${portableDidMethod}/objects/policy`,
+    type: "Note",
+    attributedTo: `ap://did:key:${portableDidMethod}/actor`,
+    content: "Portable note",
+  });
+  assert(
+    (
+      await verifyPortableObjectProof(structuredClone(signed), {
+        ...options,
+        signaturePolicy: {
+          objectIntegrityProofs: { verify: { allow: ["eddsa-jcs-2022"] } },
+        },
+      })
+    ).verified,
+  );
+  const disabled = await verifyPortableObjectProof(structuredClone(signed), {
+    ...options,
+    signaturePolicy: { objectIntegrityProofs: { verify: false } },
+  });
+  assertFalse(disabled.verified);
+  assertEquals(disabled.reason, {
+    type: "policy-rejected",
+    violation: "scheme-disabled",
+  });
+});
+
+test("verifyPortableObjectProof() skips proofs the policy does not allow", async () => {
+  const options: VerifyProofOptions = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+    signaturePolicy: {
+      objectIntegrityProofs: { verify: { allow: ["eddsa-jcs-2022"] } },
+    },
+  };
+  const signed = await signPortableJsonLd({
+    "@context": portableContext,
+    id: `ap://did:key:${portableDidMethod}/objects/policy`,
+    type: "Note",
+    attributedTo: `ap://did:key:${portableDidMethod}/actor`,
+    content: "Portable note",
+  });
+  const allowed = signed.proof as Record<string, unknown>;
+  const excluded = { ...allowed, cryptosuite: "mldsa44-jcs-2024" };
+  for (const proof of [
+    [allowed, excluded],
+    [excluded, allowed],
+  ]) {
+    const document = { ...signed, proof };
+    const portable = await verifyPortableObjectProof(
+      structuredClone(document),
+      options,
+    );
+    assert(portable.verified);
+    assertEquals(portable.keys.length, 1);
+    // The same proof set passes ordinary object verification too:
+    assert(
+      (await verifyObject(Note, structuredClone(document), options)) != null,
+    );
+  }
+  const onlyExcluded = await verifyPortableObjectProof(
+    { ...structuredClone(signed), proof: excluded },
+    options,
+  );
+  assertFalse(onlyExcluded.verified);
+  assertEquals(onlyExcluded.reason, {
+    type: "policy-rejected",
+    violation: "algorithm-not-allowed",
+  });
+  // An allowed proof that fails to verify still fails the object:
+  const tampered = await verifyPortableObjectProof(
+    {
+      ...structuredClone(signed),
+      proof: [excluded, { ...allowed, created: "2000-01-01T00:00:00Z" }],
+    },
+    options,
+  );
+  assertFalse(tampered.verified);
+  assertEquals(tampered.reason, { type: "invalidProof", proofIndex: 1 });
+});

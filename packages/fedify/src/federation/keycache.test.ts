@@ -251,8 +251,16 @@ test("KvKeyCache.compatibleKeyScope() keeps each purpose apart", async () => {
   );
   // Nor are the entries visible in the shared namespace:
   assertEquals(await cache.get(keyId), undefined);
+  // Nor in another variant of the same purpose, e.g., one resolved under
+  // another signature policy:
+  const variant = cache.compatibleKeyScope("httpSignature", "proofs-disabled");
+  assertEquals(await variant.get(keyId), undefined);
+  await variant.set(keyId, null);
+  assertEquals(await variant.get(keyId), null);
+  assertInstanceOf(await http.get(keyId), CryptographicKey);
   await http.delete(keyId);
   assertEquals(await http.get(keyId), undefined);
+  assertEquals(await variant.get(keyId), null);
 });
 
 test("KvKeyCache.compatibleKeyScope() entries expire", async () => {

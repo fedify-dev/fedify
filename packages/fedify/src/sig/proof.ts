@@ -72,6 +72,11 @@ import {
 } from "./key.ts";
 import { getNormalizationContextLoader } from "./ld.ts";
 import { getPortableDid, isPortableId } from "./portable-key-id.ts";
+import {
+  getVerificationPolicy,
+  type SignaturePolicy,
+  type SignaturePolicyViolation,
+} from "./policy.ts";
 import { getDefaultPortableObjectVerifier } from "../utils/portable-verifier.ts";
 
 /**
@@ -582,6 +587,39 @@ export interface VerifyProofOptions extends VerificationObservationOptions {
    * @since 2.3.0
    */
   meterProvider?: MeterProvider;
+
+  /**
+   * The signature policy that decides which proofs are accepted.  Only
+   * the `verify` direction of its `objectIntegrityProofs` entry is used.
+   * If it is `false`, no proof is accepted; otherwise, a proof whose
+   * `cryptosuite` is not allowed is rejected like an unsupported proof.
+   * When an object has several proofs, e.g., a proof set, such a proof is
+   * skipped instead, so the object is verified if its other proofs
+   * authenticate all of its attributions, while a proof that is allowed but
+   * fails to verify still fails the object.  An object whose proofs are all
+   * skipped is not verified.
+   *
+   * If omitted, every proof Fedify can verify is accepted.
+   * @since 2.5.0
+   */
+  signaturePolicy?: SignaturePolicy;
+}
+
+/**
+ * Checks an Object Integrity Proof against the signature policy.
+ * @returns `null` if the proof is allowed, or why it is not.
+ */
+function checkProofPolicy(
+  policy: SignaturePolicy | undefined,
+  cryptosuite: string | null,
+): SignaturePolicyViolation | null {
+  const verify = getVerificationPolicy(policy, "objectIntegrityProofs");
+  if (verify === false) return "scheme-disabled";
+  if (verify == null) return null;
+  return cryptosuite != null &&
+    (verify.allow as readonly string[]).includes(cryptosuite)
+    ? null
+    : "algorithm-not-allowed";
 }
 
 /**
@@ -619,6 +657,18 @@ export type VerifyPortableObjectProofFailureReason =
   | {
       /** A portable actor, activity, or object has no proof. */
       readonly type: "missingProof";
+    }
+  | {
+      /**
+       * {@link VerifyProofOptions.signaturePolicy} rejected the proofs:
+       * either Object Integrity Proofs are disabled for verification
+       * (`"scheme-disabled"`), or it allows the cryptosuite of none of
+       * the proofs (`"algorithm-not-allowed"`).  Proofs whose cryptosuite
+       * the policy does not allow are skipped if another proof is allowed.
+       * @since 2.5.0
+       */
+      readonly type: "policy-rejected";
+      readonly violation: "scheme-disabled" | "algorithm-not-allowed";
     }
   | {
       /**
@@ -1736,6 +1786,20 @@ async function verifyProofInternal(
   // See the call in verifyPortableObjectProof() for why this exists.
   keyIdBoundByCaller = false,
 ): Promise<VerifiedProof | null> {
+  const violation = checkProofPolicy(
+    options.signaturePolicy,
+    proof.cryptosuite ?? null,
+  );
+  if (violation != null) {
+    logger.debug(
+      "The proof is not allowed by the signature policy ({violation}):\n" +
+        "{proof}",
+      { proof, violation },
+    );
+    const check = options[verificationObservation]?.check;
+    if (check != null) check.reason = { type: "policy-rejected", violation };
+    return null;
+  }
   if (
     !isJsonLdNode(jsonLd) ||
     proof.cryptosuite !== "eddsa-jcs-2022" ||
@@ -2596,6 +2660,19 @@ export async function verifyPortableObjectProofWithRoot(
     };
   }
   const { proofContextLoader } = prepared;
+  if (
+    getVerificationPolicy(options.signaturePolicy, "objectIntegrityProofs") ===
+    false
+  ) {
+    return {
+      result: {
+        verified: false,
+        reason: { type: "policy-rejected", violation: "scheme-disabled" },
+      },
+      root: prepared.root,
+      objectType: prepared.objectType,
+    };
+  }
   const messageDigestCache: ProofMessageDigestCache = {
     proofContextLoader,
     requireDocumentContext: binding == null && !useAuthenticatedRoot,
@@ -2675,6 +2752,7 @@ async function verifyPreparedPortableObjectProof(
   const keys: Multikey[] = [];
   const proofDocuments: Record<string, unknown>[] = [];
   let document: Record<string, unknown> | undefined;
+  let policyRejectedProofs = 0;
   const rawProofCandidates = await parseRawProofCandidates(
     jsonLd as Record<string, unknown>,
     rawProofValues,
@@ -2723,6 +2801,20 @@ async function verifyPreparedPortableObjectProof(
       true,
     );
     if (
+      verified == null &&
+      // As in verifyObjectCore(), a proof whose cryptosuite the policy does
+      // not allow is skipped rather than failing the whole object, so that
+      // another proof of the same proof set can authenticate it instead.
+      // The origin check above has already run for the skipped proof too:
+      checkProofPolicy(
+        options.signaturePolicy,
+        proofs[proofIndex].cryptosuite ?? null,
+      ) != null
+    ) {
+      policyRejectedProofs++;
+      continue;
+    }
+    if (
       verified?.proofDocument == null ||
       (document != null &&
         document !== verified.document &&
@@ -2736,6 +2828,14 @@ async function verifyPreparedPortableObjectProof(
     document = verified.document;
     keys.push(verified.key);
     proofDocuments.push(verified.proofDocument);
+  }
+  if (policyRejectedProofs > 0 && keys.length < 1) {
+    // Proofs that the policy rejects must not let an object pass as if it
+    // had none:
+    return {
+      verified: false,
+      reason: { type: "policy-rejected", violation: "algorithm-not-allowed" },
+    };
   }
   return { verified: true, keys, document, proofDocuments };
 }
@@ -3056,6 +3156,22 @@ async function verifyObjectWithContextLoader<T extends Object>(
     observation.subject.id =
       receivedObject.id == null ? null : new URL(receivedObject.id.href);
   }
+  if (
+    getVerificationPolicy(options.signaturePolicy, "objectIntegrityProofs") ===
+    false
+  ) {
+    // Verifying nothing must not pass when the scheme is disabled:
+    if (observation?.attempt != null) {
+      observation.attempt.reason = {
+        type: "policy-rejected",
+        violation: "scheme-disabled",
+      };
+    }
+    logger.debug(
+      "Object Integrity Proofs are disabled by the signature policy.",
+    );
+    return null;
+  }
   const proofContextLoader = options.contextLoader;
   const rawProofValues = isJsonLdNode(jsonLd)
     ? await getRawProofValues(jsonLd, proofContextLoader)
@@ -3140,6 +3256,8 @@ async function verifyObjectWithContextLoader<T extends Object>(
   }[] = [];
   const messageDigestCache: ProofMessageDigestCache = { proofContextLoader };
   let skippedProof = false;
+  // The proofs skipped since the signature policy does not allow them:
+  let policyRejectedProofs = 0;
   for await (const proof of receivedObject.getProofs({
     ...options,
     documentLoader: proofDocumentLoader,
@@ -3163,7 +3281,10 @@ async function verifyObjectWithContextLoader<T extends Object>(
       cryptosuite.trim() !== "" &&
       cryptosuite !== supportedCryptosuite &&
       proof.verificationMethodId != null &&
-      proof.proofPurpose === "assertionMethod"
+      proof.proofPurpose === "assertionMethod" &&
+      // A proof that the signature policy rejects is not skipped here, so
+      // that its check tells that the policy rejected it:
+      checkProofPolicy(options.signaturePolicy, cryptosuite) == null
     ) {
       skippedProof = true;
       continue;
@@ -3175,6 +3296,18 @@ async function verifyObjectWithContextLoader<T extends Object>(
       messageDigestCache,
       rawProofCandidate,
     );
+    if (
+      result == null &&
+      // A proof whose cryptosuite the policy does not allow is skipped
+      // rather than failing the whole object, so that another proof of
+      // the same proof set can authenticate the attributions instead; if
+      // none does, the attributions stay unauthenticated below:
+      checkProofPolicy(options.signaturePolicy, proof.cryptosuite ?? null) !=
+        null
+    ) {
+      policyRejectedProofs++;
+      continue;
+    }
     if (result?.proofDocument == null) return null;
     if (
       document != null &&
@@ -3203,6 +3336,13 @@ async function verifyObjectWithContextLoader<T extends Object>(
     rawProofCandidatePool.used.size !== rawProofCandidates.length
   ) {
     logger.debug("Some proofs could not be verified.");
+    return null;
+  }
+  if (policyRejectedProofs > 0 && verifiedProofs.length < 1) {
+    // Proofs that the policy rejects must not let an object pass as if it
+    // had none, even if it has no attributions to authenticate; the checks
+    // tell that the policy rejected them:
+    logger.debug("None of the proofs is allowed by the signature policy.");
     return null;
   }
 

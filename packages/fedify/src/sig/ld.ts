@@ -26,6 +26,13 @@ import { decodeBase64, encodeBase64 } from "byte-encodings/base64";
 import { encodeHex } from "byte-encodings/hex";
 import metadata from "../../deno.json" with { type: "json" };
 import {
+  checkKeyAlgorithm,
+  getLinkedDataSignatureAlgorithms,
+  getVerificationPolicy,
+  type SignaturePolicy,
+  type SignaturePolicyViolation,
+} from "./policy.ts";
+import {
   getDurationMs,
   getFederationMetrics,
   type LinkedDataSignatureMetricType,
@@ -35,6 +42,7 @@ import {
 import {
   bypassKeyCacheReads,
   fetchKey,
+  isSignedWithKey,
   type KeyCache,
   validateCryptoKey,
 } from "./key.ts";
@@ -1216,6 +1224,36 @@ export interface VerifySignatureOptions extends VerificationObservationOptions {
    * @since 2.3.0
    */
   meterProvider?: MeterProvider;
+
+  /**
+   * The signature policy that decides which signatures are accepted.  Only
+   * the `verify` direction of its `linkedDataSignatures` entry is used.
+   * If it is `false`, no Linked Data Signature is accepted; otherwise,
+   * the signature's type and the key that verifies it have to match one of
+   * the allowed suites.
+   *
+   * If omitted, every signature Fedify can verify is accepted.
+   * @since 2.5.0
+   */
+  signaturePolicy?: SignaturePolicy;
+}
+
+/**
+ * Records why the signature policy rejected a Linked Data Signature.
+ */
+function rejectByPolicy(
+  options: VerifySignatureOptions,
+  violation: SignaturePolicyViolation,
+  keyId: string,
+): null {
+  logger.debug(
+    "Failed to verify; the Linked Data Signature made with {keyId} is " +
+      "not allowed by the signature policy ({violation}).",
+    { keyId, violation },
+  );
+  const check = options[verificationObservation]?.check;
+  if (check != null) check.reason = { type: "policy-rejected", violation };
+  return null;
 }
 
 /**
@@ -1273,6 +1311,20 @@ export async function verifySignature(
     );
   }
   const sig = jsonLd.signature;
+  const verifyPolicy = getVerificationPolicy(
+    options.signaturePolicy,
+    "linkedDataSignatures",
+  );
+  if (verifyPolicy === false) {
+    return rejectByPolicy(options, "scheme-disabled", sig.creator);
+  }
+  const allowedAlgorithms =
+    verifyPolicy == null
+      ? null
+      : getLinkedDataSignatureAlgorithms(verifyPolicy.allow, sig.type);
+  if (allowedAlgorithms != null && allowedAlgorithms.length < 1) {
+    return rejectByPolicy(options, "algorithm-not-allowed", sig.creator);
+  }
   let signature: Uint8Array;
   try {
     signature = decodeBase64(sig.signatureValue);
@@ -1290,12 +1342,23 @@ export async function verifySignature(
     logger.debug("Failed to verify; signature creator is not a valid URL.");
     return null;
   }
-  const { key, cached } = await measureSignatureKeyFetch(
+  const fetched = await measureSignatureKeyFetch(
     options.meterProvider,
     "linked_data",
     () => fetchKey(creator, CryptographicKey, options),
   );
+  const { key, cached } = fetched;
   if (key == null) return null;
+  const violation =
+    allowedAlgorithms == null
+      ? null
+      : checkKeyAlgorithm(key.publicKey, allowedAlgorithms);
+  // A cached key that the policy rejects may be stale, e.g., a key since
+  // rotated to a larger one, so it is decided below, after the signature is
+  // checked, whether to look the key up again:
+  if (violation != null && !cached) {
+    return rejectByPolicy(options, violation, sig.creator);
+  }
   const sigOpts: {
     "@context": string;
     type?: string;
@@ -1333,14 +1396,30 @@ export async function verifySignature(
   const encoder = new TextEncoder();
   const message = sigOptsHash + docHash;
   const messageBytes = encoder.encode(message);
-  triedKey(options, key);
-  const verified = await crypto.subtle.verify(
-    "RSASSA-PKCS1-v1_5",
-    key.publicKey,
-    signature.slice(),
-    messageBytes,
-  );
-  if (verified) return key;
+  if (violation != null) {
+    // The cached key is not allowed by the signature policy.  If it made
+    // the signature, the signer still uses it, so looking it up again would
+    // only fetch the same key for every document:
+    if (
+      await isSignedWithKey(
+        "RSASSA-PKCS1-v1_5",
+        key.publicKey,
+        signature,
+        messageBytes,
+      )
+    ) {
+      return rejectByPolicy(options, violation, sig.creator);
+    }
+  } else {
+    triedKey(options, key);
+    const verified = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      key.publicKey,
+      signature.slice(),
+      messageBytes,
+    );
+    if (verified) return key;
+  }
   if (cached) {
     logger.debug(
       "Failed to verify with the cached key {keyId}; " +
@@ -1358,6 +1437,12 @@ export async function verifySignature(
         }),
     );
     if (key == null) return null;
+    if (allowedAlgorithms != null) {
+      const violation = checkKeyAlgorithm(key.publicKey, allowedAlgorithms);
+      if (violation != null) {
+        return rejectByPolicy(options, violation, sig.creator);
+      }
+    }
     triedKey(options, key);
     const verified = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
@@ -1508,6 +1593,22 @@ async function verifyJsonLdInternal(
       let threw = false;
       let signatureType: LinkedDataSignatureMetricType | undefined;
       try {
+        if (
+          getVerificationPolicy(
+            options.signaturePolicy,
+            "linkedDataSignatures",
+          ) === false
+        ) {
+          if (observation?.attempt != null) {
+            observation.attempt.reason = hasLdSignatureProperty(jsonLd)
+              ? { type: "policy-rejected", violation: "scheme-disabled" }
+              : { type: "noSignature" };
+          }
+          logger.debug(
+            "Linked Data Signatures are disabled by the signature policy.",
+          );
+          return { verified: false, key: null };
+        }
         const hasLdSignature = hasVerifiableSignature(jsonLd);
         const verificationOptions = hasLdSignature
           ? {
