@@ -1,0 +1,280 @@
+import type { CryptoKeyLike } from "@fedify/vocab-runtime";
+import { getLogger } from "@logtape/logtape";
+import type { HttpSigningPlan } from "../sig/http.ts";
+import {
+  describeKeyAlgorithm,
+  getSigningAlgorithms,
+  normalizeSignaturePolicy,
+  selectSigningKey,
+  type SignaturePolicy,
+  type SignatureScheme,
+} from "../sig/policy.ts";
+
+/**
+ * A key pair that may sign an outgoing message.
+ * @internal
+ */
+export interface SigningKeyPair {
+  readonly keyId: URL;
+  readonly privateKey: CryptoKeyLike;
+}
+
+/**
+ * What is being signed, for diagnostics.
+ * @internal
+ */
+export interface SigningSubject {
+  /**
+   * What the signature would be made for, e.g., `"the request to {url}"`.
+   * It becomes part of a LogTape message template, so it has to be a fixed
+   * string: put dynamic values, e.g., IDs, which may contain braces, in
+   * {@link properties} and refer to them with placeholders instead of
+   * interpolating them.
+   */
+  readonly description: string;
+  /** Additional properties of the log records. */
+  readonly properties?: Record<string, unknown>;
+  /**
+   * All keys of the actor, which the diagnostics list if no key satisfies
+   * the policy.  If omitted, the candidate keys are listed.  It is for when
+   * the candidates are a subset of them, e.g., only the Ed25519 keys, so
+   * that the diagnostics tell what keys the actor has.
+   */
+  readonly keys?: readonly SigningKeyPair[];
+  /**
+   * Whether to warn if no key satisfies the policy.  It is `false` when
+   * the same message has already been diagnosed, so that the warning is
+   * not repeated.
+   * @default `true`
+   */
+  readonly diagnose?: boolean;
+}
+
+const SCHEME_NAMES: Readonly<Record<SignatureScheme, string>> = {
+  httpSignatures: "HTTP Signatures (draft-cavage)",
+  httpMessageSignatures: "HTTP Message Signatures (RFC 9421)",
+  linkedDataSignatures: "Linked Data Signatures",
+  objectIntegrityProofs: "Object Integrity Proofs",
+};
+
+/**
+ * Describes keys for diagnostics, without their key material.
+ * @internal
+ */
+export function describeSigningKeys(
+  keys: readonly SigningKeyPair[],
+): { keyId: string; algorithm: string; modulusLength?: number }[] {
+  return keys.map(({ keyId, privateKey }) => ({
+    keyId: keyId.href,
+    ...describeKeyAlgorithm(privateKey),
+  }));
+}
+
+/**
+ * Chooses the key to sign with in a scheme according to the signature
+ * policy, and logs why no key is chosen if the policy is the reason.
+ * @param policy The signature policy.
+ * @param scheme The signature scheme.
+ * @param keys The candidate keys, i.e., the keys of the actor that the
+ *             scheme can sign with regardless of the policy.
+ * @param defaultKey Chooses the key if the policy does not say anything
+ *                   about signing with the scheme.
+ * @param subject What is being signed, for diagnostics.
+ * @returns The key, or `null` if nothing should be signed with the scheme.
+ * @internal
+ */
+export function resolveSigningKey<K extends SigningKeyPair>(
+  policy: SignaturePolicy | undefined,
+  scheme: SignatureScheme,
+  keys: readonly K[],
+  defaultKey: (keys: readonly K[]) => K | null,
+  subject: SigningSubject,
+): K | null {
+  const algorithms = getSigningAlgorithms(policy, scheme);
+  const logger = getLogger(["fedify", "federation", "signature-policy"]);
+  if (algorithms === false) {
+    logger.debug(
+      `{scheme} are disabled by the signature policy, so ` +
+        `${subject.description} is not signed with them.`,
+      { ...subject.properties, scheme: SCHEME_NAMES[scheme] },
+    );
+    return null;
+  }
+  if (algorithms == null) return defaultKey(keys);
+  const key = selectSigningKey(algorithms, keys);
+  if (key == null && subject.diagnose !== false) {
+    logger.warn(
+      `None of the keys satisfies signaturePolicy.{policyScheme}.sign, so ` +
+        `${subject.description} is sent without {scheme}.  Add a key that ` +
+        `matches one of the preferred entries to the key pairs dispatcher, ` +
+        `or change the policy.`,
+      {
+        ...subject.properties,
+        scheme: SCHEME_NAMES[scheme],
+        policyScheme: scheme,
+        prefer: normalizeSignaturePolicy(policy)?.[scheme]?.sign,
+        keys: describeSigningKeys(subject.keys ?? keys),
+      },
+    );
+  }
+  return key;
+}
+
+/**
+ * Returns the first RSASSA-PKCS1-v1_5 key, which is what Fedify signs
+ * HTTP requests and Linked Data Signatures with by default.
+ * @internal
+ */
+export function getFirstRsaKey<K extends SigningKeyPair>(
+  keys: readonly K[],
+): K | null {
+  return (
+    keys.find((k) => k.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5") ??
+    null
+  );
+}
+
+/**
+ * Plans which keys sign an HTTP request in each HTTP signature scheme.
+ * @param policy The signature policy.
+ * @param keys The keys of the actor.
+ * @param subject What is being signed, for diagnostics.
+ * @param defaultKey Chooses the key for a scheme the policy says nothing
+ *                   about.  The first RSA key by default.
+ * @returns The plan.  It is empty if the request should not be signed.
+ * @internal
+ */
+export function planHttpSigning<K extends SigningKeyPair>(
+  policy: SignaturePolicy | undefined,
+  keys: readonly K[],
+  subject: SigningSubject,
+  defaultKey: (keys: readonly K[]) => K | null = getFirstRsaKey,
+): HttpSigningPlan {
+  const draft = resolveSigningKey(
+    policy,
+    "httpSignatures",
+    keys,
+    defaultKey,
+    subject,
+  );
+  const rfc9421 = resolveSigningKey(
+    policy,
+    "httpMessageSignatures",
+    keys,
+    defaultKey,
+    subject,
+  );
+  const rfc9421Policy =
+    normalizeSignaturePolicy(policy)?.httpMessageSignatures?.sign;
+  return {
+    ...(draft == null
+      ? {}
+      : { draft: { keyId: draft.keyId, privateKey: draft.privateKey } }),
+    ...(rfc9421 == null
+      ? {}
+      : { rfc9421: { keyId: rfc9421.keyId, privateKey: rfc9421.privateKey } }),
+    // An explicit signing policy creates as many signatures as its mode says:
+    ...(rfc9421 == null || rfc9421Policy == null || rfc9421Policy === false
+      ? {}
+      : { rfc9421Mode: rfc9421Policy.mode ?? "first-match" }),
+  };
+}
+
+/**
+ * Whether the policy says anything about signing HTTP requests.
+ * @internal
+ */
+export function hasHttpSigningPolicy(
+  policy: SignaturePolicy | undefined,
+): boolean {
+  return (
+    getSigningAlgorithms(policy, "httpSignatures") !== undefined ||
+    getSigningAlgorithms(policy, "httpMessageSignatures") !== undefined
+  );
+}
+
+/**
+ * Tells whether a delivery should diagnose its HTTP signing against
+ * the signature policy, i.e., warn if no key satisfies an explicit
+ * preference.  See {@link createSigningPolicyDiagnosisClaim}.
+ * @param policy The signature policy.
+ * @param activityId The ID of the activity being delivered.
+ * @param keys The keys that the delivery is signed with.
+ * @returns `true` if the delivery should diagnose.
+ * @internal
+ */
+export type SigningPolicyDiagnosisClaim = (
+  policy: SignaturePolicy | undefined,
+  activityId: string | null | undefined,
+  keys: readonly SigningKeyPair[],
+) => boolean;
+
+/**
+ * Creates a function that lets only the first delivery of an activity
+ * diagnose its HTTP signing against the signature policy, so that an activity
+ * delivered to many inboxes, or retried, warns once instead of once per inbox
+ * and attempt.  A delivery with another policy or other keys, e.g., one that
+ * the queue delivers after the policy or the actor's keys have changed, is
+ * diagnosed afresh, since the outcome may differ.
+ * @param capacity How many deliveries to remember.  The oldest one is
+ *                 forgotten first, and is then diagnosed again.
+ * @returns The function.
+ * @internal
+ */
+export function createSigningPolicyDiagnosisClaim(
+  capacity: number = 1024,
+): SigningPolicyDiagnosisClaim {
+  const diagnosed = new Set<string>();
+  let diagnosedPolicy: SignaturePolicy | undefined;
+  return (policy, activityId, keys) => {
+    // Nothing is diagnosed without an explicit policy or keys, and a delivery
+    // without an activity ID cannot be told apart from others:
+    if (
+      activityId == null ||
+      keys.length < 1 ||
+      !hasHttpSigningPolicy(policy)
+    ) {
+      return true;
+    }
+    if (policy !== diagnosedPolicy) {
+      diagnosed.clear();
+      diagnosedPolicy = policy;
+    }
+    // The policy chooses keys by their IDs' order and algorithms only:
+    const entry = JSON.stringify([activityId, describeSigningKeys(keys)]);
+    if (diagnosed.has(entry)) return false;
+    if (diagnosed.size >= capacity) {
+      const [oldest] = diagnosed;
+      diagnosed.delete(oldest);
+    }
+    diagnosed.add(entry);
+    return true;
+  };
+}
+
+/**
+ * Whether the policy says nothing about signing in at least one HTTP
+ * signature scheme, which then signs with the default key, i.e., the first
+ * RSA key.  Unlike an explicit preference, the default does not warn if
+ * no key qualifies, so the caller has to.
+ * @internal
+ */
+export function hasDefaultHttpSigningScheme(
+  policy: SignaturePolicy | undefined,
+): boolean {
+  return (
+    getSigningAlgorithms(policy, "httpSignatures") === undefined ||
+    getSigningAlgorithms(policy, "httpMessageSignatures") === undefined
+  );
+}
+
+/**
+ * Gets the identity of a plan that a single-identity API, e.g., a custom
+ * authenticated document loader factory, should sign with.
+ * @internal
+ */
+export function getPrimaryIdentity(
+  plan: HttpSigningPlan,
+): SigningKeyPair | null {
+  return plan.rfc9421 ?? plan.draft ?? null;
+}

@@ -26,6 +26,9 @@ import {
   doubleKnockScoped,
   type HttpMessageSignaturesSpec,
   type HttpMessageSignaturesSpecDeterminer,
+  type HttpSigningIdentity,
+  type HttpSigningPlan,
+  toHttpSigningPlan,
 } from "../sig/http.ts";
 import { validateCryptoKey } from "../sig/key.ts";
 import { readAdvisory } from "./advisory-read.ts";
@@ -143,14 +146,16 @@ type LoadResult =
 /**
  * The implementation of {@link getAuthenticatedDocumentLoader}.  This is not
  * exported from any entry point.
- * @param identity The identity to get the document loader for.
+ * @param signing The identity to get the document loader for, or
+ *                the identities to sign requests with in each HTTP signature
+ *                scheme.  The plan must have at least one identity.
  * @param options The options for the document loader.
  * @param deps The dependencies, for tests.
  * @returns The authenticated document loader.
  * @throws {TypeError} If the key is invalid or unsupported.
  */
 export function createAuthenticatedDocumentLoader(
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  signing: HttpSigningIdentity | HttpSigningPlan,
   {
     allowPrivateAddress,
     maxRedirection,
@@ -161,7 +166,12 @@ export function createAuthenticatedDocumentLoader(
   }: GetAuthenticatedDocumentLoaderOptions = {},
   deps: AuthenticatedDocumentLoaderDependencies = {},
 ): DocumentLoader {
-  validateCryptoKey(identity.privateKey);
+  const plan = toHttpSigningPlan(signing);
+  if (plan.rfc9421 == null && plan.draft == null) {
+    throw new TypeError("No identity to sign requests with.");
+  }
+  if (plan.rfc9421 != null) validateCryptoKey(plan.rfc9421.privateKey);
+  if (plan.draft != null) validateCryptoKey(plan.draft.privateKey);
   const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
   async function load(
     url: string,
@@ -190,7 +200,7 @@ export function createAuthenticatedDocumentLoader(
     }
     const result = await doubleKnockScoped<LoadResult>(
       originalRequest,
-      identity,
+      plan,
       {
         maxRedirection,
         specDeterminer:

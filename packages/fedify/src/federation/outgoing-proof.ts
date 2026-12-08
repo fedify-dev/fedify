@@ -13,7 +13,9 @@ import {
   isPortableId,
   isPortableKeyId,
 } from "../sig/portable-key-id.ts";
+import { getSigningAlgorithms, type SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
+import { resolveSigningKey } from "./signing-policy.ts";
 import {
   prepareActivityJsonLd,
   signActivityJsonLd,
@@ -40,6 +42,20 @@ export interface SignOutgoingActivityOptions {
    * profile, an existing proof is always kept as is.
    */
   readonly appendToExistingProofs: boolean;
+  /**
+   * The signature policy.  If it disables signing Object Integrity Proofs,
+   * no proof is created.  If it prefers certain cryptosuites, a
+   * non-portable activity is signed by the first key that matches them
+   * instead of every Ed25519 key.
+   */
+  readonly signaturePolicy?: SignaturePolicy;
+  /**
+   * Whether to warn if no key satisfies the signature policy.  It is `false`
+   * when the activity has already been through this function with the same
+   * policy, so that the warning is not repeated.
+   * @default `true`
+   */
+  readonly diagnose?: boolean;
 }
 
 /** @internal */
@@ -130,7 +146,10 @@ export function assertPortableActorActivity(activity: Activity): void {
  * never sign proofs.  A portable activity, i.e., one with an `ap:` or
  * `ap+ef61:` ID or a compatible identifier, that carries no proof is signed only by the one Ed25519 key
  * whose verification method is a DID URL for its DID, even if it is the only
- * key; if no key or more than one key qualifies, this function throws.
+ * key; if no key or more than one key qualifies, this function throws.  If
+ * the signature policy prefers cryptosuites, the first of these keys that
+ * matches them signs it instead, so more than one key may qualify, e.g.,
+ * during a key rotation.
  *
  * Outside the map-local compound-proof profile, i.e., when the activity
  * embeds no portable object, every Ed25519 key signs the activity, as it
@@ -185,7 +204,31 @@ export async function signOutgoingActivity(
     hasProof = true;
     break;
   }
-  const keys = candidates.filter(
+  const { signaturePolicy } = options;
+  const algorithms = getSigningAlgorithms(
+    signaturePolicy,
+    "objectIntegrityProofs",
+  );
+  if (algorithms === false) {
+    const logger = getLogger(["fedify", "federation", "outbox"]);
+    if (!hasProof && activity.id != null && isPortableId(activity.id)) {
+      logger.warn(
+        "Signing Object Integrity Proofs is disabled by the signature " +
+          "policy, so the portable activity {activityId} is sent without " +
+          "a proof.  Receivers authenticate a portable activity only by its " +
+          "proof, so they will reject it.",
+        { activityId: activity.id.href },
+      );
+    } else {
+      logger.debug(
+        "Signing Object Integrity Proofs is disabled by the signature " +
+          "policy, so the activity {activityId} is sent without a new proof.",
+        { activityId: activity.id?.href },
+      );
+    }
+    return { activity, hasProof, proofCreated: false };
+  }
+  let keys = candidates.filter(
     (c) =>
       c.privateKey.algorithm.name === "Ed25519" &&
       // Gateway keys and keys at ap: URIs only sign HTTP requests; a proof
@@ -193,14 +236,60 @@ export async function signOutgoingActivity(
       // the activity, and a portable activity's proof is made by its DID:
       !isPortableKeyId(c.verificationMethod),
   );
+  // Chooses the one key that the explicit policy prefers among the keys:
+  const resolvePolicyKey = (
+    eligible: readonly ProofSigningCandidate[],
+  ): ProofSigningCandidate | null =>
+    resolveSigningKey(
+      signaturePolicy,
+      "objectIntegrityProofs",
+      eligible.map((candidate) => ({
+        keyId: candidate.verificationMethod,
+        privateKey: candidate.privateKey,
+        candidate,
+      })),
+      () => null,
+      {
+        ...(activity.id == null
+          ? { description: "an activity without an ID" }
+          : {
+              description: "the activity {activityId}",
+              properties: { activityId: activity.id.href },
+            }),
+        diagnose: options.diagnose,
+        keys: candidates.map((c) => ({
+          keyId: c.verificationMethod,
+          privateKey: c.privateKey,
+        })),
+      },
+    )?.candidate ?? null;
   if (!hasProof && activity.id != null && isPortableId(activity.id)) {
     // The single-key shortcut below does not apply: FEP-ef61 accepts only
     // a proof made by the activity's own DID.
-    return await sign(selectPortableActivityKey(activity, activity.id, keys));
+    if (algorithms == null) {
+      return await sign(selectPortableActivityKey(activity, activity.id, keys));
+    }
+    // An explicit policy makes a single proof, so it chooses among the keys
+    // of the activity's DID, e.g., the old and the new key during a key
+    // rotation, instead of requiring exactly one of them:
+    const key = resolvePolicyKey(
+      getPortableActivityKeys(activity.id, keys, false),
+    );
+    if (key == null) return { activity, hasProof, proofCreated: false };
+    return await sign([key]);
   }
-  if (keys.length < 1 || (hasProof && !options.appendToExistingProofs)) {
+  if (hasProof && !options.appendToExistingProofs) {
     return { activity, hasProof, proofCreated: false };
   }
+  if (algorithms != null) {
+    // Even if the actor has no key that can make a proof at all, an explicit
+    // policy that cannot be met is diagnosed here; sendActivity() leaves it
+    // to this function:
+    const key = resolvePolicyKey(keys);
+    if (key == null) return { activity, hasProof, proofCreated: false };
+    keys = [key];
+  }
+  if (keys.length < 1) return { activity, hasProof, proofCreated: false };
   // A single key produces a single proof whatever the document contains, so
   // the activity need not be serialized to find out.
   if (keys.length < 2 && !hasProof) return await sign(keys);
@@ -242,6 +331,33 @@ function selectPortableActivityKey(
   activityId: URL,
   keys: readonly ProofSigningCandidate[],
 ): readonly ProofSigningCandidate[] {
+  const eligible = getPortableActivityKeys(activityId, keys, true);
+  getLogger(["fedify", "federation", "outbox"]).debug(
+    "The portable activity {activityId} is signed only by {keyId}, the one " +
+      "Ed25519 key whose verification method matches its DID.",
+    {
+      activityId: activity.id?.href,
+      keyId: eligible[0].verificationMethod.href,
+    },
+  );
+  return eligible;
+}
+
+/**
+ * Gets the Ed25519 keys that can sign a portable activity: the keys whose
+ * verification methods are DID URLs for the activity's DID.
+ * @param activityId The ID of the portable activity.
+ * @param keys The Ed25519 keys.
+ * @param single Whether exactly one key has to qualify.  Otherwise, at least
+ *               one key has to.
+ * @throws {TypeError} If no key qualifies, or `single` is `true` and more
+ *                     than one key qualifies.
+ */
+function getPortableActivityKeys(
+  activityId: URL,
+  keys: readonly ProofSigningCandidate[],
+  single: boolean,
+): readonly ProofSigningCandidate[] {
   // The DID of a compatible identifier is not its web origin, so the DIDs
   // are compared rather than the FEP-fe34 origins of the IDs:
   const activityDid = getPortableDid(activityId);
@@ -258,7 +374,7 @@ function selectPortableActivityKey(
       c.verificationMethod.protocol === "did:" &&
       getPortableDid(c.verificationMethod) === activityDid,
   );
-  if (eligible.length !== 1) {
+  if (eligible.length < 1 || (single && eligible.length > 1)) {
     throw new TypeError(
       `Cannot choose an Object Integrity Proof key for the portable activity ` +
         `${activityId.href}: ` +
@@ -271,19 +387,11 @@ function selectPortableActivityKey(
         `proof to be made by its DID, and the map-local compound-proof ` +
         `profile accepts exactly one direct proof per map.  Gateway keys, ` +
         `whose IDs are compatible identifiers, never sign proofs.  Supply ` +
-        `exactly one Ed25519 key whose key ID is a DID URL for ` +
-        `${activityDid}, or sign the activity with signObject() before ` +
-        `sending it.`,
+        `${single ? "exactly one" : "an"} Ed25519 key whose key ID is a DID ` +
+        `URL for ${activityDid}, or sign the activity with signObject() ` +
+        `before sending it.`,
     );
   }
-  getLogger(["fedify", "federation", "outbox"]).debug(
-    "The portable activity {activityId} is signed only by {keyId}, the one " +
-      "Ed25519 key whose verification method matches its DID.",
-    {
-      activityId: activity.id?.href,
-      keyId: eligible[0].verificationMethod.href,
-    },
-  );
   return eligible;
 }
 

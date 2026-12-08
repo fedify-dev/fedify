@@ -75,6 +75,7 @@ import {
   getProofVerificationCacheVariant,
   getVerificationPolicy,
   isVerificationDisabled,
+  type MultipleSigningPolicy,
   type SignaturePolicy,
   type SignaturePolicyViolation,
 } from "./policy.ts";
@@ -2541,6 +2542,93 @@ function getAbortReason(signal: AbortSignal): unknown {
 }
 
 /**
+ * A key pair that signs HTTP requests.
+ * @internal
+ */
+export interface HttpSigningIdentity {
+  readonly keyId: URL;
+  readonly privateKey: CryptoKeyLike;
+}
+
+/**
+ * The identities to sign an HTTP request with, per HTTP signature scheme.
+ * A request is signed only with the schemes that have an identity, and is
+ * never retried with a scheme that has none.
+ * @internal
+ */
+export interface HttpSigningPlan {
+  /** The identity for HTTP Message Signatures (RFC 9421). */
+  readonly rfc9421?: HttpSigningIdentity;
+  /**
+   * How many HTTP Message Signatures (RFC 9421) a request may carry, if
+   * an explicit signing policy says so.  With `"first-match"`, a request
+   * carries a single signature, so an `Accept-Signature` challenge that
+   * asks for more than one is not answered.  If omitted, every signature
+   * a challenge asks for is made.
+   */
+  readonly rfc9421Mode?: NonNullable<MultipleSigningPolicy<unknown>["mode"]>;
+  /** The identity for HTTP Signatures (draft-cavage-http-signatures-12). */
+  readonly draft?: HttpSigningIdentity;
+}
+
+/**
+ * Turns a single identity into a plan that signs with it in both schemes,
+ * as {@link doubleKnock} does, and leaves a plan as is.
+ * @internal
+ */
+export function toHttpSigningPlan(
+  signing: HttpSigningIdentity | HttpSigningPlan,
+): HttpSigningPlan {
+  return "keyId" in signing ? { rfc9421: signing, draft: signing } : signing;
+}
+
+function getPlanIdentity(
+  plan: HttpSigningPlan,
+  spec: HttpMessageSignaturesSpec,
+): HttpSigningIdentity | undefined {
+  return spec === "rfc9421" ? plan.rfc9421 : plan.draft;
+}
+
+/**
+ * Whether the plan can actually sign with the spec.  Unlike
+ * {@link getPlanIdentity}, which reflects only the signing policy, this also
+ * accounts for draft-cavage being able to sign only with RSASSA-PKCS1-v1_5
+ * keys.
+ */
+function canSignWith(
+  plan: HttpSigningPlan,
+  spec: HttpMessageSignaturesSpec,
+): boolean {
+  const identity = getPlanIdentity(plan, spec);
+  return (
+    identity != null &&
+    (spec === "rfc9421" ||
+      identity.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5")
+  );
+}
+
+function getOtherSpec(
+  spec: HttpMessageSignaturesSpec,
+): HttpMessageSignaturesSpec {
+  return spec === "rfc9421" ? "draft-cavage-http-signatures-12" : "rfc9421";
+}
+
+/**
+ * Gets the RFC 9421 algorithm identifier of a signing key, which an
+ * `Accept-Signature` challenge may require.
+ */
+function getRfc9421Algorithm(key: CryptoKeyLike): string | null {
+  switch (key.algorithm.name) {
+    case "RSASSA-PKCS1-v1_5":
+      return "rsa-v1_5-sha256";
+    case "Ed25519":
+      return "ed25519";
+    default:
+      return null;
+  }
+}
+
+/**
  * Opens a fetch session for a hop of a double-knock request.
  * @param url The URL of the hop.
  * @returns The session.  It must be closed.
@@ -2579,7 +2667,7 @@ export async function doubleKnock(
 ): Promise<Response> {
   const { response } = await doubleKnockCore(
     request,
-    identity,
+    toHttpSigningPlan(identity),
     options,
     openGlobalFetchHop,
   );
@@ -2593,7 +2681,8 @@ export async function doubleKnock(
  * so `consume` must read or cancel the response body before it returns.
  * This is not exported from any entry point.
  * @param request The request to send.
- * @param identity The identity to use for signing the request.
+ * @param signing The identity to use for signing the request, or the
+ *                identities to use for each HTTP signature scheme.
  * @param options The options for double-knock requests.
  * @param openHop The function to open a session for each hop.  The session of
  *                a hop is closed before the next hop is opened.
@@ -2603,7 +2692,7 @@ export async function doubleKnock(
  */
 export async function doubleKnockScoped<T>(
   request: Request,
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  signing: HttpSigningIdentity | HttpSigningPlan,
   options: DoubleKnockOptions,
   openHop: DoubleKnockOpenHop,
   consume: (response: Response) => Promise<T>,
@@ -2611,7 +2700,7 @@ export async function doubleKnockScoped<T>(
 ): Promise<T> {
   const { response, session } = await doubleKnockCore(
     request,
-    identity,
+    toHttpSigningPlan(signing),
     options,
     openHop,
     observation,
@@ -2672,13 +2761,29 @@ function cancelResponseBody(response: Response, url: string): void {
 
 async function doubleKnockCore(
   request: Request,
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  plan: HttpSigningPlan,
   options: DoubleKnockOptions,
   openHop: DoubleKnockOpenHop,
   observation?: DoubleKnockObservation,
 ): Promise<DoubleKnockHop> {
   const { specDeterminer, log, tracerProvider, signal } = options;
+  if (plan.rfc9421 == null && plan.draft == null) {
+    throw new TypeError("No identity to sign the request with.");
+  }
   signal?.throwIfAborted();
+  const signWith = (
+    target: Request,
+    spec: HttpMessageSignaturesSpec,
+    rfc9421?: Rfc9421SignRequestOptions,
+  ): Promise<Request> => {
+    const identity = getPlanIdentity(plan, spec)!;
+    return signRequest(target, identity.privateKey, identity.keyId, {
+      spec,
+      tracerProvider,
+      body,
+      ...(rfc9421 == null ? {} : { rfc9421 }),
+    });
+  };
   const maximumRedirection = options.maxRedirection ?? DEFAULT_MAX_REDIRECTION;
   const visited = new Set<string>();
 
@@ -2695,25 +2800,35 @@ async function doubleKnockCore(
     for (let redirected = 0; ; redirected++) {
       visited.add(request.url);
       const origin = new URL(request.url).origin;
-      // Only RSASSA-PKCS1-v1_5 keys can sign with draft-cavage, so other keys
-      // always start with RFC 9421, whatever spec the origin remembers:
-      const firstTrySpec: HttpMessageSignaturesSpec =
-        specDeterminer == null ||
-        identity.privateKey.algorithm.name !== "RSASSA-PKCS1-v1_5"
+      const determinedSpec: HttpMessageSignaturesSpec =
+        specDeterminer == null
           ? "rfc9421"
           : await observeDoubleKnockOperation(observation, "spec-lookup", () =>
               specDeterminer.determineSpec(origin),
             );
+      // A spec that the policy disables is ignored, and is not overwritten
+      // either, since it may become usable again once the policy changes:
+      const rememberable = getPlanIdentity(plan, determinedSpec) != null;
+      // Only RSASSA-PKCS1-v1_5 keys can sign with draft-cavage, so other keys
+      // start with RFC 9421, whatever spec the origin remembers; the spec
+      // they succeed with is remembered as usual.  A spec without any identity
+      // is never chosen, so that signing fails with a meaningful error:
+      const firstTrySpec =
+        canSignWith(plan, determinedSpec) ||
+        getPlanIdentity(plan, getOtherSpec(determinedSpec)) == null
+          ? determinedSpec
+          : getOtherSpec(determinedSpec);
+      const rememberSpec = (spec: HttpMessageSignaturesSpec) =>
+        observeDoubleKnockOperation(observation, "post-response", () =>
+          rememberable
+            ? (specDeterminer?.rememberSpec(origin, spec) ?? Promise.resolve())
+            : Promise.resolve(),
+        );
       signal?.throwIfAborted();
       let signedRequest = await observeDoubleKnockOperation(
         observation,
         "signing",
-        () =>
-          signRequest(request, identity.privateKey, identity.keyId, {
-            spec: firstTrySpec,
-            tracerProvider,
-            body,
-          }),
+        () => signWith(request, firstTrySpec),
       );
       signal?.throwIfAborted();
       log?.(signedRequest);
@@ -2742,24 +2857,45 @@ async function doubleKnockCore(
         // RFC 9421 §5: If the response includes an Accept-Signature header,
         // attempt a challenge-driven retry before falling back to spec-swap.
         const acceptSigHeader = response.headers.get("Accept-Signature");
-        if (acceptSigHeader != null) {
+        const challengeIdentity = plan.rfc9421;
+        const localAlg =
+          challengeIdentity == null
+            ? null
+            : getRfc9421Algorithm(challengeIdentity.privateKey);
+        if (
+          acceptSigHeader != null &&
+          challengeIdentity != null &&
+          localAlg != null
+        ) {
           const entries = validateAcceptSignature(
             parseAcceptSignature(acceptSigHeader),
             request,
           );
-          const localKeyId = identity.keyId.href;
-          const localAlg = getRfc9421SigningAlgorithm(identity.privateKey);
+          const localKeyId = challengeIdentity.keyId.href;
+          const compatible = entries.flatMap((entry) => {
+            const rfc9421 = fulfillAcceptSignature(entry, localKeyId, localAlg);
+            return rfc9421 == null ? [] : [{ entry, rfc9421 }];
+          });
           // RFC 9421 §5: "The target message of an Accept-Signature field MUST
           // include all labeled signatures indicated in the Accept-Signature
           // field."  We therefore accumulate every compatible entry's signature
           // into challengeRequest before sending a single retry, rather than
-          // stopping at the first success.
+          // stopping at the first success.  A policy that allows a single
+          // signature therefore cannot answer a challenge that asks for more:
+          const declined =
+            plan.rfc9421Mode === "first-match" && compatible.length > 1;
+          if (declined) {
+            logger.debug(
+              "Not answering the Accept-Signature challenge, which asks for " +
+                "{count} signatures, since the signature policy allows only " +
+                "one HTTP Message Signature per request.",
+              { count: compatible.length },
+            );
+          }
           let fulfilled = false;
           let challengeRequest: Request | undefined;
-          for (const entry of entries) {
+          for (const { entry, rfc9421 } of declined ? [] : compatible) {
             signal?.throwIfAborted();
-            const rfc9421 = fulfillAcceptSignature(entry, localKeyId, localAlg);
-            if (rfc9421 == null) continue;
             logger.debug(
               "Received Accept-Signature challenge; accumulating " +
                 "label {label} and components {components}.",
@@ -2768,16 +2904,10 @@ async function doubleKnockCore(
             try {
               // Pass the previously-signed request so that Signature-Input /
               // Signature headers are appended to rather than overwritten.
-              challengeRequest = await signRequest(
+              challengeRequest = await signWith(
                 challengeRequest ?? request,
-                identity.privateKey,
-                identity.keyId,
-                {
-                  spec: "rfc9421",
-                  tracerProvider,
-                  body,
-                  rfc9421,
-                },
+                "rfc9421",
+                rfc9421,
               );
               fulfilled = true;
             } catch (error) {
@@ -2805,13 +2935,7 @@ async function doubleKnockCore(
           if (fulfilled && !isRedirectResponse(response)) {
             if (response.status < 300) {
               observation?.response(response, "final");
-              await observeDoubleKnockOperation(
-                observation,
-                "post-response",
-                () =>
-                  specDeterminer?.rememberSpec(origin, "rfc9421") ??
-                  Promise.resolve(),
-              );
+              await rememberSpec("rfc9421");
               return { response, session };
             }
             if (response.status !== 400 && response.status !== 401) {
@@ -2822,18 +2946,25 @@ async function doubleKnockCore(
           // Otherwise use the legacy fallback, or follow the redirect below.
         }
 
-        // The draft-cavage fallback can sign only with RSASSA-PKCS1-v1_5 keys:
-        if (
-          !isRedirectResponse(response) &&
-          identity.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5"
-        ) {
+        const spec = getOtherSpec(firstTrySpec);
+        // The draft-cavage fallback can sign only with RSASSA-PKCS1-v1_5 keys,
+        // and neither spec is retried when the policy disables it:
+        if (!isRedirectResponse(response) && !canSignWith(plan, spec)) {
+          logger.debug(
+            "Failed to verify with the spec {spec} ({status} {statusText}); " +
+              "not retrying with spec {secondSpec}, which cannot be used for " +
+              "signing.",
+            {
+              spec: firstTrySpec,
+              secondSpec: spec,
+              status: response.status,
+              statusText: response.statusText,
+            },
+          );
+        } else if (!isRedirectResponse(response)) {
           observation?.response(response, "intermediate");
           // verification failed; retry with the other spec of HTTP Signatures
           // (double-knocking; see https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions)
-          const spec =
-            firstTrySpec === "draft-cavage-http-signatures-12"
-              ? "rfc9421"
-              : "draft-cavage-http-signatures-12";
           getLogger(["fedify", "sig", "http"]).debug(
             "Failed to verify with the spec {spec} ({status} {statusText}); retrying with spec {secondSpec}... (double-knocking)",
             {
@@ -2849,12 +2980,7 @@ async function doubleKnockCore(
           signedRequest = await observeDoubleKnockOperation(
             observation,
             "signing",
-            () =>
-              signRequest(request, identity.privateKey, identity.keyId, {
-                spec,
-                tracerProvider,
-                body,
-              }),
+            () => signWith(request, spec),
           );
           signal?.throwIfAborted();
           log?.(signedRequest);
@@ -2871,23 +2997,12 @@ async function doubleKnockCore(
             response.status !== 401
           ) {
             observation?.response(response, "final");
-            await observeDoubleKnockOperation(
-              observation,
-              "post-response",
-              () =>
-                specDeterminer?.rememberSpec(origin, spec) ?? Promise.resolve(),
-            );
+            await rememberSpec(spec);
           }
         }
       } else if (!firstRedirected) {
         observation?.response(response, "final");
-        await observeDoubleKnockOperation(
-          observation,
-          "post-response",
-          () =>
-            specDeterminer?.rememberSpec(origin, firstTrySpec) ??
-            Promise.resolve(),
-        );
+        await rememberSpec(firstTrySpec);
       }
       if (!isRedirectResponse(response)) {
         observation?.response(response, "final");

@@ -27,8 +27,14 @@ import {
   type DoubleKnockOpenHop,
   doubleKnockScoped,
   type HttpMessageSignaturesSpecDeterminer,
+  type HttpSigningPlan,
 } from "../sig/http.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
 import { isPortableUri } from "../sig/portable-key-id.ts";
+import {
+  hasDefaultHttpSigningScheme,
+  planHttpSigning,
+} from "./signing-policy.ts";
 import type { OutboundAttemptObservation } from "./outbound-observation.ts";
 import { getDurationMs, getFederationMetrics } from "./metrics.ts";
 import {
@@ -280,6 +286,24 @@ export interface SendActivityParameters {
    * @since 1.6.0
    */
   readonly specDeterminer?: HttpMessageSignaturesSpecDeterminer;
+
+  /**
+   * The signature policy that chooses the keys among {@link keys} to sign
+   * the request with in each HTTP signature scheme.  If omitted, the first
+   * RSA key signs the request in both schemes.
+   * @internal
+   */
+  readonly signaturePolicy?: SignaturePolicy;
+
+  /**
+   * Whether to warn if no key satisfies an explicit {@link signaturePolicy}.
+   * It is `false` when another delivery of the same activity with the same
+   * keys has already been diagnosed, so that an activity sent to many
+   * inboxes, or retried, does not repeat the same warning for each of them.
+   * @default `true`
+   * @internal
+   */
+  readonly diagnoseSigningPolicy?: boolean;
 
   /**
    * The meter provider for recording metrics.
@@ -536,6 +560,8 @@ async function sendActivityInternal(
     allowPrivateAddress,
     headers,
     specDeterminer,
+    signaturePolicy,
+    diagnoseSigningPolicy,
     meterProvider,
     tracerProvider,
   }: SendActivityParameters,
@@ -686,19 +712,35 @@ async function sendActivityInternal(
       attempt?.failure({ kind: "local", phase: "request-preparation", error });
       throw error;
     }
-    let rsaKey: SenderKeyPair<CryptoKeyLike> | null = null;
-    for (const key of keys) {
-      if (key.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5") {
-        rsaKey = key;
-        break;
-      }
-    }
-    if (rsaKey == null && keys.length < 1) {
+    // No keys are given on purpose, e.g., when the activity is authenticated
+    // by its own proof, or when no forwarding key satisfies the policy, which
+    // has then been diagnosed with the keys of the actor, so an empty list is
+    // not diagnosed against the policy:
+    const signingPlan: HttpSigningPlan =
+      keys.length < 1
+        ? {}
+        : planHttpSigning(signaturePolicy, keys, {
+            description: "the activity {activityId} to {inbox}",
+            properties: { activityId, inbox: inbox.href },
+            diagnose: diagnoseSigningPolicy,
+          });
+    const signed = signingPlan.draft != null || signingPlan.rfc9421 != null;
+    if (!signed && keys.length < 1) {
       logger.debug(
         "Sending the activity {activityId} to {inbox} without a signature.",
         { activityId, inbox: inbox.href },
       );
-    } else if (rsaKey == null) {
+    } else if (!signed && !hasDefaultHttpSigningScheme(signaturePolicy)) {
+      // Each HTTP signature scheme is either turned off, or has an explicit
+      // preference that resolveSigningKey() has diagnosed if no key meets it.
+      // A scheme the policy says nothing about falls back to the first RSA
+      // key without a word, so the warning below is for that case:
+      logger.debug(
+        "Sending the activity {activityId} to {inbox} without a signature, " +
+          "as the signature policy chooses no key to sign it with.",
+        { activityId, inbox: inbox.href },
+      );
+    } else if (!signed) {
       logger.warn(
         "No supported key found to sign the request to {inbox}.  " +
           "The request will be sent without a signature.  " +
@@ -739,31 +781,30 @@ async function sendActivityInternal(
             },
           };
     try {
-      outcome =
-        rsaKey == null
-          ? await fetchWithValidatedRedirects(
-              request,
-              openDeliveryHop,
-              consume,
-              attempt,
-              signal,
-            )
-          : await doubleKnockScoped(
-              request,
-              rsaKey,
-              { tracerProvider, specDeterminer: boundedSpecDeterminer, signal },
-              openDeliveryHop,
-              consume,
-              attempt == null
-                ? undefined
-                : {
-                    fetch: (request, submit) => attempt.fetch(request, submit),
-                    response: (response, disposition) =>
-                      attempt.response(response, disposition),
-                    error: (phase, error) =>
-                      attempt.failure({ kind: "local", phase, error }),
-                  },
-            );
+      outcome = !signed
+        ? await fetchWithValidatedRedirects(
+            request,
+            openDeliveryHop,
+            consume,
+            attempt,
+            signal,
+          )
+        : await doubleKnockScoped(
+            request,
+            signingPlan,
+            { tracerProvider, specDeterminer: boundedSpecDeterminer, signal },
+            openDeliveryHop,
+            consume,
+            attempt == null
+              ? undefined
+              : {
+                  fetch: (request, submit) => attempt.fetch(request, submit),
+                  response: (response, disposition) =>
+                    attempt.response(response, disposition),
+                  error: (phase, error) =>
+                    attempt.failure({ kind: "local", phase, error }),
+                },
+          );
     } catch (error) {
       attempt?.unknown(error);
       // A refused redirect remains a policy error rather than a transport

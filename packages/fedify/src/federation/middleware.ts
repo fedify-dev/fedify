@@ -99,6 +99,9 @@ import {
   DEFAULT_MAX_RFC9421_SIGNATURES,
   type HttpMessageSignaturesSpec,
   type HttpMessageSignaturesSpecDeterminer,
+  type HttpSigningIdentity,
+  type HttpSigningPlan,
+  toHttpSigningPlan,
   validateMaxSignatures,
   verifyRequest,
 } from "../sig/http.ts";
@@ -118,6 +121,8 @@ import {
 import { getKeyOwner, type GetKeyOwnerOptions } from "../sig/owner.ts";
 import {
   getSignaturePolicyWarnings,
+  getSigningAlgorithms,
+  isSigningDisabled,
   normalizeSignaturePolicy,
   type SignaturePolicy,
 } from "../sig/policy.ts";
@@ -142,7 +147,7 @@ import {
   hasProofLike,
   verifyObjectDetailed,
 } from "../sig/proof.ts";
-import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
+import { createAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import { kvCache } from "../utils/kv-cache.ts";
 import { isInAudience } from "./audience.ts";
 import {
@@ -274,6 +279,16 @@ import {
   resolvePortableInboxRecipient,
 } from "./portable-inbox.ts";
 import { getOrderingDestination } from "./portable-delivery.ts";
+import {
+  createSigningPolicyDiagnosisClaim,
+  getFirstRsaKey,
+  getPrimaryIdentity,
+  hasHttpSigningPolicy,
+  planHttpSigning,
+  resolveSigningKey,
+  type SigningPolicyDiagnosisClaim,
+  type SigningSubject,
+} from "./signing-policy.ts";
 import {
   assertSupportedCompoundProofShape,
   signOutgoingActivity,
@@ -480,6 +495,16 @@ function getPortableMessageFields(
     ...(portableInbox == null ? {} : { portableInbox }),
     ...(gatewayInboxes == null ? {} : { gatewayInboxes: [...gatewayInboxes] }),
   };
+}
+
+/**
+ * Plans to sign HTTP requests with an identity in both HTTP signature schemes,
+ * or not to sign them if there is no identity.
+ */
+function toHttpSigningPlanOrEmpty(
+  identity: HttpSigningIdentity | null,
+): HttpSigningPlan {
+  return identity == null ? {} : toHttpSigningPlan(identity);
 }
 
 /**
@@ -813,6 +838,14 @@ export class FederationImpl<TContextData>
   documentLoaderFactory: DocumentLoaderFactory;
   contextLoaderFactory: DocumentLoaderFactory;
   authenticatedDocumentLoaderFactory: AuthenticatedDocumentLoaderFactory;
+  /**
+   * Gets a document loader that signs its requests as planned, or does not
+   * sign them if the plan is empty.
+   */
+  authenticatedDocumentLoaderForPlan: (
+    plan: HttpSigningPlan,
+    factoryOpts?: DocumentLoaderFactoryOptions,
+  ) => DocumentLoader;
   allowPrivateAddress: boolean;
   userAgent?: GetUserAgentOptions | string;
   onOutboxError?: OutboxErrorHandler;
@@ -822,6 +855,12 @@ export class FederationImpl<TContextData>
   skipSignatureVerification: boolean;
   /** The normalized {@link FederationOptions.signaturePolicy}. */
   signaturePolicy?: SignaturePolicy;
+  /**
+   * Tells whether a delivery should warn if no key satisfies the signature
+   * policy, so that an activity sent to many inboxes warns once.
+   */
+  readonly claimSigningPolicyDiagnosis: SigningPolicyDiagnosisClaim =
+    createSigningPolicyDiagnosisClaim();
   outboxRetryPolicy: RetryPolicy;
   inboxRetryPolicy: RetryPolicy;
   taskRetryPolicy: RetryPolicy;
@@ -1112,18 +1151,28 @@ export class FederationImpl<TContextData>
             ? true
             : undefined,
       });
-    this.authenticatedDocumentLoaderFactory = (identity, factoryOpts) =>
-      instrumentDocumentLoader(
+    this.authenticatedDocumentLoaderForPlan = (plan, factoryOpts) => {
+      const primary = getPrimaryIdentity(plan);
+      if (primary == null) return this.documentLoaderFactory(factoryOpts);
+      return instrumentDocumentLoader(
         userAuthFactory != null
           ? // Forward `factoryOpts` so user-supplied factories receive the
             // per-call `DocumentLoaderFactoryOptions` (allowPrivateAddress,
             // userAgent) just like they did before this wrapper was added.
-            userAuthFactory(identity, factoryOpts)
+            // Such a factory takes a single identity, so it cannot follow
+            // the plan beyond the identity that it signs with.
+            userAuthFactory(
+              {
+                keyId: primary.keyId,
+                privateKey: asCryptoKey(primary.privateKey),
+              },
+              factoryOpts,
+            )
           : // The built-in default honors per-call `factoryOpts` overrides
             // the same way `documentLoaderFactory` / `contextLoaderFactory`
             // do above, falling back to the constructor-level settings when
             // the caller did not supply an override.
-            getAuthenticatedDocumentLoader(identity, {
+            createAuthenticatedDocumentLoader(plan, {
               allowPrivateAddress:
                 factoryOpts?.allowPrivateAddress ?? allowPrivateAddress,
               userAgent: factoryOpts?.userAgent ?? userAgent,
@@ -1145,6 +1194,22 @@ export class FederationImpl<TContextData>
           // The authenticated document loader does not cache.
           cacheEnabled: userAuthFactory == null ? false : undefined,
         },
+      );
+    };
+    this.authenticatedDocumentLoaderFactory = (identity, factoryOpts) =>
+      this.authenticatedDocumentLoaderForPlan(
+        hasHttpSigningPolicy(this.signaturePolicy)
+          ? planHttpSigning(
+              this.signaturePolicy,
+              [identity],
+              {
+                description: "the authenticated document loader's requests",
+                properties: { keyId: identity.keyId.href },
+              },
+              (keys) => keys[0] ?? null,
+            )
+          : toHttpSigningPlan(identity),
+        factoryOpts,
       );
     this.userAgent = userAgent;
     this.onOutboxError = options.onOutboxError;
@@ -1691,7 +1756,6 @@ export class FederationImpl<TContextData>
       headers: message.headers,
     };
     const keys: SenderKeyPair[] = [];
-    let rsaKeyPair: SenderKeyPair | null = null;
     for (const { keyId, privateKey } of message.keys) {
       const importPair = async (): Promise<SenderKeyPair> => ({
         keyId: new URL(keyId),
@@ -1701,12 +1765,6 @@ export class FederationImpl<TContextData>
         worker == null
           ? await importPair()
           : await worker.prepare("key-import", importPair);
-      if (
-        rsaKeyPair == null &&
-        pair.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5"
-      ) {
-        rsaKeyPair = pair;
-      }
       keys.push(pair);
     }
     const loaderOptions = this.#getLoaderOptions(message.baseUrl);
@@ -1750,10 +1808,16 @@ export class FederationImpl<TContextData>
     };
     const parseActivity = () => {
       const contextLoader = this.contextLoaderFactory(loaderOptions);
-      const documentLoader =
-        rsaKeyPair == null
-          ? this.documentLoaderFactory(loaderOptions)
-          : this.authenticatedDocumentLoaderFactory(rsaKeyPair, loaderOptions);
+      const documentLoader = this.getAuthenticatedDocumentLoaderForKeys(
+        keys,
+        message.activityId == null
+          ? { description: "the requests to load an activity without an ID" }
+          : {
+              description: "the requests to load activity {activityId}",
+              properties: { activityId: message.activityId },
+            },
+        loaderOptions,
+      );
       return Activity.fromJsonLd(message.activity, {
         contextLoader,
         documentLoader,
@@ -1922,6 +1986,12 @@ export class FederationImpl<TContextData>
         observation,
         allowPrivateAddress: this.allowPrivateAddress,
         keys,
+        signaturePolicy: this.signaturePolicy,
+        diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
+          this.signaturePolicy,
+          message.activityId,
+          keys,
+        ),
         activity: message.activity,
         activityId: message.activityId,
         activityType: message.activityType,
@@ -2443,6 +2513,12 @@ export class FederationImpl<TContextData>
           observation,
           allowPrivateAddress: this.allowPrivateAddress,
           keys,
+          signaturePolicy: this.signaturePolicy,
+          diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
+            this.signaturePolicy,
+            message.activityId,
+            keys,
+          ),
           activity: message.activity,
           activityId: message.activityId,
           activityType: message.activityType,
@@ -3672,6 +3748,27 @@ export class FederationImpl<TContextData>
     });
   }
 
+  /**
+   * Gets a document loader that signs its requests with the keys of an actor
+   * according to the signature policy.  Without a policy for HTTP signatures,
+   * it signs them with the first RSASSA-PKCS1-v1_5 key, if any.
+   * @param keys The keys of the actor.
+   * @param subject What the loader signs, for diagnostics.
+   * @param factoryOpts The options for the document loader factory.
+   * @returns The document loader, which does not sign the requests if no key
+   *          can sign them.
+   */
+  getAuthenticatedDocumentLoaderForKeys(
+    keys: readonly SenderKeyPair<CryptoKeyLike>[],
+    subject: SigningSubject,
+    factoryOpts?: DocumentLoaderFactoryOptions,
+  ): DocumentLoader {
+    const plan = hasHttpSigningPolicy(this.signaturePolicy)
+      ? planHttpSigning(this.signaturePolicy, keys, subject)
+      : toHttpSigningPlanOrEmpty(getFirstRsaKey(keys));
+    return this.authenticatedDocumentLoaderForPlan(plan, factoryOpts);
+  }
+
   #getLoaderOptions(origin: URL | string): DocumentLoaderFactoryOptions {
     origin =
       typeof origin === "string" ? new URL(origin).origin : origin.origin;
@@ -3741,18 +3838,21 @@ export class FederationImpl<TContextData>
     // activity; its Object Integrity Proof does that instead:
     const resolveRsaKey = () => {
       const ldSignable = !hasPortableActor(activity);
-      let rsaKey: SenderKeyPair<CryptoKeyLike> | null = null;
-      for (const { keyId, privateKey } of keys) {
+      for (const { privateKey } of keys) {
         validateCryptoKey(privateKey, "private");
-        if (
-          ldSignable &&
-          rsaKey == null &&
-          privateKey.algorithm.name === "RSASSA-PKCS1-v1_5" &&
-          !isPortableKeyId(keyId)
-        ) {
-          rsaKey = { keyId, privateKey };
-        }
       }
+      const rsaKey = ldSignable
+        ? resolveSigningKey(
+            this.signaturePolicy,
+            "linkedDataSignatures",
+            keys.filter(({ keyId }) => !isPortableKeyId(keyId)),
+            getFirstRsaKey,
+            {
+              description: "the activity {activityId}",
+              properties: { activityId },
+            },
+          )
+        : null;
       return { rsaKey, ldSignable };
     };
     observation?.setPhase("key-resolution");
@@ -3774,6 +3874,11 @@ export class FederationImpl<TContextData>
           contextLoader,
           tracerProvider: this.tracerProvider,
           appendToExistingProofs: false,
+          signaturePolicy: this.signaturePolicy,
+          // Context.sendActivity(), which every activity sent here comes
+          // through, has already signed it with the same policy, and logged
+          // why no proof is created, if the policy is the reason:
+          diagnose: false,
         },
       );
     const signed =
@@ -3816,19 +3921,26 @@ export class FederationImpl<TContextData>
         { activityId },
       );
     } else if (rsaKey == null) {
-      logger.warn(
-        "No supported key found to create a Linked Data signature for " +
-          "the activity {activityId}.  The activity will be sent without " +
-          "a Linked Data signature.  In order to create a Linked Data " +
-          "signature, at least one RSASSA-PKCS1-v1_5 key must be provided.",
-        () => ({
-          activityId,
-          keys: keys.map((pair) => ({
-            keyId: pair.keyId.href,
-            privateKey: pair.privateKey,
-          })),
-        }),
-      );
+      // If the policy says anything about signing Linked Data Signatures,
+      // resolveSigningKey() has already logged why no key is chosen.
+      if (
+        getSigningAlgorithms(this.signaturePolicy, "linkedDataSignatures") ===
+        undefined
+      ) {
+        logger.warn(
+          "No supported key found to create a Linked Data signature for " +
+            "the activity {activityId}.  The activity will be sent without " +
+            "a Linked Data signature.  In order to create a Linked Data " +
+            "signature, at least one RSASSA-PKCS1-v1_5 key must be provided.",
+          () => ({
+            activityId,
+            keys: keys.map((pair) => ({
+              keyId: pair.keyId.href,
+              privateKey: pair.privateKey,
+            })),
+          }),
+        );
+      }
     } else {
       const signLinkedData = async () => {
         try {
@@ -3853,7 +3965,14 @@ export class FederationImpl<TContextData>
           ? await signLinkedData()
           : await worker.prepare("signing", signLinkedData);
     }
-    if (!hasProof) {
+    // If the policy says anything about signing Object Integrity Proofs,
+    // signOutgoingActivity() has already logged why no proof is created,
+    // when Context.sendActivity() called it.
+    if (
+      !hasProof &&
+      getSigningAlgorithms(this.signaturePolicy, "objectIntegrityProofs") ===
+        undefined
+    ) {
       logger.warn(
         "No supported key found to create a proof for the activity {activityId}.  " +
           "The activity will be sent without a proof.  " +
@@ -3919,6 +4038,12 @@ export class FederationImpl<TContextData>
                 observation: delivery,
                 allowPrivateAddress: this.allowPrivateAddress,
                 keys,
+                signaturePolicy: this.signaturePolicy,
+                diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
+                  this.signaturePolicy,
+                  sendActivityId,
+                  keys,
+                ),
                 activity: jsonLd,
                 activityId: sendActivityId,
                 activityType,
@@ -5317,6 +5442,7 @@ export class FederationImpl<TContextData>
                         ? undefined
                         : () => this._startQueueAutomatically(contextData),
                       allowPrivateAddress: this.allowPrivateAddress,
+                      signaturePolicy: this.signaturePolicy,
                       getKeys: () =>
                         this.#getPortableGatewayKeyPairs(
                           context,
@@ -6331,6 +6457,16 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       }
       return identifierPromise.then(async (identifier) => {
         if (identifier == null) return this.documentLoader;
+        if (hasHttpSigningPolicy(this.federation.signaturePolicy)) {
+          return this.federation.getAuthenticatedDocumentLoaderForKeys(
+            await this.getKeyPairsFromIdentifier(identifier),
+            {
+              description:
+                "the document loader's requests for actor {identifier}",
+              properties: { identifier },
+            },
+          );
+        }
         const pair = await this.getRsaKeyPairFromIdentifier(identifier);
         return pair == null
           ? this.documentLoader
@@ -6745,9 +6881,16 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     // does not accept.  This mirrors the guard `FederationImpl.sendActivity()`
     // applies before signing.  Actor key pairs keep appending outside that
     // profile, as they always have.
+    //
+    // If the signature policy disables signing Object Integrity Proofs, no
+    // proof would replace the stripped ones, so they are kept as is.
     observation?.setPhase("signing");
     if (
       actorKeyPairs != null &&
+      !isSigningDisabled(
+        this.federation.signaturePolicy,
+        "objectIntegrityProofs",
+      ) &&
       activityJsonLd != null &&
       !contextMatches &&
       actorKeyPairs.some(
@@ -6786,6 +6929,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
         contextLoader: this.contextLoader,
         tracerProvider: this.tracerProvider,
         appendToExistingProofs: actorKeyPairs != null,
+        signaturePolicy: this.federation.signaturePolicy,
       },
     );
     activity = signed.activity;
@@ -7941,6 +8085,12 @@ async function forwardActivityInternal<TContextData>(
             observation: delivery,
             allowPrivateAddress: ctx.federation.allowPrivateAddress,
             keys,
+            signaturePolicy: ctx.federation.signaturePolicy,
+            diagnoseSigningPolicy: ctx.federation.claimSigningPolicyDiagnosis(
+              ctx.federation.signaturePolicy,
+              ctx.activityId,
+              keys,
+            ),
             activity: ctx.activity,
             activityId: ctx.activityId,
             activityType: ctx.activityType,

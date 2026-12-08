@@ -12,6 +12,7 @@ import {
 } from "../testing/keys.ts";
 import { verifyCompoundPortableObjectProofs } from "../sig/compound-proof.ts";
 import { detachSignature } from "../sig/ld.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import { exportJwk } from "../sig/key.ts";
 import { MemoryKvStore } from "./kv.ts";
@@ -126,10 +127,14 @@ function createQueue(): { queue: MessageQueue; queued: Message[] } {
   };
 }
 
-function createTestFederation(queue?: MessageQueue): FederationImpl<void> {
+function createTestFederation(
+  queue?: MessageQueue,
+  signaturePolicy?: SignaturePolicy,
+): FederationImpl<void> {
   const federation = new FederationImpl<void>({
     kv: new MemoryKvStore(),
     queue,
+    signaturePolicy,
     manuallyStartQueue: true,
     contextLoaderFactory: () => mockDocumentLoader,
     documentLoaderFactory: () => mockDocumentLoader,
@@ -291,6 +296,69 @@ test("a portable activity without exactly one DID-matching key is rejected", asy
     );
     assertEquals(bodies.length, 0, name);
   }
+});
+
+test("an explicit proof policy chooses among the keys matching the DID", async () => {
+  const owner = await didKey();
+  const rotated = await didKey();
+  const unrelated = sender(await didKey());
+  const child = await signedChild(await didKey());
+  const signaturePolicy: SignaturePolicy = {
+    objectIntegrityProofs: {
+      sign: { mode: "first-match", prefer: ["eddsa-jcs-2022"] },
+    },
+  };
+  // E.g., during a key rotation, the DID has two keys; the first one that
+  // the policy prefers signs the activity:
+  const second = {
+    keyId: new URL(`${owner.did}#second`),
+    privateKey: rotated.privateKey,
+  };
+  for (const [keys, expected] of [
+    [[sender(owner), second], owner.keyId],
+    [[second, sender(owner)], second.keyId],
+  ] as const) {
+    const federation = createTestFederation(undefined, signaturePolicy);
+    const ctx = federation.createContext(new URL("https://example.com/"));
+    const { bodies } = await capture(() =>
+      ctx.sendActivity(
+        [rsaKey, unrelated, ...keys],
+        recipient,
+        portableCreate(owner, child),
+      ),
+    );
+    assertEquals(bodies.length, 1);
+    assertEquals(proofOf(bodies[0]).verificationMethod, expected.href);
+  }
+  await assertCompoundVerifies(
+    (
+      await capture(() =>
+        createTestFederation(undefined, signaturePolicy)
+          .createContext(new URL("https://example.com/"))
+          .sendActivity(
+            [rsaKey, sender(owner), second],
+            recipient,
+            portableCreate(owner, child),
+          ),
+      )
+    ).bodies[0],
+  );
+  // The policy does not make a key of another DID eligible, though:
+  const federation = createTestFederation(undefined, signaturePolicy);
+  const ctx = federation.createContext(new URL("https://example.com/"));
+  const { bodies } = await capture(() =>
+    assertRejects(
+      () =>
+        ctx.sendActivity(
+          [rsaKey, unrelated],
+          recipient,
+          portableCreate(owner, child),
+        ),
+      TypeError,
+      "none of its 1 Ed25519 keys",
+    ),
+  );
+  assertEquals(bodies.length, 0);
 });
 
 test("a non-portable activity embedding portable objects needs one key", async () => {
