@@ -117,6 +117,11 @@ import {
 } from "../sig/ld.ts";
 import { getKeyOwner, type GetKeyOwnerOptions } from "../sig/owner.ts";
 import {
+  getSignaturePolicyWarnings,
+  normalizeSignaturePolicy,
+  type SignaturePolicy,
+} from "../sig/policy.ts";
+import {
   getAuthenticationOrigin,
   getCanonicalPortableId,
   getGatewayKeyBase,
@@ -815,6 +820,8 @@ export class FederationImpl<TContextData>
   signatureTimeWindow: Temporal.Duration | Temporal.DurationLike | false;
   maxHttpSignatures: number;
   skipSignatureVerification: boolean;
+  /** The normalized {@link FederationOptions.signaturePolicy}. */
+  signaturePolicy?: SignaturePolicy;
   outboxRetryPolicy: RetryPolicy;
   inboxRetryPolicy: RetryPolicy;
   taskRetryPolicy: RetryPolicy;
@@ -854,6 +861,13 @@ export class FederationImpl<TContextData>
       options.signatureTimeWindow ?? (benchmarkMode ? false : { hours: 1 });
     if (options.maxHttpSignatures !== undefined) {
       validateMaxSignatures(options.maxHttpSignatures, "maxHttpSignatures");
+    }
+    this.signaturePolicy = normalizeSignaturePolicy(options.signaturePolicy);
+    for (const warning of getSignaturePolicyWarnings(this.signaturePolicy, {
+      firstKnock: options.firstKnock,
+      skipSignatureVerification: options.skipSignatureVerification,
+    })) {
+      getLogger(["fedify", "federation"]).warn(warning);
     }
     if (benchmarkMode && options.meterProvider != null) {
       throw new TypeError(
@@ -5135,6 +5149,7 @@ export class FederationImpl<TContextData>
       signatureTimeWindow: this.signatureTimeWindow,
       maxHttpSignatures: this.maxHttpSignatures,
       skipSignatureVerification: this.skipSignatureVerification,
+      signaturePolicy: this.signaturePolicy,
       inboxChallengePolicy: this.inboxChallengePolicy,
       meterProvider: this.meterProvider,
       tracerProvider: this.tracerProvider,
@@ -5664,7 +5679,10 @@ interface PortableActorKeyOwner {
 function createPortableObjectVerifier(
   documentLoader: DocumentLoader,
   contextLoader: DocumentLoader,
-  federation: { readonly tracerProvider: TracerProvider },
+  federation: {
+    readonly tracerProvider: TracerProvider;
+    readonly signaturePolicy?: SignaturePolicy;
+  },
 ): PortableObjectVerifier {
   return (document, options = {}) =>
     verifyPortableObject(document, {
@@ -5672,6 +5690,7 @@ function createPortableObjectVerifier(
       documentLoader: options.documentLoader ?? documentLoader,
       contextLoader: options.contextLoader ?? contextLoader,
       tracerProvider: options.tracerProvider ?? federation.tracerProvider,
+      signaturePolicy: federation.signaturePolicy,
     });
 }
 
@@ -7088,6 +7107,9 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       meterProvider: this.meterProvider,
       tracerProvider: options.tracerProvider ?? this.tracerProvider,
       keyCache,
+      // A proof that the policy rejects cannot authenticate the activity,
+      // which is then fetched by its ID instead, as for inbox deliveries:
+      signaturePolicy: this.federation.signaturePolicy,
     });
     if (verified.status !== "verified") {
       logger.debug("Object Integrity Proofs are not verified.", {
@@ -7629,6 +7651,7 @@ class RequestContextImpl<TContextData>
         documentLoader,
         timeWindow: this.federation.signatureTimeWindow,
         maxSignatures: this.federation.maxHttpSignatures,
+        signaturePolicy: this.federation.signaturePolicy,
         keyCache,
         meterProvider: this.meterProvider,
         tracerProvider: options.tracerProvider ?? this.tracerProvider,

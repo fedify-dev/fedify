@@ -1,5 +1,6 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
 import { Create, CryptographicKey, Person } from "@fedify/vocab";
+import type { SignaturePolicy } from "../sig/policy.ts";
 import {
   type DocumentLoader,
   encodeMultibase,
@@ -8,7 +9,7 @@ import {
   parseIri,
   type RemoteDocument,
 } from "@fedify/vocab-runtime";
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
 import fetchMock from "fetch-mock";
 import serialize from "json-canon";
 import {
@@ -468,12 +469,14 @@ async function deliver(
     actor,
     documentLoader,
     keyId = gatewayKeyId,
+    signaturePolicy,
   }: {
     kv?: MemoryKvStore;
     httpSignature?: boolean;
     actor?: Record<string, unknown>;
     documentLoader?: DocumentLoader;
     keyId?: URL;
+    signaturePolicy?: SignaturePolicy;
   } = {},
 ): Promise<{ status: number; dispatched: number }> {
   documentLoader ??= createLoader({
@@ -522,6 +525,7 @@ async function deliver(
     },
     signatureTimeWindow: { minutes: 5 },
     skipSignatureVerification: false,
+    signaturePolicy,
   });
   lastResponseText = await response.text();
   return { status: response.status, dispatched };
@@ -560,6 +564,19 @@ test("handleInbox() requires proofs of portable actors despite gateway signature
       status: 202,
       dispatched: 1,
     },
+  );
+});
+
+test("handleInbox() rejects portable actors if proofs are disabled", async () => {
+  // The gateway's HTTP signature cannot stand in for the disabled proof:
+  const signaturePolicy: SignaturePolicy = {
+    objectIntegrityProofs: { verify: false },
+  };
+  assertEquals(
+    await deliver(await sign(await createJson("signed-disabled")), [gateway], {
+      signaturePolicy,
+    }),
+    { status: 401, dispatched: 0 },
   );
 });
 
@@ -984,8 +1001,9 @@ test("verifyRequest() does not vouch for the owners of keys that fail to verify 
   const keyCache = new (class extends KvKeyCache {
     override compatibleKeyScope(
       scope: CompatibleKeyScope,
+      variant?: string,
     ): Required<CompatibleKeyCache> {
-      const scoped = super.compatibleKeyScope(scope);
+      const scoped = super.compatibleKeyScope(scope, variant);
       return {
         ...scoped,
         set(keyId, key, options) {
@@ -1056,4 +1074,59 @@ test("Owners of verified gateway keys expire with their cache entries", async ()
     deadline,
   );
   assertEquals(getVerifiedKeyOwnerEvidence(key!, deadline), undefined);
+});
+
+test("verifyRequestDetailed() does not reuse portable keys cached under another proof policy", async () => {
+  const disabled: SignaturePolicy = {
+    objectIntegrityProofs: { verify: false },
+  };
+  for (const [keyId, actor] of [
+    [gatewayKeyId, await actorDocument([gateway])],
+    [apKeyId, await apActorDocument()],
+  ] as const) {
+    for (const spec of [
+      "draft-cavage-http-signatures-12",
+      "rfc9421",
+    ] as const) {
+      const request = await signRequest(
+        new Request("https://local.example/notes/1", {
+          headers: { Accept: "application/activity+json" },
+        }),
+        rsaPrivateKey2,
+        keyId,
+        { spec },
+      );
+      const { documentLoader, fetched } = countingLoader({
+        [compatibleActorId(gateway)]: actor,
+      });
+      const verify = async (
+        keyCache: KvKeyCache,
+        signaturePolicy?: SignaturePolicy,
+      ) =>
+        (
+          await verifyRequestDetailed(request.clone(), {
+            documentLoader,
+            contextLoader: mockDocumentLoader,
+            keyCache,
+            signaturePolicy,
+          })
+        ).verified;
+      const newCache = () => new KvKeyCache(new MemoryKvStore(), ["pk"]);
+      const label = `${keyId.href} ${spec}`;
+      // A key resolved under the default policy does not authenticate
+      // requests once proofs are turned off:
+      const positive = newCache();
+      assert(await verify(positive), label);
+      assertFalse(await verify(positive, disabled), label);
+      // A key rejected while proofs are turned off is accepted once they
+      // are turned on again:
+      const negative = newCache();
+      assertFalse(await verify(negative, disabled), label);
+      assert(await verify(negative), label);
+      // The default policy still reuses what it cached:
+      const count = fetched();
+      assert(await verify(negative), label);
+      assertEquals(fetched(), count, label);
+    }
+  }
 });
