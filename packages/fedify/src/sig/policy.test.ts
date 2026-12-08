@@ -1,0 +1,377 @@
+import { test } from "@fedify/fixture";
+import {
+  deepStrictEqual,
+  doesNotMatch,
+  match,
+  notStrictEqual,
+  ok,
+  strictEqual,
+  throws,
+} from "node:assert/strict";
+import {
+  checkKeyAlgorithm,
+  describeKeyAlgorithm,
+  getProofVerificationCacheVariant,
+  getSignaturePolicyWarnings,
+  getSigningAlgorithms,
+  getVerificationPolicy,
+  keyMatchesAlgorithm,
+  normalizeSignaturePolicy,
+  selectSigningKey,
+  type SignaturePolicy,
+} from "./policy.ts";
+
+const rsaSha256 = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+
+async function generateRsaKey(modulusLength: number): Promise<CryptoKeyPair> {
+  return await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+}
+
+const rsa2048 = await generateRsaKey(2048);
+const rsa3072 = await generateRsaKey(3072);
+const rsa4096 = await generateRsaKey(4096);
+const ed25519 = (await crypto.subtle.generateKey("Ed25519", true, [
+  "sign",
+  "verify",
+])) as CryptoKeyPair;
+
+test("normalizeSignaturePolicy() returns undefined for no policy", () => {
+  strictEqual(normalizeSignaturePolicy(undefined), undefined);
+});
+
+test("normalizeSignaturePolicy() keeps valid policies", () => {
+  const policy: SignaturePolicy = {
+    httpSignatures: {
+      sign: { prefer: [{ ...rsaSha256, minModulusLength: 3072 }] },
+      verify: { allow: [rsaSha256] },
+    },
+    httpMessageSignatures: {
+      sign: { mode: "first-match", prefer: [rsaSha256] },
+      verify: { allow: [{ name: "Ed25519" }, rsaSha256] },
+    },
+    linkedDataSignatures: {
+      sign: false,
+      verify: {
+        allow: [{ signatureType: "RsaSignature2017", algorithm: rsaSha256 }],
+      },
+    },
+    objectIntegrityProofs: {
+      sign: { prefer: ["eddsa-jcs-2022"] },
+      verify: { allow: ["eddsa-jcs-2022"] },
+    },
+  };
+  const normalized = normalizeSignaturePolicy(policy);
+  deepStrictEqual(normalized, policy);
+  ok(Object.isFrozen(normalized));
+  ok(Object.isFrozen(normalized?.httpSignatures?.sign));
+  // Idempotent:
+  strictEqual(normalizeSignaturePolicy(normalized), normalized);
+  // A copy does not share the input's mutability:
+  notStrictEqual(normalized, policy);
+});
+
+test("normalizeSignaturePolicy() reflects changes to a reused policy", () => {
+  const policy: {
+    objectIntegrityProofs: { verify?: false | { allow: ["eddsa-jcs-2022"] } };
+  } = { objectIntegrityProofs: {} };
+  strictEqual(
+    getVerificationPolicy(policy, "objectIntegrityProofs"),
+    undefined,
+  );
+  policy.objectIntegrityProofs.verify = false;
+  strictEqual(getVerificationPolicy(policy, "objectIntegrityProofs"), false);
+  policy.objectIntegrityProofs.verify = { allow: ["eddsa-jcs-2022"] };
+  deepStrictEqual(getVerificationPolicy(policy, "objectIntegrityProofs"), {
+    allow: ["eddsa-jcs-2022"],
+  });
+});
+
+test("normalizeSignaturePolicy() explains why RFC 9421 cannot be signed with Ed25519", () => {
+  throws(
+    () =>
+      normalizeSignaturePolicy({
+        httpMessageSignatures: {
+          // @ts-expect-error: Ed25519 is not supported for signing yet.
+          sign: { prefer: [{ name: "Ed25519" }] },
+        },
+      }),
+    {
+      name: "TypeError",
+      message: /verified with Ed25519 keys, but not signed/,
+    },
+  );
+});
+
+test("getProofVerificationCacheVariant()", () => {
+  strictEqual(getProofVerificationCacheVariant(undefined), undefined);
+  strictEqual(
+    getProofVerificationCacheVariant({ httpSignatures: { verify: false } }),
+    undefined,
+  );
+  strictEqual(
+    getProofVerificationCacheVariant({
+      objectIntegrityProofs: { sign: false },
+    }),
+    undefined,
+  );
+  const disabled = getProofVerificationCacheVariant({
+    objectIntegrityProofs: { verify: false },
+  });
+  const allowed = getProofVerificationCacheVariant({
+    objectIntegrityProofs: { verify: { allow: ["eddsa-jcs-2022"] } },
+  });
+  ok(disabled != null);
+  ok(allowed != null);
+  notStrictEqual(disabled, allowed);
+  strictEqual(
+    getProofVerificationCacheVariant({
+      objectIntegrityProofs: {
+        verify: { allow: ["eddsa-jcs-2022", "eddsa-jcs-2022"] },
+      },
+    }),
+    allowed,
+  );
+});
+
+test("normalizeSignaturePolicy() rejects invalid policies", () => {
+  const invalid: unknown[] = [
+    { httpSignatures: { sign: { prefer: [] } } },
+    { httpSignatures: { verify: { allow: [] } } },
+    { objectIntegrityProofs: { verify: { allow: [] } } },
+    { httpSignatures: { sign: { prefer: [{ name: "ECDSA" }] } } },
+    { httpSignatures: { sign: { prefer: [{ name: "Ed25519" }] } } },
+    // RFC 9421 signing with Ed25519 is not supported yet:
+    { httpMessageSignatures: { sign: { prefer: [{ name: "Ed25519" }] } } },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-512" }] },
+      },
+    },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ name: "RSASSA-PKCS1-v1_5" }] },
+      },
+    },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ ...rsaSha256, minModulusLength: 0 }] },
+      },
+    },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ ...rsaSha256, minModulusLength: -2048 }] },
+      },
+    },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ ...rsaSha256, minModulusLength: 2048.5 }] },
+      },
+    },
+    {
+      httpSignatures: {
+        sign: { prefer: [{ ...rsaSha256, minModulusLength: "2048" }] },
+      },
+    },
+    { objectIntegrityProofs: { sign: { prefer: ["mldsa44-jcs-2024"] } } },
+    { objectIntegrityProofs: { sign: { mode: "multiple", prefer: [] } } },
+    {
+      objectIntegrityProofs: {
+        sign: { mode: "multiple", prefer: ["eddsa-jcs-2022"] },
+      },
+    },
+    { httpSignatures: { sign: { mode: "first-match", prefer: [rsaSha256] } } },
+    {
+      linkedDataSignatures: {
+        verify: { allow: [{ signatureType: "Ed25519Signature2020" }] },
+      },
+    },
+    {
+      linkedDataSignatures: {
+        verify: {
+          allow: [
+            {
+              signatureType: "RsaSignature2017",
+              algorithm: { name: "Ed25519" },
+            },
+          ],
+        },
+      },
+    },
+    { httpSignatures: { sign: true } },
+    { httpSignatures: { verify: null } },
+    { httpSignatures: false },
+    { unknownScheme: {} },
+    { httpSignatures: { verify: { allow: [rsaSha256], require: true } } },
+  ];
+  for (const policy of invalid) {
+    throws(
+      () => normalizeSignaturePolicy(policy as SignaturePolicy),
+      TypeError,
+      JSON.stringify(policy),
+    );
+  }
+});
+
+test("getSigningAlgorithms() and getVerificationPolicy()", () => {
+  const policy: SignaturePolicy = {
+    httpSignatures: { sign: false },
+    linkedDataSignatures: {
+      sign: { prefer: [{ signatureType: "RsaSignature2017" }] },
+    },
+    objectIntegrityProofs: {
+      sign: { prefer: ["eddsa-jcs-2022"] },
+      verify: false,
+    },
+  };
+  strictEqual(getSigningAlgorithms(policy, "httpSignatures"), false);
+  strictEqual(getSigningAlgorithms(policy, "httpMessageSignatures"), undefined);
+  strictEqual(getSigningAlgorithms(undefined, "httpSignatures"), undefined);
+  deepStrictEqual(getSigningAlgorithms(policy, "linkedDataSignatures"), [
+    rsaSha256,
+  ]);
+  deepStrictEqual(getSigningAlgorithms(policy, "objectIntegrityProofs"), [
+    { name: "Ed25519" },
+  ]);
+  strictEqual(getVerificationPolicy(policy, "objectIntegrityProofs"), false);
+  strictEqual(getVerificationPolicy(policy, "httpSignatures"), undefined);
+});
+
+test("keyMatchesAlgorithm() checks the modulus length bound", () => {
+  const floor3072 = { ...rsaSha256, minModulusLength: 3072 } as const;
+  ok(!keyMatchesAlgorithm(rsa2048.publicKey, floor3072));
+  ok(keyMatchesAlgorithm(rsa3072.publicKey, floor3072));
+  ok(keyMatchesAlgorithm(rsa4096.publicKey, floor3072));
+  ok(keyMatchesAlgorithm(rsa2048.privateKey, rsaSha256));
+  ok(!keyMatchesAlgorithm(ed25519.publicKey, rsaSha256));
+  ok(keyMatchesAlgorithm(ed25519.publicKey, { name: "Ed25519" }));
+  ok(!keyMatchesAlgorithm(rsa4096.publicKey, { name: "Ed25519" }));
+});
+
+test("checkKeyAlgorithm() tells why a key is rejected", () => {
+  const allow = [{ ...rsaSha256, minModulusLength: 3072 }] as const;
+  strictEqual(checkKeyAlgorithm(rsa2048.publicKey, allow), "key-too-small");
+  strictEqual(checkKeyAlgorithm(rsa3072.publicKey, allow), null);
+  strictEqual(checkKeyAlgorithm(rsa4096.publicKey, allow), null);
+  strictEqual(
+    checkKeyAlgorithm(ed25519.publicKey, allow),
+    "algorithm-not-allowed",
+  );
+  strictEqual(
+    checkKeyAlgorithm(rsa2048.publicKey, [{ name: "Ed25519" }]),
+    "algorithm-not-allowed",
+  );
+});
+
+test("selectSigningKey() picks the first key of the first matching entry", () => {
+  const keys = [
+    { id: "rsa2048", privateKey: rsa2048.privateKey },
+    { id: "ed25519", privateKey: ed25519.privateKey },
+    { id: "rsa4096", privateKey: rsa4096.privateKey },
+    { id: "rsa3072", privateKey: rsa3072.privateKey },
+  ];
+  strictEqual(selectSigningKey([rsaSha256], keys)?.id, "rsa2048");
+  strictEqual(
+    selectSigningKey([{ ...rsaSha256, minModulusLength: 3072 }], keys)?.id,
+    "rsa4096",
+  );
+  strictEqual(
+    selectSigningKey([{ name: "Ed25519" }, rsaSha256], keys)?.id,
+    "ed25519",
+  );
+  strictEqual(
+    selectSigningKey(
+      [{ ...rsaSha256, minModulusLength: 8192 }, { name: "Ed25519" }],
+      keys,
+    )?.id,
+    "ed25519",
+  );
+  strictEqual(
+    selectSigningKey([{ ...rsaSha256, minModulusLength: 8192 }], keys),
+    null,
+  );
+  strictEqual(selectSigningKey([rsaSha256], []), null);
+});
+
+test("describeKeyAlgorithm() describes keys without key material", () => {
+  deepStrictEqual(describeKeyAlgorithm(rsa3072.privateKey), {
+    algorithm: "RSASSA-PKCS1-v1_5",
+    hash: "SHA-256",
+    modulusLength: 3072,
+  });
+  deepStrictEqual(describeKeyAlgorithm(ed25519.privateKey), {
+    algorithm: "Ed25519",
+  });
+});
+
+test("getSignaturePolicyWarnings()", () => {
+  deepStrictEqual(getSignaturePolicyWarnings(undefined, {}), []);
+  deepStrictEqual(
+    getSignaturePolicyWarnings({ httpSignatures: { sign: false } }, {}),
+    [],
+  );
+  strictEqual(
+    getSignaturePolicyWarnings(
+      { httpMessageSignatures: { sign: false } },
+      { firstKnock: "rfc9421" },
+    ).length,
+    1,
+  );
+  // An omitted firstKnock is "rfc9421", its default:
+  strictEqual(
+    getSignaturePolicyWarnings({ httpMessageSignatures: { sign: false } }, {})
+      .length,
+    1,
+  );
+  deepStrictEqual(
+    getSignaturePolicyWarnings(
+      { httpMessageSignatures: { sign: false } },
+      { firstKnock: "draft-cavage-http-signatures-12" },
+    ),
+    [],
+  );
+  strictEqual(
+    getSignaturePolicyWarnings(
+      { httpSignatures: { sign: false } },
+      { firstKnock: "draft-cavage-http-signatures-12" },
+    ).length,
+    1,
+  );
+  // If both HTTP signature schemes are turned off for signing, neither is
+  // used instead of the other, whichever firstKnock is:
+  const unsigned: SignaturePolicy = {
+    httpSignatures: { sign: false },
+    httpMessageSignatures: { sign: false },
+  };
+  for (const firstKnock of [
+    undefined,
+    "rfc9421",
+    "draft-cavage-http-signatures-12",
+  ] as const) {
+    const warnings = getSignaturePolicyWarnings(unsigned, { firstKnock });
+    strictEqual(warnings.length, 1, firstKnock);
+    match(warnings[0], /without HTTP signatures/);
+    doesNotMatch(warnings[0], /instead/);
+  }
+  const allDisabled: SignaturePolicy = {
+    httpSignatures: { verify: false },
+    httpMessageSignatures: { verify: false },
+    linkedDataSignatures: { verify: false },
+    objectIntegrityProofs: { verify: false },
+  };
+  strictEqual(getSignaturePolicyWarnings(allDisabled, {}).length, 1);
+  strictEqual(
+    getSignaturePolicyWarnings(allDisabled, {
+      skipSignatureVerification: true,
+    }).length,
+    0,
+  );
+});
