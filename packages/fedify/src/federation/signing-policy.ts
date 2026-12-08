@@ -1,4 +1,5 @@
 import type { CryptoKeyLike } from "@fedify/vocab-runtime";
+import { asCryptoKey } from "@fedify/vocab-runtime/internal";
 import { getLogger } from "@logtape/logtape";
 import type { HttpSigningPlan } from "../sig/http.ts";
 import {
@@ -164,6 +165,52 @@ export function planHttpSigning<K extends SigningKeyPair>(
     defaultKey,
     subject,
   );
+  return toPlan(policy, draft, rfc9421);
+}
+
+/**
+ * Plans to sign HTTP requests with the keys already chosen for each HTTP
+ * signature scheme, e.g., the ones that Fedify gives a custom authenticated
+ * document loader factory.  The policy can still turn off a scheme, or rule
+ * out the key chosen for it.
+ * @param policy The signature policy.
+ * @param keys The keys for each scheme.
+ * @param subject What is being signed, for diagnostics.
+ * @returns The plan.  It is empty if the requests should not be signed.
+ * @internal
+ */
+export function planHttpSigningWithKeys(
+  policy: SignaturePolicy | undefined,
+  keys: {
+    readonly httpSignatures?: SigningKeyPair;
+    readonly httpMessageSignatures?: SigningKeyPair;
+  },
+  subject: SigningSubject,
+): HttpSigningPlan {
+  const resolve = (scheme: "httpSignatures" | "httpMessageSignatures") => {
+    const key = keys[scheme];
+    return key == null
+      ? null
+      : resolveSigningKey(
+          policy,
+          scheme,
+          [key],
+          (candidates) => candidates[0] ?? null,
+          subject,
+        );
+  };
+  return toPlan(
+    policy,
+    resolve("httpSignatures"),
+    resolve("httpMessageSignatures"),
+  );
+}
+
+function toPlan(
+  policy: SignaturePolicy | undefined,
+  draft: SigningKeyPair | null,
+  rfc9421: SigningKeyPair | null,
+): HttpSigningPlan {
   const rfc9421Policy =
     normalizeSignaturePolicy(policy)?.httpMessageSignatures?.sign;
   return {
@@ -177,6 +224,35 @@ export function planHttpSigning<K extends SigningKeyPair>(
     ...(rfc9421 == null || rfc9421Policy == null || rfc9421Policy === false
       ? {}
       : { rfc9421Mode: rfc9421Policy.mode ?? "first-match" }),
+  };
+}
+
+/**
+ * Gets the keys of a plan for each HTTP signature scheme, as a custom
+ * authenticated document loader factory gets them.
+ * @internal
+ */
+export function getHttpSigningKeys(plan: HttpSigningPlan): {
+  httpSignatures?: { keyId: URL; privateKey: CryptoKey };
+  httpMessageSignatures?: { keyId: URL; privateKey: CryptoKey };
+} {
+  return {
+    ...(plan.draft == null
+      ? {}
+      : {
+          httpSignatures: {
+            keyId: plan.draft.keyId,
+            privateKey: asCryptoKey(plan.draft.privateKey),
+          },
+        }),
+    ...(plan.rfc9421 == null
+      ? {}
+      : {
+          httpMessageSignatures: {
+            keyId: plan.rfc9421.keyId,
+            privateKey: asCryptoKey(plan.rfc9421.privateKey),
+          },
+        }),
   };
 }
 

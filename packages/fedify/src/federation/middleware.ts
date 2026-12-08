@@ -147,7 +147,10 @@ import {
   hasProofLike,
   verifyObjectDetailed,
 } from "../sig/proof.ts";
-import { createAuthenticatedDocumentLoader } from "../utils/docloader.ts";
+import {
+  createAuthenticatedDocumentLoader,
+  type AuthenticatedDocumentLoaderFactoryOptions,
+} from "../utils/docloader.ts";
 import { kvCache } from "../utils/kv-cache.ts";
 import { isInAudience } from "./audience.ts";
 import {
@@ -282,6 +285,7 @@ import { getOrderingDestination } from "./portable-delivery.ts";
 import {
   createSigningPolicyDiagnosisClaim,
   getFirstRsaKey,
+  getHttpSigningKeys,
   getPrimaryIdentity,
   hasHttpSigningPolicy,
   planHttpSigning,
@@ -494,6 +498,24 @@ function getPortableMessageFields(
   return {
     ...(portableInbox == null ? {} : { portableInbox }),
     ...(gatewayInboxes == null ? {} : { gatewayInboxes: [...gatewayInboxes] }),
+  };
+}
+
+/**
+ * Adds the signature policy, and the keys that it chooses for each HTTP
+ * signature scheme, to the options for a custom authenticated document
+ * loader factory, so that the factory can pass them on to
+ * `getAuthenticatedDocumentLoader()`.
+ */
+function withSignaturePolicy(
+  factoryOpts: DocumentLoaderFactoryOptions | undefined,
+  signaturePolicy: SignaturePolicy,
+  plan: HttpSigningPlan,
+): AuthenticatedDocumentLoaderFactoryOptions {
+  return {
+    ...factoryOpts,
+    signaturePolicy,
+    signingKeys: getHttpSigningKeys(plan),
   };
 }
 
@@ -1159,14 +1181,18 @@ export class FederationImpl<TContextData>
           ? // Forward `factoryOpts` so user-supplied factories receive the
             // per-call `DocumentLoaderFactoryOptions` (allowPrivateAddress,
             // userAgent) just like they did before this wrapper was added.
-            // Such a factory takes a single identity, so it cannot follow
-            // the plan beyond the identity that it signs with.
+            // Such a factory takes a single identity, so it gets the policy
+            // and the keys that the policy chooses for each scheme too; if it
+            // passes its options on to getAuthenticatedDocumentLoader(),
+            // the loader signs with the same keys as the built-in one:
             userAuthFactory(
               {
                 keyId: primary.keyId,
                 privateKey: asCryptoKey(primary.privateKey),
               },
-              factoryOpts,
+              this.signaturePolicy == null
+                ? factoryOpts
+                : withSignaturePolicy(factoryOpts, this.signaturePolicy, plan),
             )
           : // The built-in default honors per-call `factoryOpts` overrides
             // the same way `documentLoaderFactory` / `contextLoaderFactory`

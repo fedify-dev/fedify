@@ -370,8 +370,48 @@ See the [*Getting an authenticated `DocumentLoader`*
 section](./context.md#getting-an-authenticated-documentloader) for details.
 
 If you set this property, the [`signaturePolicy`](#signaturepolicy) option
-only chooses the key that the factory gets; how the returned loader signs
-requests is up to the factory.
+chooses the key that the factory gets, and Fedify also puts the policy in
+the `signaturePolicy` property of the options that the factory gets, and
+the keys that the policy chooses for each HTTP signature scheme in their
+`signingKeys` property.  The policy can choose different keys for HTTP Message
+Signatures and HTTP Signatures, while the factory gets a single key: the one
+for HTTP Message Signatures, or for HTTP Signatures if the policy chooses no
+key for the former.  A factory that passes its options on to
+`getAuthenticatedDocumentLoader()` therefore signs requests with the same
+keys as the default loader, e.g., it does not sign requests with a scheme
+that the policy turns off:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import {
+  createFederation,
+  getAuthenticatedDocumentLoader,
+} from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  authenticatedDocumentLoaderFactory: (identity, options) => {
+    const loader = getAuthenticatedDocumentLoader(identity, options);
+    return (url, loaderOptions) => {
+      console.debug("Fetching %s as %s", url, identity.keyId.href);
+      return loader(url, loaderOptions);
+    };
+  },
+  signaturePolicy: {
+    httpMessageSignatures: { sign: false },
+  },
+});
+~~~~
+
+The options are typed as `AuthenticatedDocumentLoaderFactoryOptions`, so
+a factory can read their `signaturePolicy` and `signingKeys` properties
+without a type assertion.  A factory that signs requests in its own way
+decides how they are signed.  If it passes its options on to
+`getAuthenticatedDocumentLoader()` with another key than the one it gets,
+it should remove `signingKeys` from them, since the `signingKeys` take
+the place of the key that `getAuthenticatedDocumentLoader()` gets.
 
 ### `contextLoaderFactory`
 
@@ -747,10 +787,11 @@ When sending:
     If you provide
     the
     [`authenticatedDocumentLoaderFactory`](#authenticateddocumentloaderfactory)
-    option, though, Fedify cannot control how the loader signs requests: the
-    factory gets the key that the policy chooses for HTTP Message Signatures,
-    or for HTTP Signatures if those are turned off, and signs requests as it
-    wishes.
+    option, though, the factory gets the key that the policy chooses for
+    HTTP Message Signatures, or for HTTP Signatures if those are turned off,
+    and the policy and the keys that it chooses for each scheme in its
+    options.  The loader follows the policy only if the factory passes its
+    options on to `getAuthenticatedDocumentLoader()`.
  -  `~InboxContext.forwardActivity()` and [portable inbox
     forwarding](./portable.md) keep the Linked Data Signatures and Object
     Integrity Proofs of the forwarded activity as they are, since Fedify does

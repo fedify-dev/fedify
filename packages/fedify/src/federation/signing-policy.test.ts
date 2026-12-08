@@ -3,7 +3,13 @@ import { Create, Note, Person } from "@fedify/vocab";
 import { openDirectFetch } from "@fedify/vocab-runtime/internal";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
+import {
+  deepStrictEqual,
+  ok,
+  rejects,
+  strictEqual,
+  throws,
+} from "node:assert/strict";
 import type {
   HttpMessageSignaturesSpec,
   HttpMessageSignaturesSpecDeterminer,
@@ -11,7 +17,9 @@ import type {
 import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import { ed25519Multikey, ed25519PrivateKey } from "../testing/keys.ts";
+import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import {
+  generatePolicyTestKeyPairs,
   generatePolicyTestKeys,
   type PolicyTestKey,
 } from "../testing/policy-keys.ts";
@@ -990,5 +998,259 @@ test("Context.getDocumentLoader() signs requests according to the policy", async
       ),
       [{ spec: null, keyId: null }],
     );
+  });
+});
+
+test("Context.getDocumentLoader() passes the policy to a custom factory", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(null, { status: 401 });
+    });
+    const load = async (
+      signaturePolicy: SignaturePolicy | undefined,
+      path: string,
+    ) => {
+      const factoryPolicies: (SignaturePolicy | undefined)[] = [];
+      const ctx = createFederation<void>({
+        kv: new MemoryKvStore(),
+        signaturePolicy,
+        authenticatedDocumentLoaderFactory: (identity, options) => {
+          factoryPolicies.push(options?.signaturePolicy);
+          // A factory that passes its options on follows the policy:
+          return getAuthenticatedDocumentLoader(identity, {
+            ...options,
+            allowPrivateAddress: true,
+          });
+        },
+      }).createContext(new URL("https://example.com/"));
+      requests.length = 0;
+      await rejects(() =>
+        ctx.getDocumentLoader(keys.rsa2048)(`https://remote.example/${path}`),
+      );
+      return {
+        signatures: requests.map(getSignature),
+        hasPolicy: factoryPolicies.map((p) => p != null),
+      };
+    };
+    // Without a policy, both schemes are tried by double-knocking:
+    deepStrictEqual(await load(undefined, "default"), {
+      signatures: [
+        { spec: "rfc9421", keyId: keys.rsa2048.keyId.href },
+        { spec: "draft", keyId: keys.rsa2048.keyId.href },
+      ],
+      hasPolicy: [false],
+    });
+    deepStrictEqual(
+      await load({ httpMessageSignatures: { sign: false } }, "no-rfc9421"),
+      {
+        signatures: [{ spec: "draft", keyId: keys.rsa2048.keyId.href }],
+        hasPolicy: [true],
+      },
+    );
+    deepStrictEqual(
+      await load({ httpSignatures: { sign: false } }, "no-draft"),
+      {
+        signatures: [{ spec: "rfc9421", keyId: keys.rsa2048.keyId.href }],
+        hasPolicy: [true],
+      },
+    );
+  });
+});
+
+test("Context.getDocumentLoader() gives a custom factory the keys the policy chooses for each scheme", async () => {
+  const keyPairs = await generatePolicyTestKeyPairs();
+  const smallKeyId = "https://example.com/users/alice#main-key";
+  const largeKeyId = "https://example.com/users/alice#key-2";
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    // A peer that accepts only HTTP Signatures (draft-cavage):
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      const request = call.request!.clone() as Request;
+      requests.push(request);
+      if (getSignature(request).spec !== "draft") {
+        return new Response(null, { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({
+          "@context": "https://www.w3.org/ns/activitystreams",
+          id: call.url,
+          type: "Note",
+        }),
+        { headers: { "Content-Type": "application/activity+json" } },
+      );
+    });
+    // The policy chooses the 4096-bit key for HTTP Signatures (draft-cavage),
+    // while HTTP Message Signatures (RFC 9421) sign with the first RSA key:
+    const signaturePolicy: SignaturePolicy = {
+      httpSignatures: { sign: { prefer: [rsa(4096)] } },
+    };
+    const load = async (custom: boolean, path: string) => {
+      const factoryCalls: {
+        identity: string;
+        signingKeys: Record<string, string | undefined> | undefined;
+      }[] = [];
+      const federation = createFederation<void>({
+        kv: new MemoryKvStore(),
+        signaturePolicy,
+        ...(custom
+          ? {
+              authenticatedDocumentLoaderFactory: (identity, options) => {
+                factoryCalls.push({
+                  identity: identity.keyId.href,
+                  signingKeys:
+                    options?.signingKeys == null
+                      ? undefined
+                      : {
+                          httpSignatures:
+                            options.signingKeys.httpSignatures?.keyId.href,
+                          httpMessageSignatures:
+                            options.signingKeys.httpMessageSignatures?.keyId
+                              .href,
+                        },
+                });
+                return getAuthenticatedDocumentLoader(identity, {
+                  ...options,
+                  allowPrivateAddress: true,
+                });
+              },
+            }
+          : { allowPrivateAddress: true }),
+      });
+      federation
+        .setActorDispatcher("/users/{identifier}", () => null)
+        .setKeyPairsDispatcher(() => [keyPairs.rsa2048, keyPairs.rsa4096]);
+      const ctx = federation.createContext(new URL("https://example.com/"));
+      const loader = await ctx.getDocumentLoader({ identifier: "alice" });
+      requests.length = 0;
+      const { document } = await loader(`https://remote.example/${path}`);
+      return { signatures: requests.map(getSignature), document, factoryCalls };
+    };
+    const expected = [
+      { spec: "rfc9421", keyId: smallKeyId },
+      { spec: "draft", keyId: largeKeyId },
+    ];
+    const builtin = await load(false, "builtin");
+    deepStrictEqual(builtin.signatures, expected);
+    // A factory that passes its options on signs with the same keys as
+    // the built-in loader, including on the double-knocking retry:
+    const custom = await load(true, "custom");
+    deepStrictEqual(custom.signatures, expected);
+    ok(custom.document != null);
+    deepStrictEqual(custom.factoryCalls, [
+      {
+        identity: smallKeyId,
+        signingKeys: {
+          httpSignatures: largeKeyId,
+          httpMessageSignatures: smallKeyId,
+        },
+      },
+    ]);
+  });
+});
+
+test("getAuthenticatedDocumentLoader() signs with the given signing keys", async () => {
+  const keys = await generatePolicyTestKeys();
+  // The policy rules out a key given for a scheme:
+  throws(
+    () =>
+      getAuthenticatedDocumentLoader(keys.rsa4096, {
+        signaturePolicy: {
+          httpSignatures: { sign: { prefer: [rsa(4096)] } },
+          httpMessageSignatures: { sign: false },
+        },
+        signingKeys: { httpSignatures: keys.rsa2048 },
+      }),
+    TypeError,
+  );
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(null, { status: 401 });
+    });
+    const load = async (
+      options: Parameters<typeof getAuthenticatedDocumentLoader>[1],
+      path: string,
+    ) => {
+      requests.length = 0;
+      await rejects(() =>
+        getAuthenticatedDocumentLoader(keys.rsa3072, {
+          ...options,
+          allowPrivateAddress: true,
+        })(`https://remote.example/${path}`),
+      );
+      return requests.map(getSignature);
+    };
+    // The signing keys take the place of the identity:
+    deepStrictEqual(
+      await load(
+        {
+          signingKeys: {
+            httpSignatures: keys.rsa4096,
+            httpMessageSignatures: keys.rsa2048,
+          },
+        },
+        "both",
+      ),
+      [
+        { spec: "rfc9421", keyId: keys.rsa2048.keyId.href },
+        { spec: "draft", keyId: keys.rsa4096.keyId.href },
+      ],
+    );
+    // A scheme without a signing key does not sign:
+    deepStrictEqual(
+      await load({ signingKeys: { httpSignatures: keys.rsa4096 } }, "draft"),
+      [{ spec: "draft", keyId: keys.rsa4096.keyId.href }],
+    );
+    // A scheme that the policy turns off does not sign either:
+    deepStrictEqual(
+      await load(
+        {
+          signaturePolicy: { httpMessageSignatures: { sign: false } },
+          signingKeys: {
+            httpSignatures: keys.rsa4096,
+            httpMessageSignatures: keys.rsa2048,
+          },
+        },
+        "policy",
+      ),
+      [{ spec: "draft", keyId: keys.rsa4096.keyId.href }],
+    );
+  });
+});
+
+test("getAuthenticatedDocumentLoader() follows the signature policy", async () => {
+  const keys = await generatePolicyTestKeys();
+  // The policy lets no scheme sign with the key:
+  throws(
+    () =>
+      getAuthenticatedDocumentLoader(keys.rsa2048, {
+        signaturePolicy: {
+          httpSignatures: { sign: { prefer: [rsa(4096)] } },
+          httpMessageSignatures: { sign: false },
+        },
+      }),
+    TypeError,
+  );
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(null, { status: 401 });
+    });
+    // A scheme whose sign setting the key does not match does not sign:
+    const loader = getAuthenticatedDocumentLoader(keys.rsa2048, {
+      allowPrivateAddress: true,
+      signaturePolicy: {
+        httpMessageSignatures: { sign: { prefer: [rsa(4096)] } },
+      },
+    });
+    await rejects(() => loader("https://remote.example/floor"));
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
   });
 });

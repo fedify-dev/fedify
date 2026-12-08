@@ -9,9 +9,9 @@ import type {
   Recipient,
 } from "@fedify/vocab";
 import type {
-  AuthenticatedDocumentLoaderFactory,
   CryptoKeyLike,
   CryptoKeyPairLike,
+  DocumentLoader,
   DocumentLoaderFactory,
   GetUserAgentOptions,
 } from "@fedify/vocab-runtime";
@@ -19,6 +19,7 @@ import type { MeterProvider, TracerProvider } from "@opentelemetry/api";
 import type { ActivityTransformer } from "../compat/types.ts";
 import type { HttpMessageSignaturesSpec } from "../sig/http.ts";
 import type { SignaturePolicy } from "../sig/policy.ts";
+import type { AuthenticatedDocumentLoaderFactoryOptions } from "../utils/docloader.ts";
 import type {
   ActorAliasMapper,
   ActorDispatcher,
@@ -1146,8 +1147,24 @@ export interface FederationOptions<TContextData> {
    * A factory function that creates an authenticated document loader for a
    * given identity.  This is used for fetching documents that require
    * authentication.
+   *
+   * If {@link FederationOptions.signaturePolicy} is set, the options that
+   * the factory gets carry it in their `signaturePolicy` property, and
+   * the keys that it chooses for each HTTP signature scheme in their
+   * `signingKeys` property, so that a factory that passes them on to
+   * `getAuthenticatedDocumentLoader()` signs requests with the same keys as
+   * the built-in loader.  The identity that the factory gets is the key for
+   * HTTP Message Signatures (RFC 9421), or for HTTP Signatures
+   * (draft-cavage) if the policy chooses no key for the former.
+   *
+   * Any `AuthenticatedDocumentLoaderFactory` of `@fedify/vocab-runtime`
+   * can be set; the options are typed as
+   * {@link AuthenticatedDocumentLoaderFactoryOptions} since Fedify 2.5.0.
    */
-  authenticatedDocumentLoaderFactory?: AuthenticatedDocumentLoaderFactory;
+  authenticatedDocumentLoaderFactory?: (
+    identity: { keyId: URL; privateKey: CryptoKey },
+    options?: AuthenticatedDocumentLoaderFactoryOptions,
+  ) => DocumentLoader;
 
   /**
    * Whether to allow private network addresses in the document loader and

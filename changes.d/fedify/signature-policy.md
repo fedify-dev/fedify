@@ -23,7 +23,13 @@ links:
     even if the DID has several keys, so an application that intentionally
     sends several Object Integrity Proofs per activity should leave their
     signing setting out for now.  `createFederation()` throws a `TypeError` for
-    an invalid policy.
+    an invalid policy.  A custom `authenticatedDocumentLoaderFactory` gets the
+    policy in the `signaturePolicy` property of its options, and the keys that
+    the policy chooses for each HTTP signature scheme in their `signingKeys`
+    property, both of which `getAuthenticatedDocumentLoader()` now takes, so a
+    factory that passes its options on to it signs requests with the same keys
+    as the built-in loader.  The options are typed as the new
+    `AuthenticatedDocumentLoaderFactoryOptions` interface.
 
     When receiving, proofs of a proof set whose cryptosuite the policy does
     not allow are skipped, so the other proofs can still authenticate the
