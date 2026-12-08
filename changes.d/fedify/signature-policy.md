@@ -1,0 +1,47 @@
+---
+links:
+  '#1462': https://github.com/fedify-dev/fedify/issues/1462
+  '#1493': https://github.com/fedify-dev/fedify/pull/1493
+---
+ -  Added the `signaturePolicy` option to `createFederation()`, which
+    configures signing and verification separately for each of draft cavage
+    HTTP Signatures, RFC 9421 HTTP Message Signatures, Linked Data Signatures,
+    and Object Integrity Proofs.  Applications can now stop sending a scheme,
+    e.g., Linked Data Signatures, while still accepting it, choose which keys
+    sign with each scheme in order of preference, and accept only certain key
+    algorithms, RSA key sizes, or cryptosuites from peers.  Omitting the option
+    keeps the previous behavior.  [[#1462], [#1493] by ChanHaeng Lee]
+
+    The policy applies to queued deliveries, forwarded activities,
+    authenticated document loaders, `Context.routeActivity()`, and portable
+    inboxes as well.  Double-knocking no longer retries with, nor remembers,
+    an HTTP signature scheme that the policy turns off.  If no key matches an
+    explicit preference, Fedify sends the message without that signature and
+    logs a warning once per activity rather than once per recipient.  An
+    explicit signing preference makes a single signature or proof per
+    message, e.g., with the first preferred key of a portable actor's DID
+    even if the DID has several keys, so an application that intentionally
+    sends several Object Integrity Proofs per activity should leave their
+    signing setting out for now.  `createFederation()` throws a `TypeError` for
+    an invalid policy.
+
+    When receiving, proofs of a proof set whose cryptosuite the policy does
+    not allow are skipped, so the other proofs can still authenticate the
+    object.  Keys of portable actors are cached separately for each
+    verification setting of Object Integrity Proofs, so changing the setting
+    takes effect without waiting for cached keys to expire.
+
+ -  Added the `"policy-rejected"` member to `VerifyRequestFailureReason`, which
+    `onUnverifiedActivity()` receives when the `signaturePolicy` option
+    rejects the HTTP signature of an incoming activity.  The same value is
+    recorded as the `http_signatures.failure_reason` and
+    `activitypub.verification.failure_reason` telemetry attributes, and the
+    new `http_signatures.policy_violation` attribute tells why.  Code that
+    handles every reason type exhaustively has to handle the new one.
+    [[#1462], [#1493] by ChanHaeng Lee]
+
+ -  Added the `signaturePolicy` option to `verifyRequest()`,
+    `verifyRequestDetailed()`, `verifySignature()`, `verifyJsonLd()`,
+    `verifyProof()`, `verifyObject()`, `verifyPortableObjectProof()`, and
+    related verification functions.  Each function applies only the policy of
+    its own signature scheme.  [[#1462], [#1493] by ChanHaeng Lee]

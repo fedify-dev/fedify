@@ -429,6 +429,14 @@ actor's key pairs.  Return *two* keys per actor:
 Fedify signs outbound activities with whatever keys are available; for
 interop with the widest set of peers, provide both.
 
+The `signaturePolicy` option of `createFederation()` chooses which of these
+keys sign with each scheme (HTTP Signatures, RFC 9421, Linked Data
+Signatures, Object Integrity Proofs), and which keys each scheme accepts from
+peers; e.g., `linkedDataSignatures: { sign: false }` stops sending Linked
+Data Signatures.  Omitted settings keep the defaults.  Do not turn off signing
+Object Integrity Proofs for portable actors, whose activities only proofs can
+authenticate.  See <https://fedify.dev/manual/federation.md#signaturepolicy>.
+
 > [!WARNING]
 > Private keys must live in secret storage.  They are not configuration;
 > do not check them into repositories, embed them in container images,

@@ -1470,6 +1470,10 @@ the [actor keys dispatcher is set](./actor.md#public-keys-of-an-actor) and
 the actor has any RSA-PKCS#1-v1.5 key pair.  If there are multiple key pairs,
 Fedify selects the first RSA-PKCS#1-v1.5 key pair among them.
 
+The [`signaturePolicy`](./federation.md#signaturepolicy) option can choose
+another key, such as one of a larger size, or turn off signing requests with
+draft cavage HTTP Signatures.
+
 [HTTP Signatures]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
 
 
@@ -1488,6 +1492,10 @@ Fedify automatically signs activities with the sender's private key if
 the [actor keys dispatcher is set](./actor.md#public-keys-of-an-actor) and
 the actor has any RSA-PKCS#1-v1.5 key pair.  If there are multiple key pairs,
 Fedify selects the first RSA-PKCS#1-v1.5 key pair among them.
+
+The [`signaturePolicy`](./federation.md#signaturepolicy) option can choose
+another key, such as one of a larger size, or turn off signing requests with
+HTTP Message Signatures.
 
 > [!NOTE]
 > Since Fedify 2.5.0, `signRequest()` can also generate HTTP Message
@@ -1527,6 +1535,10 @@ Fedify remembers it and uses the RFC 9421 version for the next time.
 If the recipient server rejects the RFC 9421 version, Fedify falls back
 to the draft cavage version and remembers it for the next time.
 
+If the [`signaturePolicy`](./federation.md#signaturepolicy) option turns off
+signing with one of the two versions, Fedify signs requests only with the other
+one.  It neither falls back to, nor remembers, the version that is turned off.
+
 [double-knocking]: https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions
 
 ### `Accept-Signature` negotiation
@@ -1559,6 +1571,15 @@ attempt (redirects may add extra HTTP requests):
 2.  Challenge-driven retry (if `Accept-Signature` is present)
 3.  Legacy spec-swap retry (if the challenge retry also fails)
 
+Fedify does not answer a challenge if
+the [`signaturePolicy`](./federation.md#signaturepolicy) option turns off
+signing with HTTP Message Signatures, and the legacy spec-swap retry does not
+happen if it turns off either version.  Since RFC 9421 requires a retry to
+include every signature that the challenge asks for, Fedify does not answer a
+challenge that asks for more than one signature either if the option has an
+explicit `sign` setting for HTTP Message Signatures, which allows only one
+signature per request.
+
 [`Accept-Signature`]: https://www.rfc-editor.org/rfc/rfc9421#section-5.1
 [RFC 9421 §5]: https://www.rfc-editor.org/rfc/rfc9421#section-5
 
@@ -1584,6 +1605,10 @@ signing them with the sender's private key if the [actor keys dispatcher is
 set](./actor.md#public-keys-of-an-actor) and the actor has any RSA-PKCS#1-v1.5
 key pair.  If there are multiple key pairs, Fedify uses the first
 RSA-PKCS#1-v1.5 key pair among them.
+
+The [`signaturePolicy`](./federation.md#signaturepolicy) option can choose
+another key, such as one of a larger size, or turn off Linked Data Signatures,
+e.g., when all your peers accept Object Integrity Proofs.
 
 > [!TIP]
 > The combination of HTTP Signatures and Linked Data Signatures is the most
@@ -1627,6 +1652,13 @@ If there are multiple key pairs, Fedify creates the number of integrity proofs
 equal to the number of Ed25519 key pairs.  An activity containing [FEP-ef61]
 portable objects is the exception: it gets at most one proof, as described in
 [*Choosing the proof key*](#choosing-the-proof-key).
+
+The [`signaturePolicy`](./federation.md#signaturepolicy) option can turn off
+Object Integrity Proofs, or make Fedify sign an activity with a single key,
+the first one that matches its preferred cryptosuites, instead of every Ed25519
+key.  If you turn them off while you have [portable actors](./portable.md),
+sign their activities with `signObject()` yourself, since receivers
+authenticate such activities only by their proofs.
 
 When verifying incoming Object Integrity Proofs, Fedify can resolve Ed25519
 `did:key` verification methods locally.  A proof whose `verificationMethod`
@@ -1822,7 +1854,10 @@ itself or anything embedded in it, gets at most one proof:
     `ap://did:key:z6Mk…/activities/1` or
     `https://example.com/.well-known/apgateway/did:key:z6Mk…/activities/1`,
     even if it is the only Ed25519 key.  This is the only proof [FEP-ef61]
-    accepts for it.
+    accepts for it.  If the [`signaturePolicy`](./federation.md#signaturepolicy)
+    option has an explicit `sign` setting of `objectIntegrityProofs`, the
+    first such key that the setting prefers signs the activity, so there may
+    be more than one such key, e.g., during a key rotation.
  -  With a single Ed25519 key, a non-portable activity is signed by that key.
 
 When no key or more than one key qualifies, or when a non-portable activity
