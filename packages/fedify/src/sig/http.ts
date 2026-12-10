@@ -639,19 +639,18 @@ export function selectRequestSignature(
 }
 
 /**
- * Determines the RFC 9421 algorithm identifier to sign with the given private
- * key.
- * @param privateKey The private key to sign with, which
- *                   {@link validateCryptoKey} has admitted: an
- *                   RSASSA-PKCS1-v1_5 key with SHA-256 or an Ed25519 key.
- * @returns The RFC 9421 algorithm identifier.
+ * Gets the RFC 9421 algorithm identifier of a signing key, which an
+ * `Accept-Signature` challenge may require.
  */
-function getRfc9421SigningAlgorithm(
-  privateKey: CryptoKeyLike,
-): "rsa-v1_5-sha256" | "ed25519" {
-  return privateKey.algorithm.name === "Ed25519"
-    ? "ed25519"
-    : "rsa-v1_5-sha256";
+function getRfc9421Algorithm(key: CryptoKeyLike): string | null {
+  switch (key.algorithm.name) {
+    case "RSASSA-PKCS1-v1_5":
+      return "rsa-v1_5-sha256";
+    case "Ed25519":
+      return "ed25519";
+    default:
+      return null;
+  }
 }
 
 async function signRequestRfc9421(
@@ -663,7 +662,7 @@ async function signRequestRfc9421(
   bodyBuffer?: ArrayBuffer | null,
   rfc9421Options?: Rfc9421SignRequestOptions,
 ): Promise<Request> {
-  const alg = getRfc9421SigningAlgorithm(privateKey);
+  const alg = getRfc9421Algorithm(privateKey)!;
   const url = new URL(request.url);
   const body: ArrayBuffer | null =
     bodyBuffer !== undefined
@@ -2611,21 +2610,6 @@ function getOtherSpec(
   spec: HttpMessageSignaturesSpec,
 ): HttpMessageSignaturesSpec {
   return spec === "rfc9421" ? "draft-cavage-http-signatures-12" : "rfc9421";
-}
-
-/**
- * Gets the RFC 9421 algorithm identifier of a signing key, which an
- * `Accept-Signature` challenge may require.
- */
-function getRfc9421Algorithm(key: CryptoKeyLike): string | null {
-  switch (key.algorithm.name) {
-    case "RSASSA-PKCS1-v1_5":
-      return "rsa-v1_5-sha256";
-    case "Ed25519":
-      return "ed25519";
-    default:
-      return null;
-  }
 }
 
 /**
