@@ -3633,3 +3633,194 @@ federation
     expectedError: undefined,
   }),
 );
+
+test(
+  `${ruleName}: ✅ Good - awaited delivery in an inbox listener`,
+  lintTest({
+    code: `
+import { Activity } from "@fedify/vocab";
+
+federation
+  .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+  .on(Activity, async (ctx, activity) => {
+    const sender = { identifier: ctx.identifier };
+    await ctx.sendActivity(sender, "followers", activity);
+  });
+`,
+    rule,
+    ruleName,
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery in an inbox listener`,
+  lintTest({
+    code: `
+import { Activity } from "@fedify/vocab";
+
+federation
+  .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+  .on(Activity, async (ctx, activity) => {
+    const sender = { identifier: ctx.identifier };
+    ctx.sendActivity(sender, "followers", activity);
+  });
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
+
+test(
+  `${ruleName}: ✅ Good - awaited delivery in an inbox onError handler`,
+  lintTest({
+    code: `
+federation
+  .setInboxListeners("/users/{identifier}/inbox")
+  .onError(async (ctx, error) => {
+    await ctx.sendActivity({ identifier: ctx.identifier }, "followers", error);
+  });
+`,
+    rule,
+    ruleName,
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery in an inbox onError handler`,
+  lintTest({
+    code: `
+federation
+  .setInboxListeners("/users/{identifier}/inbox")
+  .onError(async (ctx, error) => {
+    ctx.sendActivity({ identifier: ctx.identifier }, "followers", error);
+  });
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
+
+test(
+  `${ruleName}: ✅ Good - awaited delivery in a task handler`,
+  lintTest({
+    code: `
+federation.defineTask("sendDigest", {
+  schema: digestSchema,
+  handler: async (ctx, data) => {
+    await ctx.sendActivity({ identifier: data.username }, "followers", digest);
+  },
+});
+`,
+    rule,
+    ruleName,
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery in a task handler`,
+  lintTest({
+    code: `
+federation.defineTask("sendDigest", {
+  schema: digestSchema,
+  handler: async (ctx, data) => {
+    ctx.sendActivity({ identifier: data.username }, "followers", digest);
+  },
+});
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery in a named task handler`,
+  lintTest({
+    code: `
+async function handleDigest(ctx, data) {
+  ctx.sendActivity({ identifier: data.username }, "followers", digest);
+}
+
+federation.defineTask("sendDigest", { handler: handleDigest });
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
+
+test(
+  `${ruleName}: ✅ Good - awaited delivery in a task handler held in an object`,
+  lintTest({
+    code: `
+const handlers = {
+  digest: async (ctx, data) => {
+    await ctx.sendActivity({ identifier: data.username }, "followers", digest);
+  },
+};
+
+federation.defineTask("sendDigest", { handler: handlers.digest });
+`,
+    rule,
+    ruleName,
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery in a task on createFederationBuilder()`,
+  lintTest({
+    code: `
+import { createFederationBuilder } from "@fedify/fedify";
+
+const builder = createFederationBuilder();
+builder.defineTask("sendDigest", {
+  handler: async (ctx, data) => {
+    ctx.sendActivity({ identifier: data.username }, "followers", digest);
+  },
+});
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
+
+test(
+  `${ruleName}: ✅ Good - waitUntil in an inbox listener`,
+  lintTest({
+    code: `
+import { Activity } from "@fedify/vocab";
+
+federation
+  .setInboxListeners("/users/{identifier}/inbox")
+  .on(Activity, (ctx, activity) => {
+    const sender = { identifier: ctx.identifier };
+    ctx.waitUntil(ctx.sendActivity(sender, "followers", activity));
+  });
+`,
+    rule,
+    ruleName,
+  }),
+);
+
+test(
+  `${ruleName}: ❌ Bad - bare delivery after a withIdempotency() chain`,
+  lintTest({
+    code: `
+import { Activity } from "@fedify/vocab";
+
+federation
+  .setInboxListeners("/users/{identifier}/inbox")
+  .withIdempotency("in-memory")
+  .on(Activity, async (ctx, activity) => {
+    const sender = { identifier: ctx.identifier };
+    ctx.sendActivity(sender, "followers", activity);
+  });
+`,
+    rule,
+    ruleName,
+    expectedError: "Delivery is not awaited",
+  }),
+);
