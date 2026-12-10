@@ -44,6 +44,45 @@ export class UrlError extends Error {
   }
 }
 
+/**
+ * An error thrown when a URL check rejects an IP address that is not public.
+ *
+ * It is a {@link UrlError} whose {@link UrlError.reason | reason} is always
+ * `"disallowed"`, so callers that only inspect the reason keep working.  The
+ * {@link address} and {@link source} properties tell which address was
+ * rejected and where it came from.  Its `name` remains `"UrlError"` so that
+ * callers recognizing `UrlError` by name across package copies still do.
+ * @since 2.5.0
+ */
+export class NonPublicAccessError extends UrlError {
+  /**
+   * The rejected IP address.
+   */
+  readonly address: string;
+
+  /**
+   * Where the rejected address came from: `"dns"` if it was resolved from
+   * a hostname, or `"ip-literal"` if it was written in the URL itself.
+   */
+  readonly source: "dns" | "ip-literal";
+
+  declare readonly reason: "disallowed";
+
+  constructor(
+    address: string,
+    options: {
+      readonly source: "dns" | "ip-literal";
+      readonly message?: string;
+    },
+  ) {
+    super(options.message ?? `Invalid or private address: ${address}`, {
+      reason: "disallowed",
+    });
+    this.address = address;
+    this.source = options.source;
+  }
+}
+
 const PORTABLE_IRI_PATTERN =
   /^(ap|ap\+ef61):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i;
 const INVALID_PERCENT_ENCODING_PATTERN = /%(?![0-9A-Fa-f]{2})/;
@@ -1213,7 +1252,7 @@ export function parsePublicUrl(url: string | URL): ParsedPublicUrl {
     throw new UrlError("Localhost is not allowed");
   }
   const family = isIP(hostname);
-  if (family !== 0) validatePublicIpAddress(hostname, family);
+  if (family !== 0) validatePublicIpAddress(hostname, family, "ip-literal");
   return { url: parsed, hostname, family };
 }
 
@@ -1252,7 +1291,7 @@ export function assertPublicAddress(address: ResolvedAddress): void {
   if (family === 0 || family !== address.family) {
     throw new UrlError(`Invalid or private address: ${address.address}`);
   }
-  validatePublicIpAddress(address.address, family);
+  validatePublicIpAddress(address.address, family, "dns");
 }
 
 /**
@@ -1280,7 +1319,7 @@ export function validateLookupAddresses(
     const family = isIP(address);
     if (family === 0) continue;
     ipAddressCount++;
-    validatePublicIpAddress(address, family);
+    validatePublicIpAddress(address, family, "dns");
   }
   if (ipAddressCount === 0) {
     throw new UrlError("DNS lookup did not return any IP address", {
@@ -1289,14 +1328,18 @@ export function validateLookupAddresses(
   }
 }
 
-function validatePublicIpAddress(address: string, family: number): void {
+function validatePublicIpAddress(
+  address: string,
+  family: number,
+  source: "dns" | "ip-literal",
+): void {
   if (
     (family === 4 && isValidPublicIPv4Address(address)) ||
     (family === 6 && isValidPublicIPv6Address(address))
   ) {
     return;
   }
-  throw new UrlError(`Invalid or private address: ${address}`);
+  throw new NonPublicAccessError(address, { source });
 }
 
 export function isValidPublicIPv4Address(address: string): boolean {
