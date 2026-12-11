@@ -99,6 +99,7 @@ export {
   isGatewayUrl,
   isValidPublicIPv4Address,
   isValidPublicIPv6Address,
+  NonPublicAccessError,
   parseGatewayUrl,
   parseIri,
   parseJsonLdId,
