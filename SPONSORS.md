@@ -25,6 +25,7 @@ Sponsors
 --------
 
 - [<img src="https://images.opencollective.com/magicpagesco/avatar/64.png" width="32" height="32"> magicpages.co](https://magicpages.co)
+- [<img src="https://images.opencollective.com/hongminhee/avatar/64.png" width="32" height="32"> Hong Minhee \(洪 民憙\)](https://hongminhee.org/)
 
 Supporters
 ----------
