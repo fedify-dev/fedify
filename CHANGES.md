@@ -166,7 +166,7 @@ To be released.
     a document.  Its proofs now fail verification instead, and an inbox
     request carrying such an activity is no longer answered with whatever
     the web framework does for an uncaught exception.
-    [[#1483] by ChanHaeng Lee\]
+    [[#1483], [#1484] by ChanHaeng Lee\]
 
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
@@ -198,6 +198,7 @@ To be released.
 [#1438]: https://github.com/fedify-dev/fedify/pull/1438
 [#1440]: https://github.com/fedify-dev/fedify/pull/1440
 [#1483]: https://github.com/fedify-dev/fedify/issues/1483
+[#1484]: https://github.com/fedify-dev/fedify/pull/1484
 
 ### @fedify/backfill
 
