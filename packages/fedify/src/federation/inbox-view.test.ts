@@ -5,6 +5,8 @@ import {
   preloadedContexts,
 } from "@fedify/vocab-runtime";
 import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
+import { encodeHex } from "byte-encodings/hex";
+import serialize from "json-canon";
 import {
   buildVerifiedActivityView,
   ContextSnapshotMissError,
@@ -12,6 +14,7 @@ import {
   createReleasableLoader,
   createSnapshotOnlyLoader,
   deserializeContextSnapshot,
+  digestExpandedDocument,
   expandDocument,
   getActorPresence,
   getPropertyValues,
@@ -248,6 +251,47 @@ test("getPropertyValues() unwraps a single list like the decoders", () => {
   assertEquals(getPropertyValues(node, "c"), []);
 });
 
+test("digestExpandedDocument() follows RFC 8785 for the values it allows", async () => {
+  const value = [
+    {
+      "https://example.com/ns#b": [{ "@value": 1.5e-7 }, { "@value": 1e21 }],
+      "https://example.com/ns#a": [{ "@value": 'é\u{1f600}\n"\\' }],
+      "https://example.com/ns#\u{1f600}": [{ "@value": null }],
+      "https://example.com/ns#＀": [{ "@value": true }],
+    },
+  ];
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(serialize(value)),
+  );
+  assertEquals(await digestExpandedDocument(value), encodeHex(digest));
+});
+
+test("digestExpandedDocument() tolerates values RFC 8785 rejects", async () => {
+  // https://github.com/fedify-dev/fedify/issues/1483
+  const digest = (value: unknown) =>
+    digestExpandedDocument([{ "https://example.com/ns#p": [value] }]);
+  const values = [
+    { "@value": "\ud800" },
+    { "@value": "\udc00\ud800" },
+    { "@value": Infinity },
+    { "@value": -Infinity },
+    { "@value": NaN },
+    { "\ud800": 1 },
+    // Values that the ones above must not be confused with:
+    { "@value": "�" },
+    { "@value": "\\ud800" },
+    { "@value": "𐀀" },
+    { "@value": "Infinity" },
+    { "@value": null },
+    { "�": 1 },
+  ];
+  const digests = await Promise.all(values.map(digest));
+  assertEquals(new Set(digests).size, values.length);
+  // The digests are deterministic:
+  assertEquals(await Promise.all(values.map(digest)), digests);
+});
+
 test("restoreVerifiedActivityView() replays the authenticated interpretation", async () => {
   const { loader, loads } = createMutableLoader();
   const document = {
@@ -391,6 +435,54 @@ test("createContextSnapshot() keeps contexts out of jsonld.js's shared cache", a
     );
   }
   assertEquals(loads, 2);
+});
+
+test("buildVerifiedActivityView() tells non-finite numbers JSON text loses", async () => {
+  // https://github.com/fedify-dev/fedify/issues/1483
+  const context = "https://remote.example/contexts/non-finite";
+  const preloaded = getDocumentLoader();
+  const loader: DocumentLoader = (url, options) =>
+    url === context
+      ? Promise.resolve({
+          contextUrl: null,
+          documentUrl: url,
+          // A member besides @context, which the expansion ignores but the
+          // snapshot keeps:
+          document: {
+            "@context": { n: "https://example.com/ns#n" },
+            version: Infinity,
+          },
+        })
+      : preloaded(url, options);
+  const build = async (document: unknown) =>
+    (
+      await buildVerifiedActivityView(createContextSnapshot(loader), {
+        policy: "standard",
+        source: "activity",
+        document,
+        baseUrl: null,
+      })
+    ).replayable;
+  const activity = {
+    "@context": AS,
+    id: "https://example.com/activities/non-finite",
+    type: "Create",
+  };
+  assertEquals(await build(activity), true);
+  // A queue that stores messages as JSON text turns these into null, so
+  // a worker could not replay the interpretation:
+  assertEquals(
+    await build({ ...activity, "https://example.com/ns#n": Infinity }),
+    false,
+  );
+  assertEquals(
+    await build({ ...activity, "https://example.com/ns#n": [-Infinity] }),
+    false,
+  );
+  assertEquals(await build({ ...activity, "@context": [AS, context] }), false);
+  // One that the expansion drops does not matter; JSON-LD 1.1 ignores keys
+  // that look like keywords:
+  assertEquals(await build({ ...activity, "@unknown": Infinity }), true);
 });
 
 test("buildVerifiedActivityView() tells contexts it could not record", async () => {

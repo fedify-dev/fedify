@@ -159,6 +159,15 @@ To be released.
     log with the specific activity it belongs to.
     [[#1030], [#1205] by Yujin Jung\]
 
+ -  Fixed `verifyObject()` and `verifyProof()` throwing an error on a document
+    that holds a string with a lone surrogate or a number beyond the double
+    range.  JSON allows both, but the JSON Canonicalization Scheme that
+    `eddsa-jcs-2022` proofs sign does not, so no proof can sign such
+    a document.  Its proofs now fail verification instead, and an inbox
+    request carrying such an activity is no longer answered with whatever
+    the web framework does for an uncaught exception.
+    [[#1483] by ChanHaeng Lee\]
+
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
 [FEP-f799]: https://w3id.org/fep/f799
@@ -188,6 +197,7 @@ To be released.
 [#1435]: https://github.com/fedify-dev/fedify/pull/1435
 [#1438]: https://github.com/fedify-dev/fedify/pull/1438
 [#1440]: https://github.com/fedify-dev/fedify/pull/1440
+[#1483]: https://github.com/fedify-dev/fedify/issues/1483
 
 ### @fedify/backfill
 

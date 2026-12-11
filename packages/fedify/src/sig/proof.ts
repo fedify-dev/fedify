@@ -908,7 +908,8 @@ async function verifyProofWithMessageDigestCache(
 }
 
 interface ProofMessageDigests {
-  readonly onWire: ArrayBuffer;
+  /** The digest of the message as is, or `null` if no proof can sign it. */
+  readonly onWire: ArrayBuffer | null;
   readonly normalized: () => Promise<ArrayBuffer | null>;
 }
 
@@ -1057,9 +1058,10 @@ async function createProofMessageDigests(
     msg["@context"] = structuredClone(context);
   }
   const encoder = new TextEncoder();
-  const digest = async (value: unknown): Promise<ArrayBuffer> => {
-    const bytes = encoder.encode(serialize(value));
-    return await crypto.subtle.digest("SHA-256", bytes);
+  const digest = async (value: unknown): Promise<ArrayBuffer | null> => {
+    const canon = canonicalizeJcs(value);
+    if (canon == null) return null;
+    return await crypto.subtle.digest("SHA-256", encoder.encode(canon));
   };
   const onWire = await digest(msg);
   let normalizedPromise: Promise<ArrayBuffer | null> | undefined;
@@ -1089,12 +1091,26 @@ function contextValues(context: unknown): unknown[] {
   return Array.isArray(context) ? context : [context];
 }
 
-function equalJsonValues(left: unknown, right: unknown): boolean {
+/**
+ * Canonicalizes a JSON value with the JSON Canonicalization Scheme
+ * (RFC 8785), which the `eddsa-jcs-2022` cryptosuite signs.
+ * @param value The JSON value.
+ * @returns The canonical serialization, or `null` if the scheme rejects the
+ *          value, i.e., it holds a string with a lone surrogate or
+ *          a non-finite number.  No proof can sign such a value, while valid
+ *          JSON can still hold one.
+ */
+function canonicalizeJcs(value: unknown): string | null {
   try {
-    return serialize(left) === serialize(right);
+    return serialize(value);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function equalJsonValues(left: unknown, right: unknown): boolean {
+  const canon = canonicalizeJcs(left);
+  return canon != null && canon === canonicalizeJcs(right);
 }
 
 function contextStartsWith(
@@ -1691,6 +1707,15 @@ async function verifyProofInternal(
     proofContextLoader,
   );
   if (validProofOptions == null) return null;
+  const proofCanon = canonicalizeJcs(proofConfiguration.value);
+  if (proofCanon == null) {
+    logger.debug(
+      "The proof configuration cannot be canonicalized; no proof can sign " +
+        "it:\n{proof}",
+      { proof },
+    );
+    return null;
+  }
   const { expires } = validProofOptions;
   if (
     expires != null &&
@@ -1714,7 +1739,7 @@ async function verifyProofInternal(
       }),
   );
   const encoder = new TextEncoder();
-  const proofBytes = encoder.encode(serialize(proofConfiguration.value));
+  const proofBytes = encoder.encode(proofCanon);
   const proofDigest = await crypto.subtle.digest("SHA-256", proofBytes);
   // Try the on-wire form first.  Only if that fails do we fall back to
   // Fedify's outgoing JSON-LD compatibility form so that signatures created
@@ -1806,7 +1831,8 @@ async function verifyProofInternal(
       digest,
     );
   };
-  const messageDigestKey = serialize(proofConfiguration.context ?? null);
+  const messageDigestKey = canonicalizeJcs(proofConfiguration.context ?? null);
+  if (messageDigestKey == null) return null;
   const messageDigestValues = (messageDigestCache.values ??= new Map());
   let messageDigestsPromise = messageDigestValues.get(messageDigestKey);
   if (messageDigestsPromise == null) {
@@ -1819,7 +1845,12 @@ async function verifyProofInternal(
     messageDigestValues.set(messageDigestKey, messageDigestsPromise);
   }
   const messageDigests = await messageDigestsPromise;
-  if (await verifyCandidate(messageDigests.onWire)) return publicKey;
+  if (
+    messageDigests.onWire != null &&
+    (await verifyCandidate(messageDigests.onWire))
+  ) {
+    return publicKey;
+  }
   if (messageDigestCache.proofPropertyMode !== "literal") {
     const normalizedDigest = await messageDigests.normalized();
     if (normalizedDigest != null && (await verifyCandidate(normalizedDigest))) {
