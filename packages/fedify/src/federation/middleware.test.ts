@@ -86,6 +86,7 @@ import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import { handleBenchmarkTrigger } from "./bench.ts";
 import { CircuitBreaker } from "./circuit-breaker.ts";
 import type { Context, GetActorOptions, GetObjectOptions } from "./context.ts";
+import type { Federation } from "./federation.ts";
 import {
   type KvKey,
   type KvStore,
@@ -15026,6 +15027,114 @@ test("Federation.fetch() bounds inbox bodies before dispatch", async () => {
   );
   assertEquals(accepted.status, 202);
   assert(dispatched);
+});
+
+test("Federation.fetch() accepts activities with values JCS rejects", async (t) => {
+  // Valid JSON that RFC 8785 cannot canonicalize: a lone surrogate in
+  // a string, and a number that JSON.parse() reads as Infinity.
+  // https://github.com/fedify-dev/fedify/issues/1483
+  const extras = {
+    "lone surrogate": '"summary":"\\ud800"',
+    "lone surrogate in a key": '"https://example.com/ns#\\udc00":"x"',
+    "number beyond the double range": '"https://example.com/ns#n":1e999',
+    "negative number beyond the double range":
+      '"https://example.com/ns#n":-1e999',
+  };
+  const createBody = (id: string, extra: string) =>
+    `{"@context":"https://www.w3.org/ns/activitystreams","id":"${id}",` +
+    `"type":"Create","actor":"https://example.com/actor",` +
+    `"object":"https://example.com/notes/1",${extra}}`;
+  const createInboxFederation = (queue?: MessageQueue) => {
+    const handled: string[] = [];
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      queue,
+      skipSignatureVerification: true,
+      documentLoaderFactory: () => mockDocumentLoader,
+      contextLoaderFactory: () => mockDocumentLoader,
+    });
+    federation.setActorDispatcher(
+      "/actors/{identifier}",
+      () => new Person({ id: new URL("https://example.com/actor") }),
+    );
+    federation
+      .setInboxListeners("/actors/{identifier}/inbox", "/inbox")
+      .on(Create, (_ctx, create) => {
+        if (create.id != null) handled.push(create.id.href);
+      });
+    return { federation, handled };
+  };
+  const post = (federation: Federation<void>, body: string) =>
+    federation.fetch(
+      new Request("https://example.com/inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/activity+json" },
+        body,
+      }),
+      { contextData: undefined },
+    );
+
+  await t.step("without a queue", async () => {
+    const { federation, handled } = createInboxFederation();
+    for (const [name, extra] of Object.entries(extras)) {
+      const id = `https://example.com/activities/${encodeURIComponent(name)}`;
+      const response = await post(federation, createBody(id, extra));
+      assertEquals(response.status, 202, name);
+      assert(handled.includes(id), name);
+    }
+  });
+
+  const copiers = {
+    // A queue that keeps every JavaScript value, as the in-process one does:
+    "a queue that keeps JavaScript values": (message: Message) =>
+      structuredClone(message),
+    // A queue that stores messages as JSON text, which turns non-finite
+    // numbers into null:
+    "a queue that stores JSON text": (message: Message) =>
+      JSON.parse(JSON.stringify(message)) as Message,
+  };
+  for (const [queueName, copy] of Object.entries(copiers)) {
+    await t.step(`with ${queueName}`, async () => {
+      const messages: Message[] = [];
+      const queue: MessageQueue = {
+        enqueue(message) {
+          messages.push(copy(message));
+          return Promise.resolve();
+        },
+        listen() {
+          return new Promise(() => {});
+        },
+      };
+      const { federation, handled } = createInboxFederation(queue);
+      for (const [name, extra] of Object.entries(extras)) {
+        const id = `https://example.com/activities/${encodeURIComponent(name)}`;
+        const response = await post(federation, createBody(id, extra));
+        assertEquals(response.status, 202, name);
+      }
+      // Activities with non-finite numbers are processed right away, since
+      // a queue may not keep them:
+      assertEquals(handled.toSorted(), [
+        "https://example.com/activities/negative%20number%20beyond%20the%20double%20range",
+        "https://example.com/activities/number%20beyond%20the%20double%20range",
+      ]);
+      assertEquals(messages.length, 2);
+      for (const message of messages) {
+        await (federation as FederationImpl<void>).processQueuedTask(
+          undefined,
+          message,
+        );
+      }
+      assertEquals(
+        handled.toSorted(),
+        Object.keys(extras)
+          .map(
+            (name) =>
+              `https://example.com/activities/${encodeURIComponent(name)}`,
+          )
+          .toSorted(),
+      );
+    });
+  }
 });
 
 function getRawMessage(record: LogRecord): string {

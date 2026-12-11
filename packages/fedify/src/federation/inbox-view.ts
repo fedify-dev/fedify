@@ -164,10 +164,45 @@ function getBundledResponse(url: string): RemoteDocument | null {
   };
 }
 
+/**
+ * Serializes a JSON value into its canonical form for digests.  It is the
+ * JSON Canonicalization Scheme (RFC 8785) for every value the scheme accepts.
+ * Valid JSON can also hold values that the scheme rejects: a string with
+ * a lone surrogate, and a number beyond the double range, which `JSON.parse()`
+ * reads as an infinity.  Such a string is written with its lone surrogates
+ * escaped, and such a number as a bare `Infinity`, `-Infinity`, or `NaN`
+ * token.  Neither ever appears in the scheme's output, so the digests of
+ * these values differ from those of every value the scheme accepts.
+ * @param value The JSON value.
+ * @returns The canonical serialization.
+ */
+function canonicalizeJson(value: unknown): string {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? serialize(value) : String(value);
+  } else if (typeof value === "string") {
+    // JSON.stringify() escapes lone surrogates as \uXXXX, and nothing else
+    // differently from the scheme, for which a well-formed string is needed:
+    return value.isWellFormed() ? serialize(value) : JSON.stringify(value);
+  } else if (Array.isArray(value)) {
+    return `[${value.map(canonicalizeJson).join(",")}]`;
+  } else if (value != null && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    // The default sort compares UTF-16 code units, as the scheme does:
+    const members = Object.keys(object)
+      .toSorted()
+      .filter((key) => object[key] !== undefined)
+      .map(
+        (key) => `${canonicalizeJson(key)}:${canonicalizeJson(object[key])}`,
+      );
+    return `{${members.join(",")}}`;
+  }
+  return serialize(value);
+}
+
 async function sha256(value: unknown): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(serialize(value)),
+    new TextEncoder().encode(canonicalizeJson(value)),
   );
   return encodeHex(digest);
 }
@@ -502,12 +537,14 @@ export async function buildVerifiedActivityView(
   view: SerializedVerifiedActivityView;
   expanded: Record<string, unknown>[];
   /**
-   * Whether the view has every remote context the interpretation refers
-   * to, so that a queue worker in another process can replay it.  It is
+   * Whether a queue worker in another process can replay the view.  It is
    * `false` when jsonld.js took a context from its cache shared across
    * operations without asking the loader, which happens to contexts that
    * a loader tagged `"static"`; the view then cannot tell which document
-   * the interpretation used.
+   * the interpretation used.  It is also `false` when the interpretation
+   * or a context response it keeps holds a non-finite number, which
+   * a queue that stores messages as JSON text turns into `null`, so that
+   * the replayed interpretation would no longer match the authenticated one.
    */
   replayable: boolean;
 }> {
@@ -543,7 +580,10 @@ export async function buildVerifiedActivityView(
       );
     }
   }
-  const replayable = [...references].every((url) => used.has(url));
+  const replayable =
+    [...references].every((url) => used.has(url)) &&
+    !hasNonFiniteNumber(expanded) &&
+    !hasNonFiniteNumber(contexts);
   return {
     replayable,
     view: {
@@ -556,6 +596,19 @@ export async function buildVerifiedActivityView(
     },
     expanded,
   };
+}
+
+/**
+ * Tells whether a JSON value holds a non-finite number at any depth.  Valid
+ * JSON holds one when a number is beyond the double range, which
+ * `JSON.parse()` reads as an infinity.
+ * @param value The JSON value.
+ * @returns `true` if the value holds a non-finite number.
+ */
+function hasNonFiniteNumber(value: unknown): boolean {
+  if (typeof value === "number") return !Number.isFinite(value);
+  if (value == null || typeof value !== "object") return false;
+  return Object.values(value).some(hasNonFiniteNumber);
 }
 
 /**
