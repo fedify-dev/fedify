@@ -632,6 +632,10 @@ test("nodeinfo retains missing and invalid document diagnostics", async () => {
 });
 
 async function runNodeInfoWithFavicon(): Promise<void> {
+  await runNodeInfoWithFaviconTimeout(undefined);
+}
+
+async function runNodeInfoWithFaviconTimeout(timeout?: number): Promise<void> {
   await runNodeInfo({
     command: "nodeinfo",
     host: "https://8.8.8.8/",
@@ -640,7 +644,7 @@ async function runNodeInfoWithFavicon(): Promise<void> {
     metadata: false,
     bestEffort: false,
     userAgent: "Fedify test",
-    timeout: undefined,
+    timeout,
   });
 }
 
@@ -931,3 +935,22 @@ test("getFaviconUrl permits five redirects but not six", async () => {
     );
   });
 });
+
+test(
+  "nodeinfo gives a stalled favicon a deadline",
+  { timeout: 2000 },
+  async () => {
+    for (const path of ["/", "/icon.png"]) {
+      const routes: Record<
+        string,
+        (init?: RequestInit) => Response | Promise<Response>
+      > = nodeInfoRoutes('<link rel="icon" href="/icon.png">');
+      routes[`https://8.8.8.8${path}`] = () => new Promise<Response>(() => {});
+      const output = await captureOutput(() =>
+        withMockFetch(routes, () => runNodeInfoWithFaviconTimeout(0.02)),
+      );
+      assert.match(output, /Software:/);
+      assert.doesNotMatch(output, /undefined/);
+    }
+  },
+);
