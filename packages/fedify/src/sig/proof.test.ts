@@ -2958,6 +2958,39 @@ test("verifyObject()", async () => {
   assertEquals(note.content, "Hello world");
 });
 
+test("verifyObject() rejects documents with values RFC 8785 rejects", async () => {
+  // https://github.com/fedify-dev/fedify/issues/1483
+  const options: VerifyObjectOptions = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signObject(
+    new Create({
+      id: new URL("https://example.com/activities/jcs"),
+      actor: new URL("https://example.com/person2"),
+      object: new Note({
+        id: new URL("https://example.com/notes/jcs"),
+        content: "Hello",
+      }),
+    }),
+    ed25519PrivateKey,
+    ed25519Multikey.id!,
+    options,
+  );
+  const json = (await signed.toJsonLd(options)) as Record<string, unknown>;
+  assertInstanceOf(await verifyObject(Create, json, options), Create);
+  // JSON can hold these values, but no proof can sign them:
+  const documents: Record<string, unknown>[] = [
+    { ...json, summary: "\ud800" },
+    { ...json, summary: "\udc00\ud800" },
+    { ...json, "https://example.com/ns#n": Infinity },
+    { ...json, "https://example.com/ns#n": -Infinity },
+  ];
+  for (const document of documents) {
+    assertEquals(await verifyObject(Create, document, options), null);
+  }
+});
+
 test("verifyObject() accepts did:key proofs for matching portable attribution origin", async () => {
   const did = await exportDidKey(ed25519PublicKey.publicKey);
   const keyId = new URL(`${did}#${did.substring("did:key:".length)}`);
