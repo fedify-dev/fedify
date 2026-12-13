@@ -230,8 +230,8 @@ financial contributors:[^2]
 
 ### Sponsors
 
-- [<img src="https://images.opencollective.com/magicpagesco/avatar/64.png" width="32" height="32"> magicpages.co](https://magicpages.co)
 - [<img src="https://images.opencollective.com/hongminhee/avatar/64.png" width="32" height="32"> Hong Minhee \(洪 民憙\)](https://hongminhee.org/)
+- [<img src="https://images.opencollective.com/magicpagesco/avatar/64.png" width="32" height="32"> magicpages.co](https://magicpages.co)
 
 ### Supporters
 
@@ -248,7 +248,7 @@ Encyclia, Robin Riley, Evan Prodromou, box464, taye, malte, okin, yamanoku, Rafa
 
 ### One-time donations
 
-Robin Riley, malte, Nils Bergmann, Markus P, Rameez, nyanrus, Guest, Guest, 1, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, 1, 1, Wil
+Hong Minhee (洪 民憙), Robin Riley, malte, Nils Bergmann, Markus P, Rameez, nyanrus, Guest, Guest, 1, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, 1, 1, Wil
 
 <!-- /DO NOT EDIT -->
 
