@@ -648,6 +648,47 @@ for (
   });
 }
 
+test("verifyRequest() [rfc9421] rejects missing request coverage before key lookup", async () => {
+  const cases = [
+    {
+      missing: "content-digest",
+      components: '"@method" "@target-uri"',
+      method: "POST",
+      body: "Hello, world!",
+    },
+    { missing: "@method", components: '"@target-uri"', method: "GET" },
+    { missing: "target", components: '"@method"', method: "GET" },
+    {
+      missing: "@query",
+      components: '"@method" "@authority" "@path"',
+      method: "GET",
+    },
+  ];
+  for (const { missing, components, method, body } of cases) {
+    const request = new Request("https://example.com/inbox?mode=test", {
+      method,
+      body,
+      headers: {
+        "Signature-Input":
+          `sig1=(${components});created=1709626184;keyid="https://example.com/key2"`,
+        Signature: "sig1=:AAAAAA==:",
+      },
+    });
+    const loaded: string[] = [];
+    const key = await verifyRequest(request, {
+      spec: "rfc9421",
+      currentTime: Temporal.Instant.from("2024-03-05T08:09:44Z"),
+      contextLoader: mockDocumentLoader,
+      documentLoader: (url, options) => {
+        loaded.push(url);
+        return mockDocumentLoader(url, options);
+      },
+    });
+    assertEquals(key, null, `Missing ${missing}`);
+    assertEquals(loaded, [], `Missing ${missing} should skip key lookup`);
+  }
+});
+
 test("verifyRequest() [rfc9421] manual POST verification", async () => {
   // We can't easily test full POST verification due to body consumption issues,
   // so let's manually verify the signature instead, which is more reliable
