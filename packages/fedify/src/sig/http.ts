@@ -1319,6 +1319,24 @@ async function verifyRequestRfc9421(
       continue;
     }
 
+    const covered = new Set(sigInput.components);
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
+    if (
+      !covered.has("@method") ||
+      !(covered.has("@target-uri") ||
+        (covered.has("@authority") &&
+          covered.has("@path") &&
+          (new URL(request.url).search === "" ||
+            covered.has("@query")))) ||
+      (hasBody && !covered.has("content-digest"))
+    ) {
+      logger.debug(
+        "Failed to verify; signature does not cover the required request components.",
+        { components: sigInput.components },
+      );
+      continue;
+    }
+
     // Check timestamp validity
     const signatureCreated = Temporal.Instant.fromEpochMilliseconds(
       sigInput.created * 1000,
