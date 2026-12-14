@@ -32,6 +32,7 @@ import metadata from "../../deno.json" with { type: "json" };
 import {
   type AcceptSignatureComponent,
   fulfillAcceptSignature,
+  hasRequiredRfc9421Coverage,
   parseAcceptSignature,
   validateAcceptSignature,
 } from "./accept.ts";
@@ -1319,18 +1320,7 @@ async function verifyRequestRfc9421(
       continue;
     }
 
-    const covered = new Set(sigInput.components.map((c) => c.value));
-    const hasSearch = new URL(request.url).search !== "";
-    const hasBody = request.method !== "GET" && request.method !== "HEAD";
-    if (
-      !(
-        covered.has("@method") &&
-        (covered.has("@target-uri") ||
-          (covered.has("@authority") && covered.has("@path") &&
-            (covered.has("@query") || !hasSearch))) &&
-        (covered.has("content-digest") || !hasBody)
-      )
-    ) {
+    if (!hasRequiredRfc9421Coverage(sigInput.components, request)) {
       logger.debug(
         "Failed to verify; signature does not cover the required request components.",
         { components: sigInput.components },
@@ -1910,6 +1900,7 @@ async function doubleKnockCore(
         if (acceptSigHeader != null) {
           const entries = validateAcceptSignature(
             parseAcceptSignature(acceptSigHeader),
+            request,
           );
           const localKeyId = identity.keyId.href;
           const localAlg = "rsa-v1_5-sha256";

@@ -2366,7 +2366,8 @@ test("doubleKnockScoped() keeps challenge retries and fallback in the validated 
       ? {
         status: 401,
         headers: {
-          "Accept-Signature": 'challenge=("@method");nonce="challenge-nonce"',
+          "Accept-Signature":
+            'challenge=("@method" "@target-uri" "content-digest");nonce="challenge-nonce"',
         },
         body: "Challenge",
       }
@@ -3454,6 +3455,39 @@ test(
 );
 
 test(
+  "doubleKnock(): rejects empty-component Accept-Signature challenge",
+  async () => {
+    fetchMock.spyGlobal();
+    let requestCount = 0;
+    let legacySignatureInput: string | null = null;
+
+    fetchMock.get("https://example.com/inbox-empty-challenge", (cl) => {
+      const req = cl.request!;
+      requestCount++;
+      if (requestCount === 1) {
+        return new Response("Not Authorized", {
+          status: 401,
+          headers: { "Accept-Signature": "sig1=()" },
+        });
+      }
+      legacySignatureInput = req.headers.get("Signature-Input");
+      return new Response("", { status: 200 });
+    });
+
+    const response = await doubleKnock(
+      new Request("https://example.com/inbox-empty-challenge"),
+      { keyId: rsaPublicKey2.id!, privateKey: rsaPrivateKey2 },
+    );
+
+    assertEquals(response.status, 200);
+    assertEquals(requestCount, 2);
+    assertEquals(legacySignatureInput, null);
+
+    fetchMock.hardReset();
+  },
+);
+
+test(
   "doubleKnock(): validates redirects after Accept-Signature challenge retry",
   async () => {
     fetchMock.spyGlobal();
@@ -3526,7 +3560,8 @@ test(
         return new Response("Not Authorized", {
           status: 401,
           headers: {
-            "Accept-Signature": 'sig1=("@method");alg="ecdsa-p256-sha256"',
+            "Accept-Signature":
+              'sig1=("@method" "@target-uri" "content-digest");alg="ecdsa-p256-sha256"',
           },
         });
       }
@@ -3604,7 +3639,8 @@ test(
         return new Response("Not Authorized", {
           status: 401,
           headers: {
-            "Accept-Signature": 'sig1=("@method" "@target-uri");created',
+            "Accept-Signature":
+              'sig1=("@method" "@target-uri" "content-digest");created',
           },
         });
       }
@@ -3657,7 +3693,7 @@ test(
             status: 401,
             headers: {
               "Accept-Signature":
-                'sig1=("@method" "@target-uri");created;nonce="nonce-1"',
+                'sig1=("@method" "@target-uri" "content-digest");created;nonce="nonce-1"',
             },
           });
         }
@@ -3668,7 +3704,7 @@ test(
             status: 401,
             headers: {
               "Accept-Signature":
-                'sig1=("@method" "@target-uri");created;nonce="nonce-2"',
+                'sig1=("@method" "@target-uri" "content-digest");created;nonce="nonce-2"',
             },
           });
         }
@@ -3835,8 +3871,9 @@ test(
           return new Response("Not Authorized", {
             status: 401,
             headers: {
-              "Accept-Signature": 'sig1=("@method" "x-nonexistent");created,' +
-                'sig2=("@method" "@target-uri" "@authority");created',
+              "Accept-Signature":
+                'sig1=("@method" "@target-uri" "content-digest" "x-nonexistent");created,' +
+                'sig2=("@method" "@target-uri" "content-digest");created',
             },
           });
         }
@@ -3889,8 +3926,9 @@ test(
           return new Response("Not Authorized", {
             status: 401,
             headers: {
-              "Accept-Signature": 'sig1=("@method" "@target-uri");created,' +
-                'sig2=("@authority");created;nonce="nonce-for-sig2"',
+              "Accept-Signature":
+                'sig1=("@method" "@target-uri" "content-digest");created,' +
+                'sig2=("@method" "@target-uri" "content-digest");created;nonce="nonce-for-sig2"',
             },
           });
         }
