@@ -1319,7 +1319,7 @@ async function verifyRequestRfc9421(
       continue;
     }
 
-    const covered = new Set(sigInput.components);
+    const covered = new Set(sigInput.components.map((c) => c.value));
     const hasSearch = new URL(request.url).search !== "";
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
     if (
