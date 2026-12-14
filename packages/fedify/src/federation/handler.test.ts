@@ -4164,6 +4164,7 @@ test(
         sourceContextLoader,
       ),
       ldSignatureVerified: false,
+      independentlyAuthenticated: true,
       started: inboxMessage.started,
       attempt: 0,
       identifier: "someone",

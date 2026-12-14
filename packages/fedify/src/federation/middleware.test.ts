@@ -7138,6 +7138,122 @@ test("FederationImpl.processQueuedTask()", async (t) => {
     },
   );
 
+  await t.step("OIP queue replay uses the authenticated activity", async () => {
+    const activityContext = "https://www.w3.org/ns/activitystreams";
+    const noteContext = "https://remote.example/contexts/note";
+    const kv = new MemoryKvStore();
+    const federation = createFederation<void>({
+      kv,
+      contextLoaderFactory: () => mockDocumentLoader,
+    });
+    const seen: string[] = [];
+    const seenProofs: unknown[] = [];
+    const serialized: unknown[] = [];
+    federation.setInboxListeners("/users/{identifier}/inbox", "/inbox")
+      .on(Create, async (_ctx, activity) => {
+        seen.push(activity.id!.href);
+        serialized.push(await activity.toJsonLd());
+        const note = await activity.getObject({
+          contextLoader() {
+            throw new TypeError("The embedded object was already interpreted.");
+          },
+        });
+        assertInstanceOf(note, Note);
+        assertEquals(note.content, "Verified note");
+        for await (const proof of activity.getProofs()) {
+          seenProofs.push(await proof.toJsonLd());
+        }
+      });
+    const received = {
+      "@context": activityContext,
+      type: "Create",
+      id: "https://remote.example/activities/received",
+      actor: "https://remote.example/users/alice",
+    };
+    const authenticated = {
+      ...received,
+      id: "https://remote.example/activities/authenticated",
+      "https://example.org/label": "Verified extension",
+      object: {
+        "@context": [activityContext, noteContext],
+        type: "Note",
+        id: "https://remote.example/notes/authenticated",
+        caption: "Verified note",
+      },
+    };
+    const proofDocument = {
+      "@type": ["https://w3id.org/security#DataIntegrityProof"],
+      "https://w3id.org/security#domain": [{ "@value": "example.org" }],
+    };
+    await federation.processQueuedTask(
+      undefined,
+      {
+        type: "inbox",
+        id: crypto.randomUUID(),
+        baseUrl: "https://example.com",
+        activity: received,
+        authenticatedDocument: {
+          document: authenticated,
+          contexts: [
+            [activityContext, await mockDocumentLoader(activityContext)],
+            [noteContext, {
+              contextUrl: null,
+              documentUrl: noteContext,
+              document: {
+                "@context": {
+                  caption: "https://www.w3.org/ns/activitystreams#content",
+                },
+              },
+            }],
+          ],
+          proofs: [{ document: proofDocument }],
+        },
+        started: new Date().toISOString(),
+        attempt: 0,
+        identifier: null,
+        traceContext: {},
+      } satisfies InboxMessage,
+    );
+    assertEquals(seen, [authenticated.id]);
+    assertEquals(seenProofs, [proofDocument]);
+    assertEquals(serialized, [{
+      ...authenticated,
+      "https://w3id.org/security#proof": [{ "@graph": [proofDocument] }],
+    }]);
+
+    const legacyMessage = {
+      type: "inbox",
+      id: crypto.randomUUID(),
+      baseUrl: "https://example.com",
+      activity: {
+        ...received,
+        "@context": [
+          activityContext,
+          "https://w3id.org/security/data-integrity/v1",
+        ],
+        proof: {
+          type: "DataIntegrityProof",
+          verificationMethod: "https://remote.example/users/alice#key",
+        },
+      },
+      started: new Date().toISOString(),
+      attempt: 0,
+      identifier: null,
+      traceContext: {},
+    } satisfies InboxMessage;
+    await federation.processQueuedTask(undefined, legacyMessage);
+    assertEquals(seen, [authenticated.id]);
+    assertEquals(
+      await kv.get([
+        "_fedify",
+        "activityIdempotence",
+        "unverified-oip",
+        legacyMessage.id,
+      ]),
+      legacyMessage,
+    );
+  });
+
   await t.step(
     "cached normalizedActivity is rechecked for unsafe JSON-LD keywords",
     async () => {

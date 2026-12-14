@@ -20,6 +20,7 @@ const INTERNAL_RUNTIME_IMPORTS = [
   "getPortableActorGateways",
   "isTrustedIriOrigin",
   "normalizeJsonLdIris",
+  "usesAuthenticatedContextLoader",
 ].join(",\n    ");
 const PORTABLE_DEREFERENCE_IMPORTS = [
   "copyPortableProvenance",

@@ -21,6 +21,10 @@ import {
 } from "@fedify/vocab";
 import type { CryptoKeyLike, CryptoKeyPairLike } from "@fedify/vocab-runtime";
 import { asCryptoKey } from "@fedify/vocab-runtime/internal";
+import {
+  markAuthenticatedContextLoader,
+  registerDocumentLoaderWrapper,
+} from "@fedify/vocab-runtime/internal/jsonld-cache";
 import { getDefaultPortableObjectVerifier } from "../utils/portable-verifier.ts";
 import type {
   AuthenticatedDocumentLoaderFactory,
@@ -95,11 +99,18 @@ import {
   getCanonicalPortableId,
   getGatewayKeyBase,
   hasPortableActor,
+  isPortableId,
   isPortableKeyId,
   isSameObjectId,
 } from "../sig/portable-key-id.ts";
 import { verifyPortableObject } from "../sig/portable-collection.ts";
-import { hasProofLike, verifyObject } from "../sig/proof.ts";
+import {
+  authenticatedContextLoader,
+  hasProofLike,
+  mayHaveProofProperty,
+  verifyObjectWithDocument,
+  withAuthenticatedProofs,
+} from "../sig/proof.ts";
 import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import { kvCache } from "../utils/kv-cache.ts";
 import { isInAudience } from "./audience.ts";
@@ -2552,53 +2563,120 @@ export class FederationImpl<TContextData>
         let parseInput: unknown = undefined;
         let parseContextLoader = context.contextLoader;
         try {
-          const hasSignatureField = hasVerifiableSignature(message.activity);
-          const shouldParseFromNormalizedSignedPayload =
-            message.ldSignatureVerified === true ||
-            message.normalizedActivity != null ||
-            (message.ldSignatureVerified == null && hasSignatureField);
-          const parseContext = hasSignatureField
-            ? {
-              ...context,
-              // Verified LDS replay, fallback-authenticated queue items with a
-              // producer-side normalized cache, and legacy queued LDS
-              // messages may still reference Fedify's built-in signature
-              // contexts at the root after we detach the signature object, so
-              // keep the normalization loader shortcut available whenever a
-              // signature block remains.  Authentication provenance lives in
-              // ldSignatureVerified; normalizedActivity is a separate parse
-              // cache that rolling upgrades and stricter worker loaders may
-              // still depend on.
-              contextLoader: getNormalizationContextLoader(
-                context.contextLoader,
-              ),
+          if ("authenticatedDocument" in message) {
+            const authenticated = message.authenticatedDocument;
+            if (authenticated == null || authenticated.proofs.length === 0) {
+              throw new TypeError("Missing authenticated inbox activity.");
             }
-            : {
+            const { document, contexts, baseUrl, proofs } = authenticated;
+            parseInput = document;
+            let replayContextLoader: typeof context.contextLoader | undefined =
+              authenticatedContextLoader(contexts);
+            parseContextLoader = replayContextLoader;
+            const contextState = {
+              base: context.contextLoader,
+              released: false,
+            };
+            const parseContext = {
               ...context,
-              contextLoader: wrapContextLoaderForJsonLd(
-                context.contextLoader,
+              ...(baseUrl == null ? {} : { baseUrl: new URL(baseUrl) }),
+              contextLoader: markAuthenticatedContextLoader((url, options) =>
+                (replayContextLoader ?? context.contextLoader)(url, options)
               ),
             };
-          parseContextLoader = parseContext.contextLoader;
-          let normalizedActivity: unknown | undefined;
-          if (shouldParseFromNormalizedSignedPayload) {
-            normalizedActivity = message.normalizedActivity ??
-              await compactJsonLd(message.activity, context.contextLoader);
-            // Queue backends are trusted in the normal deployment model, but a
-            // cached normalized payload should still satisfy the same JSON-LD
-            // safety invariants as a freshly compacted one before the worker
-            // strips the signature block and parses it.
-            assertSafeJsonLd(normalizedActivity);
+            registerDocumentLoaderWrapper(
+              parseContext.contextLoader,
+              contextState,
+            );
+            try {
+              const verifiedActivity = await Activity.fromJsonLd(
+                document,
+                parseContext,
+              );
+              activity = await withAuthenticatedProofs(
+                verifiedActivity,
+                proofs,
+                parseContext,
+              );
+            } finally {
+              replayContextLoader = undefined;
+              contextState.released = true;
+            }
+          } else {
+            const hasSignatureField = hasVerifiableSignature(message.activity);
+            const shouldParseFromNormalizedSignedPayload =
+              message.ldSignatureVerified === true ||
+              message.normalizedActivity != null ||
+              (message.ldSignatureVerified == null && hasSignatureField);
+            const parseContext = hasSignatureField
+              ? {
+                ...context,
+                // Verified LDS replay, fallback-authenticated queue items with a
+                // producer-side normalized cache, and legacy queued LDS
+                // messages may still reference Fedify's built-in signature
+                // contexts at the root after we detach the signature object, so
+                // keep the normalization loader shortcut available whenever a
+                // signature block remains.  Authentication provenance lives in
+                // ldSignatureVerified; normalizedActivity is a separate parse
+                // cache that rolling upgrades and stricter worker loaders may
+                // still depend on.
+                contextLoader: getNormalizationContextLoader(
+                  context.contextLoader,
+                ),
+              }
+              : {
+                ...context,
+                contextLoader: wrapContextLoaderForJsonLd(
+                  context.contextLoader,
+                ),
+              };
+            parseContextLoader = parseContext.contextLoader;
+            let normalizedActivity: unknown | undefined;
+            if (shouldParseFromNormalizedSignedPayload) {
+              normalizedActivity = message.normalizedActivity ??
+                await compactJsonLd(message.activity, context.contextLoader);
+              // Queue backends are trusted in the normal deployment model, but a
+              // cached normalized payload should still satisfy the same JSON-LD
+              // safety invariants as a freshly compacted one before the worker
+              // strips the signature block and parses it.
+              assertSafeJsonLd(normalizedActivity);
+            }
+            parseInput = shouldParseFromNormalizedSignedPayload
+              ? detachSignature(normalizedActivity)
+              : hasSignatureField
+              ? detachSignature(message.activity)
+              : message.activity;
+            activity = await Activity.fromJsonLd(
+              parseInput,
+              parseContext,
+            );
+            if (
+              !this.skipSignatureVerification &&
+              !message.independentlyAuthenticated &&
+              !(message.ldSignatureVerified === true &&
+                !hasPortableActor(activity) &&
+                !isPortableId(activity.id ?? "")) &&
+              (hasProofLike(message.activity) || activity.proofIds.length > 0 ||
+                await mayHaveProofProperty(parseInput, parseContextLoader))
+            ) {
+              // Keep legacy work apart from messages eligible for dispatch.
+              // Redelivery stores the same message under the same key.
+              await this.kv.set(
+                [
+                  ...this.kvPrefixes.activityIdempotence,
+                  "unverified-oip",
+                  message.id,
+                ],
+                message,
+              );
+              logger.warn(
+                "Held queued activity with no authenticated proof document.",
+                { activityId: activity.id?.href, messageId: message.id },
+              );
+              listenerSpan.end();
+              return;
+            }
           }
-          parseInput = shouldParseFromNormalizedSignedPayload
-            ? detachSignature(normalizedActivity)
-            : hasSignatureField
-            ? detachSignature(message.activity)
-            : message.activity;
-          activity = await Activity.fromJsonLd(
-            parseInput,
-            parseContext,
-          );
           activityType = getTypeId(activity).href;
           span.setAttribute("activitypub.activity.type", activityType);
           listenerSpan.setAttribute("activitypub.activity.type", activityType);
@@ -6015,7 +6093,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
         keyTtl: this.federation.publicKeyTtl,
       },
     );
-    const verified = await verifyObject(
+    const verified = await verifyObjectWithDocument(
       Activity,
       json,
       {
@@ -6024,9 +6102,11 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
         meterProvider: this.meterProvider,
         tracerProvider: options.tracerProvider ?? this.tracerProvider,
         keyCache,
+        verifyPortableObject: getDefaultPortableObjectVerifier(activity) ??
+          this.verifyPortableObject,
       },
     );
-    if (verified == null) {
+    if (verified?.authenticatedDocument == null) {
       logger.debug(
         "Object Integrity Proofs are not verified.",
         { recipient, activity: json },
@@ -6090,6 +6170,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       activity = fetched;
       json = await fetched.toJsonLd({ contextLoader });
     } else {
+      activity = verified.object;
       logger.debug(
         "Object Integrity Proofs are verified.",
         { recipient, activity: json },
@@ -6118,6 +6199,8 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       // the worker does not mistake a preserved signature field for verified
       // LDS replay.
       ldSignatureVerified: false,
+      authenticatedDocument: verified?.authenticatedDocument,
+      independentlyAuthenticated: verified?.authenticatedDocument == null,
       activity,
       recipient,
       inboxListeners: this.federation.inboxListeners,

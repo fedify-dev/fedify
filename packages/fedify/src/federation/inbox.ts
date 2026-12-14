@@ -1,3 +1,4 @@
+import type { AuthenticatedObjectDocument } from "../sig/proof.ts";
 import { getTypeId } from "@fedify/vocab";
 import type { Activity } from "@fedify/vocab";
 import { getLogger } from "@logtape/logtape";
@@ -76,6 +77,10 @@ export interface RouteActivityParameters<TContextData> {
    * even though Linked Data Signatures were not the authentication path.
    */
   normalizedActivity?: unknown;
+  /** The authenticated OIP parse input, when this route relied on a proof. */
+  authenticatedDocument?: AuthenticatedObjectDocument;
+  /** The input was accepted through an independent authentication path. */
+  independentlyAuthenticated?: boolean;
   /**
    * Whether the Linked Data Signature was actually verified before queueing.
    * This records authentication provenance separately from the optional
@@ -134,6 +139,8 @@ export async function routeActivity<TContextData>(
     json,
     originalJson,
     normalizedActivity,
+    authenticatedDocument,
+    independentlyAuthenticated,
     ldSignatureVerified,
     activity,
     recipient,
@@ -239,6 +246,8 @@ export async function routeActivity<TContextData>(
           id: crypto.randomUUID(),
           baseUrl: ctx.origin,
           activity: originalJson ?? json,
+          ...(authenticatedDocument == null ? {} : { authenticatedDocument }),
+          ...(independentlyAuthenticated ? { independentlyAuthenticated } : {}),
           // Keep queued LDS inbox work self-contained.  This avoids depending
           // on external sidecar lifecycles across retries and redeliveries
           // while preserving the original payload for forwarding.
