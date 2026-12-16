@@ -354,8 +354,7 @@ const derivedComponents: Record<
   "@request-target": (request, url) =>
     `${request.method.toLowerCase()} ${url.pathname}${url.search}`,
   "@path": (_, url) => url.pathname,
-  "@query": (_, { search }) =>
-    search.startsWith("?") ? search.slice(1) : search,
+  "@query": (_, { search }) => search || "?",
   "@query-param": () => {
     throw new Error("@query-param requires a parameter name");
   },

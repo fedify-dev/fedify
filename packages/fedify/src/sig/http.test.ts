@@ -671,6 +671,27 @@ test("createRfc9421SignatureBase()", () => {
   assertEquals(signatureBase, expected);
 });
 
+test("createRfc9421SignatureBase() formats @query per RFC 9421", () => {
+  const parameters = formatRfc9421SignatureParameters({
+    algorithm: "rsa-v1_5-sha256",
+    keyId: new URL("https://example.com/key"),
+    created: 1709626184,
+  });
+  for (
+    const [url, expectedQuery] of [
+      ["https://example.com/path?query=value", `"@query": ?query=value`],
+      ["https://example.com/path", `"@query": ?`],
+    ]
+  ) {
+    const signatureBase = createRfc9421SignatureBase(
+      new Request(url),
+      [{ value: "@query", params: {} }],
+      parameters,
+    );
+    assertEquals(signatureBase.split("\n")[0], expectedQuery);
+  }
+});
+
 test("formatRfc9421Signature()", () => {
   const signature = new Uint8Array([1, 2, 3, 4]);
   const keyId = new URL("https://example.com/key");
@@ -694,6 +715,22 @@ test("formatRfc9421Signature()", () => {
   );
   // cSpell: disable-next-line
   assertEquals(signatureHeader, `sig1=:AQIDBA==:`);
+});
+
+test("formatRfc9421Signature() formats an empty component list", () => {
+  const [signatureInput] = formatRfc9421Signature(
+    new Uint8Array([1]),
+    [],
+    formatRfc9421SignatureParameters({
+      algorithm: "rsa-v1_5-sha256",
+      keyId: new URL("https://example.com/key"),
+      created: 1709626184,
+    }),
+  );
+  assertEquals(
+    signatureInput,
+    `sig1=();alg="rsa-v1_5-sha256";keyid="https://example.com/key";created=1709626184`,
+  );
 });
 
 test("parseRfc9421SignatureInput()", () => {
