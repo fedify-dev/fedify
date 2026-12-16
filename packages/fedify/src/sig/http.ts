@@ -257,7 +257,7 @@ export function createRfc9421SignatureBase(
     } else if (component === "@path") {
       value = url.pathname;
     } else if (component === "@query") {
-      value = url.search.startsWith("?") ? url.search.slice(1) : url.search;
+      value = url.search || "?";
     } else if (component === "@query-param") {
       throw new Error("@query-param requires a parameter name");
     } else if (component === "@status") {
@@ -296,9 +296,9 @@ export function formatRfc9421Signature(
   components: string[],
   parameters: string,
 ): [string, string] {
-  const signatureInputValue = `sig1=("${
-    components.join('" "')
-  }");${parameters}`;
+  const signatureInputValue = `sig1=(${
+    components.map((component) => `"${component}"`).join(" ")
+  });${parameters}`;
   const signatureValue = `sig1=:${encodeBase64(signature)}:`;
   return [signatureInputValue, signatureValue];
 }
