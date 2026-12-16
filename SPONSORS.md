@@ -45,7 +45,7 @@ Encyclia, Robin Riley, Evan Prodromou, box464, taye, malte, okin, yamanoku, Rafa
 One-time donations
 ------------------
 
-Hong Minhee (洪 民憙), Robin Riley, malte, Nils Bergmann, Markus P, notJoon, Rameez, nyanrus, Guest, Guest, 1, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, 1, 1, Wil
+Hong Minhee (洪 民憙), Robin Riley, malte, Nils Bergmann, Markus P, darkenpeng, notJoon, Rameez, nyanrus, Guest, Guest, 1, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, Guest, 1, 1, Wil
 
 <!-- /DO NOT EDIT -->
 
