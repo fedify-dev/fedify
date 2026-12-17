@@ -850,7 +850,15 @@ test("actors preserve unsupported inline keys in the original JSON-LD", async ()
       vocab.Service,
     ]
   ) {
-    for (const keys of [[unsupported, supported], [supported, unsupported]]) {
+    for (
+      const keys of [
+        [unsupported, supported],
+        [supported, unsupported],
+        [null, unsupported, supported],
+        [supported, null, unsupported],
+        [unsupported, null, supported],
+      ]
+    ) {
       const input = {
         "@context": context,
         id: actorId,

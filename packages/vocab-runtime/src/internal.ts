@@ -40,7 +40,7 @@ export function getAssertionMethodJsonLdIndex(
   index: number,
 ): number {
   // Omission indices are recorded in decoded-list order. Reinsert them when
-  // locating entries in the original JSON-LD for context-aware reparsing.
+  // locating entries in the JSON-LD list with null entries removed.
   const omissions = (actor as ActorWithOmissions)[omittedAssertionMethod];
   if (omissions == null) return index;
   let originalIndex = index;

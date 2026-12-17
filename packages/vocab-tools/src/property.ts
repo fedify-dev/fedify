@@ -253,9 +253,12 @@ async function* generateProperty(
         ) {
           const prop = this._cachedJsonLd[
             ${JSON.stringify(property.compactName)}];
-          const doc = Array.isArray(prop) ? prop[${
-          offsetAssertionMethod ? "getAssertionMethodJsonLdIndex(this, 0)" : "0"
-        }] : prop;
+          const doc = Array.isArray(prop) ? ${
+          offsetAssertionMethod
+            ? `prop.filter((entry) => entry != null)[
+                getAssertionMethodJsonLdIndex(this, 0)]`
+            : "prop[0]"
+        } : prop;
           if (doc != null && typeof doc === "object" && "@context" in doc) {
             try {
               v = await this.#${property.singularName}_fromJsonLd(doc, options);
@@ -334,7 +337,13 @@ async function* generateProperty(
             this._warning.values
           );
         }
-        const vs = this.${await getFieldName(property.uri)};
+        const vs = this.${await getFieldName(property.uri)};${
+        offsetAssertionMethod
+          ? `
+        // Match the sequence after JSON-LD expansion drops null entries.
+        let assertionMethodSource: unknown[] | undefined;`
+          : ""
+      }
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
           if (options.crossOrigin !== "trust" && !(v instanceof URL) &&
@@ -363,9 +372,12 @@ async function* generateProperty(
           ) {
             const prop = this._cachedJsonLd[
               ${JSON.stringify(property.compactName)}];
-            const obj = Array.isArray(prop) ? prop[${
-          offsetAssertionMethod ? "getAssertionMethodJsonLdIndex(this, i)" : "i"
-        }] : prop;
+            const obj = Array.isArray(prop) ? ${
+          offsetAssertionMethod
+            ? `(assertionMethodSource ??= prop.filter((entry) => entry != null))[
+                  getAssertionMethodJsonLdIndex(this, i)]`
+            : "prop[i]"
+        } : prop;
             if (obj != null && typeof obj === "object" && "@context" in obj) {
               try {
                 v = await this.#${property.singularName}_fromJsonLd(obj, options);
