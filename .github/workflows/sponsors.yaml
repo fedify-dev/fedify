@@ -35,7 +35,7 @@ jobs:
           git add packages/fedify/README.md SPONSORS.md
           git commit -m "Update sponsors" || true
         fi
-    - uses: ad-m/github-push-action@master
+    - uses: ad-m/github-push-action@v1
       with:
         ssh: true
         branch: main

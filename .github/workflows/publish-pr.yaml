@@ -33,7 +33,7 @@ jobs:
     steps:
     - name: Get PR info
       id: pr
-      uses: actions/github-script@v7
+      uses: actions/github-script@v9
       with:
         script: |
           const pr = await github.rest.pulls.get({
@@ -60,7 +60,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       short_version: ${{ steps.version.outputs.short_version }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -83,7 +83,7 @@ jobs:
       packages_table: ${{ steps.packages-table.outputs.table }}
       packages_links: ${{ steps.packages-table.outputs.links }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -110,7 +110,7 @@ jobs:
           fi
         done
         rm fedify-cli-*.tgz
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: npm-packages
         path: fedify-*.tgz
@@ -145,7 +145,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -192,7 +192,7 @@ jobs:
       actions: write
     steps:
     - name: Trigger build.yaml workflow
-      uses: actions/github-script@v7
+      uses: actions/github-script@v9
       with:
         script: |
           await github.rest.actions.createWorkflowDispatch({
@@ -207,7 +207,7 @@ jobs:
           });
           console.log('Triggered build.yaml workflow with run_id=${{ github.run_id }}, tag=pr-${{ inputs.pr_number }}');
     - name: Wait for npm publish to complete
-      uses: actions/github-script@v7
+      uses: actions/github-script@v9
       with:
         script: |
           // Wait a bit for the workflow to start
@@ -273,7 +273,7 @@ jobs:
     outputs:
       deployment_url: ${{ steps.wrangler.outputs.deployment-url }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -291,7 +291,7 @@ jobs:
         UNSTABLE_DOCS_URL: ${{ vars.UNSTABLE_DOCS_URL }}
       working-directory: ${{ github.workspace }}/docs/
     - id: wrangler
-      uses: cloudflare/wrangler-action@v3
+      uses: cloudflare/wrangler-action@v4
       with:
         apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -315,13 +315,13 @@ jobs:
       pull-requests: write
     steps:
     - name: Delete old comment
-      uses: thollander/actions-comment-pull-request@v3
+      uses: thollander/actions-comment-pull-request@v3.0.1
       with:
         pr-number: ${{ inputs.pr_number }}
         comment-tag: publish
         mode: delete
     - name: Post comment
-      uses: thollander/actions-comment-pull-request@v3
+      uses: thollander/actions-comment-pull-request@v3.0.1
       with:
         pr-number: ${{ inputs.pr_number }}
         comment-tag: publish
