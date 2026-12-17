@@ -1,5 +1,6 @@
 import { pascalCase } from "es-toolkit";
 import metadata from "../deno.json" with { type: "json" };
+import { isActorAssertionMethod } from "./codec.ts";
 import { getFieldName } from "./field.ts";
 import type { PropertySchema, TypeSchema } from "./schema.ts";
 import { hasSingularAccessor, isNonFunctionalProperty } from "./schema.ts";
@@ -26,7 +27,10 @@ async function* generateProperty(
   type: TypeSchema,
   property: PropertySchema,
   types: Record<string, TypeSchema>,
+  decodeActorKeys: boolean,
 ): AsyncIterable<string> {
+  const offsetAssertionMethod = decodeActorKeys &&
+    isActorAssertionMethod(type.uri, property);
   const override = emitOverride(type.uri, types, property);
   const doc = `\n/** ${property.description.replaceAll("\n", "\n * ")}\n */\n`;
   if (areAllScalarTypes(property.range, types)) {
@@ -249,7 +253,9 @@ async function* generateProperty(
         ) {
           const prop = this._cachedJsonLd[
             ${JSON.stringify(property.compactName)}];
-          const doc = Array.isArray(prop) ? prop[0] : prop;
+          const doc = Array.isArray(prop) ? prop[${
+          offsetAssertionMethod ? "getAssertionMethodJsonLdIndex(this, 0)" : "0"
+        }] : prop;
           if (doc != null && typeof doc === "object" && "@context" in doc) {
             try {
               v = await this.#${property.singularName}_fromJsonLd(doc, options);
@@ -357,7 +363,9 @@ async function* generateProperty(
           ) {
             const prop = this._cachedJsonLd[
               ${JSON.stringify(property.compactName)}];
-            const obj = Array.isArray(prop) ? prop[i] : prop;
+            const obj = Array.isArray(prop) ? prop[${
+          offsetAssertionMethod ? "getAssertionMethodJsonLdIndex(this, i)" : "i"
+        }] : prop;
             if (obj != null && typeof obj === "object" && "@context" in obj) {
               try {
                 v = await this.#${property.singularName}_fromJsonLd(obj, options);
@@ -409,9 +417,10 @@ async function* generateProperty(
 export async function* generateProperties(
   typeUri: string,
   types: Record<string, TypeSchema>,
+  decodeActorKeys: boolean,
 ): AsyncIterable<string> {
   const type = types[typeUri];
   for (const property of type.properties) {
-    yield* generateProperty(type, property, types);
+    yield* generateProperty(type, property, types, decodeActorKeys);
   }
 }

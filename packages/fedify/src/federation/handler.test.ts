@@ -26,6 +26,7 @@ import {
 import {
   ed25519Multikey,
   ed25519PrivateKey,
+  rsaPrivateKey2,
   rsaPrivateKey3,
   rsaPublicKey2,
   rsaPublicKey3,
@@ -2759,6 +2760,124 @@ test("handleInbox() verifies Linked Data signatures without created", async (t) 
       } finally {
         await reset();
       }
+    });
+  }
+});
+
+test("handleInbox() authenticates mixed proofs and retains HTTP fallback", async (t) => {
+  const actorId = rsaPublicKey3.ownerId!;
+  const supportedKey = await ed25519Multikey.toJsonLd({
+    contextLoader: mockDocumentLoader,
+  }) as Record<string, unknown>;
+  const actorDocument = {
+    "@context": [
+      "https://www.w3.org/ns/activitystreams",
+      "https://w3id.org/security/v1",
+      "https://w3id.org/security/multikey/v1",
+      "https://www.w3.org/ns/did/v1",
+    ],
+    id: actorId.href,
+    type: "Person",
+    publicKey: await rsaPublicKey3.toJsonLd({
+      contextLoader: mockDocumentLoader,
+    }),
+    assertionMethod: [
+      {
+        ...supportedKey,
+        id: `${actorId.href}#future-key`,
+        publicKeyMultibase: "ukCQA",
+      },
+      supportedKey,
+    ],
+  };
+  const documentLoader: typeof mockDocumentLoader = (resource, options) =>
+    new URL(resource).href.split("#", 1)[0] === actorId.href
+      ? Promise.resolve({
+        contextUrl: null,
+        documentUrl: actorId.href,
+        document: actorDocument,
+      })
+      : mockDocumentLoader(resource, options);
+  const options = { contextLoader: mockDocumentLoader, documentLoader };
+  for (
+    const [name, mixed, signer, status] of [
+      ["supported proof in a mixed set", true, "none", 202],
+      ["actor HTTP signature", false, "actor", 202],
+      ["missing HTTP signature", false, "none", 401],
+      ["different HTTP signer", false, "other", 401],
+    ] as const
+  ) {
+    await t.step(name, async () => {
+      const signed = await signObject(
+        new Create({
+          id: new URL(
+            `https://example.com/mixed-proofs/${encodeURIComponent(name)}`,
+          ),
+          actor: actorId,
+          object: new Note({ content: "Hello, world!" }),
+        }),
+        ed25519PrivateKey,
+        ed25519Multikey.id!,
+        options,
+      );
+      const json = await signed.toJsonLd(options) as Record<string, unknown>;
+      const unsupported = {
+        ...(json.proof as Record<string, unknown>),
+        cryptosuite: "mldsa44-jcs-2024",
+        verificationMethod: `${actorId.href}#future-key`,
+      };
+      const input = {
+        ...json,
+        proof: mixed ? [unsupported, json.proof] : unsupported,
+      };
+      let request = new Request("https://local.example/inbox", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      if (signer === "actor") {
+        request = await signRequest(request, rsaPrivateKey3, rsaPublicKey3.id!);
+      } else if (signer === "other") {
+        request = await signRequest(request, rsaPrivateKey2, rsaPublicKey2.id!);
+      }
+      const kv = new MemoryKvStore();
+      const context = createRequestContext({
+        federation: createFederation<void>({ kv }),
+        request,
+        url: new URL(request.url),
+        data: undefined,
+        ...options,
+      });
+      const inboxListeners = new InboxListenerSet<void>();
+      const delivered: unknown[] = [];
+      inboxListeners.add(Create, async (_ctx, activity) => {
+        delivered.push(await activity.toJsonLd(options));
+      });
+      let original: unknown;
+      const response = await handleInbox(request, {
+        recipient: "someone",
+        context,
+        inboxContextFactory(recipient, raw) {
+          original = raw;
+          return createInboxContext({
+            ...context,
+            clone: undefined,
+            recipient,
+          });
+        },
+        kv,
+        kvPrefixes: {
+          activityIdempotence: ["activityIdempotence"],
+          publicKey: ["publicKey"],
+        },
+        actorDispatcher: () => new Person({ name: "Someone" }),
+        inboxListeners,
+        onNotFound: () => new Response("Not found", { status: 404 }),
+        signatureTimeWindow: { minutes: 5 },
+        skipSignatureVerification: false,
+      });
+      assertEquals(response.status, status);
+      assertEquals(delivered, status === 202 ? [input] : []);
+      if (status === 202) assertEquals(original, input);
     });
   }
 });

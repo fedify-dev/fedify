@@ -7384,10 +7384,47 @@ test("InboxContextImpl.forwardActivity()", async (t) => {
   fetchMock.hardReset();
 });
 
-test("InboxContextImpl.forwardActivity() without created", async (t) => {
-  for (const immediate of [true, false]) {
+test("InboxContextImpl.forwardActivity() preserves signed representations", async (t) => {
+  const options = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signObject(
+    new vocab.Create({
+      id: new URL("https://example.com/mixed-proof-activity"),
+      actor: ed25519Multikey.controllerId,
+    }),
+    ed25519PrivateKey,
+    ed25519Multikey.id!,
+    options,
+  );
+  const json = await signed.toJsonLd(options) as {
+    id: string;
+    proof: Record<string, unknown>;
+  };
+  const mixed = {
+    ...json,
+    proof: [
+      {
+        ...json.proof,
+        cryptosuite: "mldsa44-jcs-2024",
+        verificationMethod: "https://example.com/person2#future-key",
+      },
+      json.proof,
+    ],
+  };
+  assert(await verifyObject(vocab.Activity, mixed, options) != null);
+  assert(await verifyJsonLd(ldSignatureWithoutCreated, options));
+  for (
+    const [description, activity, immediate] of [
+      ["LD signature without created", ldSignatureWithoutCreated, true],
+      ["LD signature without created", ldSignatureWithoutCreated, false],
+      ["mixed proof set", mixed, true],
+      ["mixed proof set", mixed, false],
+    ] as const
+  ) {
     await t.step(
-      immediate ? "immediate delivery" : "queued delivery",
+      `${description}: ${immediate ? "immediate delivery" : "queued delivery"}`,
       async () => {
         const delivered: unknown[] = [];
         const queued: Message[] = [];
@@ -7411,13 +7448,6 @@ test("InboxContextImpl.forwardActivity() without created", async (t) => {
               },
             },
           });
-          const activity = structuredClone(ldSignatureWithoutCreated);
-          assert(
-            await verifyJsonLd(activity, {
-              documentLoader: mockDocumentLoader,
-              contextLoader: mockDocumentLoader,
-            }),
-          );
           const ctx = new InboxContextImpl(
             null,
             activity,
