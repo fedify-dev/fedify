@@ -29,10 +29,12 @@ async function* generateProperty(
   types: Record<string, TypeSchema>,
   decodeActorKeys: boolean,
 ): AsyncIterable<string> {
-  const offsetAssertionMethod = decodeActorKeys &&
-    isActorAssertionMethod(type.uri, property);
-  const normalizeAssertionMethodSource =
-    "prop.flat(Infinity).filter((entry) => entry != null)";
+  // After dropping an unsupported key, getters must use the decoded key
+  // sequence because JSON-LD expansion can reshape the original property.
+  const embeddedReparseGuard = decodeActorKeys &&
+      isActorAssertionMethod(type.uri, property)
+    ? "!hasOmittedAssertionMethod(this) &&\n          "
+    : "";
   const override = emitOverride(type.uri, types, property);
   const doc = `\n/** ${property.description.replaceAll("\n", "\n * ")}\n */\n`;
   if (areAllScalarTypes(property.range, types)) {
@@ -248,19 +250,14 @@ async function* generateProperty(
       if (property.compactName != null) {
         yield `
         if (
-          this._cachedJsonLd != null &&
+          ${embeddedReparseGuard}this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === "object" &&
           "@context" in this._cachedJsonLd &&
           ${JSON.stringify(property.compactName)} in this._cachedJsonLd
         ) {
           const prop = this._cachedJsonLd[
             ${JSON.stringify(property.compactName)}];
-          const doc = Array.isArray(prop) ? ${
-          offsetAssertionMethod
-            ? `${normalizeAssertionMethodSource}[
-                getAssertionMethodJsonLdIndex(this, 0)]`
-            : "prop[0]"
-        } : prop;
+          const doc = Array.isArray(prop) ? prop[0] : prop;
           if (doc != null && typeof doc === "object" && "@context" in doc) {
             try {
               v = await this.#${property.singularName}_fromJsonLd(doc, options);
@@ -339,13 +336,7 @@ async function* generateProperty(
             this._warning.values
           );
         }
-        const vs = this.${await getFieldName(property.uri)};${
-        offsetAssertionMethod
-          ? `
-        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
-        let assertionMethodSource: unknown[] | undefined;`
-          : ""
-      }
+        const vs = this.${await getFieldName(property.uri)};
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
           if (options.crossOrigin !== "trust" && !(v instanceof URL) &&
@@ -367,19 +358,14 @@ async function* generateProperty(
       if (property.compactName != null) {
         yield `
           if (
-            this._cachedJsonLd != null &&
+            ${embeddedReparseGuard}this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === "object" &&
             "@context" in this._cachedJsonLd &&
             ${JSON.stringify(property.compactName)} in this._cachedJsonLd
           ) {
             const prop = this._cachedJsonLd[
               ${JSON.stringify(property.compactName)}];
-            const obj = Array.isArray(prop) ? ${
-          offsetAssertionMethod
-            ? `(assertionMethodSource ??= ${normalizeAssertionMethodSource})[
-                  getAssertionMethodJsonLdIndex(this, i)]`
-            : "prop[i]"
-        } : prop;
+            const obj = Array.isArray(prop) ? prop[i] : prop;
             if (obj != null && typeof obj === "object" && "@context" in obj) {
               try {
                 v = await this.#${property.singularName}_fromJsonLd(obj, options);

@@ -171,7 +171,7 @@ export async function* generateClasses(
 } from "@fedify/vocab-runtime";\n`;
   if (decodeActorKeys) {
     yield `import {
-      getAssertionMethodJsonLdIndex,
+      hasOmittedAssertionMethod,
       markOmittedAssertionMethod,
       UnsupportedMulticodecError,
     } from "@fedify/vocab-runtime/internal";\n`;

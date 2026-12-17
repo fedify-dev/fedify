@@ -559,7 +559,7 @@ export async function* generateDecoder(
     if (decodeAssertionMethod) {
       yield `
       if (actorKey.unsupported) {
-        markOmittedAssertionMethod(instance, ${variable}.length);
+        markOmittedAssertionMethod(instance);
         continue;
       }`;
     }

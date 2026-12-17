@@ -886,6 +886,43 @@ test("actors preserve unsupported inline keys in the original JSON-LD", async ()
       deepStrictEqual(methods.map((key) => key.id?.href), [supported.id]);
     }
   }
+  const second = { ...supported, id: `${actorId}#second` };
+  for (
+    const assertionMethod of [
+      [unsupported, supported, second],
+      [{ "@set": [unsupported, supported] }, second],
+      [{ "@set": [[null, unsupported], [supported]] }, second],
+      [
+        { "@context": { keySet: "@set" }, keySet: [unsupported, supported] },
+        second,
+      ],
+      [unsupported, {
+        "@set": [{ ...unsupported, id: `${actorId}#other` }, supported],
+      }, second],
+    ]
+  ) {
+    const input = {
+      "@context": context,
+      id: actorId,
+      type: "Person",
+      assertionMethod,
+    };
+    const actor = await Person.fromJsonLd(input, options);
+    deepStrictEqual(actor.assertionMethodIds, [
+      new URL(supported.id),
+      new URL(second.id),
+    ]);
+    strictEqual(
+      (await actor.getAssertionMethod(options))?.id?.href,
+      supported.id,
+    );
+    const methods = await Array.fromAsync(actor.getAssertionMethods(options));
+    deepStrictEqual(methods.map((key) => key.id?.href), [
+      supported.id,
+      second.id,
+    ]);
+    deepStrictEqual(await actor.toJsonLd(options), input);
+  }
   await rejects(
     vocab.Multikey.fromJsonLd({ ...unsupported, "@context": context }, options),
     new TypeError("Unsupported key type: 0x1210"),
