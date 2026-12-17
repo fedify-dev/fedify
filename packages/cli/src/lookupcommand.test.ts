@@ -186,12 +186,18 @@ async function withServer(
       : {
         "@context": path === "/context-failure" || path === "/page-context"
           ? `${origin}/404`
-          : path === "/context-timeout"
+          : path === "/context-timeout" || path === "/icon"
           ? `${origin}/slow-context`
           : "https://www.w3.org/ns/activitystreams",
-        type: path === "/page-context" ? "CollectionPage" : "Note",
+        type: path === "/page-context"
+          ? "CollectionPage"
+          : path === "/icon"
+          ? "Image"
+          : "Note",
         id: url.href,
-        content: "Successful lookup",
+        ...(path === "/output-context-timeout"
+          ? { content: "Note with a remote icon", icon: `${origin}/icon` }
+          : { content: "Successful lookup" }),
       };
     res.end(JSON.stringify(document));
   });
@@ -350,6 +356,20 @@ test("lookup command retains batch results when another lookup times out", () =>
     match(result.stdout, /Successful lookup/);
     equal(result.stderr.match(/Request timed out after/g)?.length, 1);
     equal(result.stderr.includes("--authorized-fetch"), false);
+  }));
+
+test("lookup command retains later results after an output context timeout", () =>
+  withServer(async (origin) => {
+    const result = await runLookup([
+      "-T",
+      "0.5",
+      `${origin}/output-context-timeout`,
+      `${origin}/success`,
+    ]);
+    equal(result.code, 1, result.stderr);
+    match(result.stdout, /Note with a remote icon/);
+    match(result.stdout, /Successful lookup/);
+    match(result.stderr, /Request timed out after 0.5 seconds/);
   }));
 
 test(

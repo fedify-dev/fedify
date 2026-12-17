@@ -292,8 +292,24 @@ export function toDocumentLoaderTimeout(seconds?: number): number | undefined {
 }
 
 export function isDocumentLoaderTimeout(error: unknown): boolean {
-  return error instanceof FetchError && error.cause instanceof Error &&
-    error.cause.name === "TimeoutError";
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (
+      error instanceof FetchError && error.cause instanceof Error &&
+      error.cause.name === "TimeoutError"
+    ) return true;
+
+    // jsonld stores remote context loader failures in details.cause.
+    const details = error.name === "jsonld.InvalidUrl" && "details" in error
+      ? error.details
+      : undefined;
+    error = typeof details === "object" && details != null &&
+        "cause" in details
+      ? details.cause ?? error.cause
+      : error.cause;
+  }
+  return false;
 }
 
 function handleTimeoutError(

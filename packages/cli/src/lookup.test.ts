@@ -157,6 +157,37 @@ test("lookup recognizes a document loader timeout", () => {
   assert.strictEqual(isDocumentLoaderTimeout(error.cause), false);
 });
 
+test("lookup recognizes wrapped loader timeouts without masking other errors", () => {
+  const timeout = new FetchError("https://example.com/");
+  timeout.cause = new DOMException("Timed out", "TimeoutError");
+  const wrapContextFailure = (cause: unknown) =>
+    Object.assign(new Error("Could not load context"), {
+      name: "jsonld.InvalidUrl",
+      details: { cause },
+    });
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      new Error("Could not prepare output", {
+        cause: wrapContextFailure(timeout),
+      }),
+    ),
+    true,
+  );
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      wrapContextFailure(new SyntaxError("Invalid JSON")),
+    ),
+    false,
+  );
+  assert.strictEqual(
+    isDocumentLoaderTimeout(wrapContextFailure(timeout.cause)),
+    false,
+  );
+  const cycle = wrapContextFailure(undefined);
+  cycle.details.cause = cycle;
+  assert.strictEqual(isDocumentLoaderTimeout(cycle), false);
+});
+
 test("authorizedFetchOption - parses successfully without -a flag", () => {
   setActiveConfig(configContext.id, {});
   const result = parse(authorizedFetchOption, []);
