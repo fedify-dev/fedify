@@ -95,6 +95,72 @@ test("getAuthenticatedDocumentLoader() closes a hop during signature spec select
   deepStrictEqual(fetches, 0);
 });
 
+test("authenticated loaders preserve preference write order after a timeout", async () => {
+  const url = "https://example.com/preference";
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const fetchedAgain = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let remembered: string | undefined;
+  const specDeterminer = {
+    determineSpec() {
+      return writes.length === 0
+        ? "rfc9421" as const
+        : "draft-cavage-http-signatures-12" as const;
+    },
+    async rememberSpec(_origin: string, spec: string) {
+      writes.push(spec);
+      if (writes.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      remembered = spec;
+    },
+  };
+  let fetches = 0;
+  const deps = {
+    openHop: () =>
+      Promise.resolve({
+        url: new URL(url),
+        fetch() {
+          if (++fetches === 2) fetchedAgain.resolve();
+          return Promise.resolve(Response.json({}));
+        },
+        close: () => Promise.resolve(),
+      }),
+  };
+  const load = createAuthenticatedDocumentLoader(identity, {
+    timeout: 1000,
+    specDeterminer,
+  }, deps);
+  const retry = createAuthenticatedDocumentLoader(identity, {
+    timeout: null,
+    specDeterminer,
+  }, deps);
+  const first = load(url);
+  try {
+    await Promise.race([started.promise, first]);
+    await rejects(
+      first,
+      (error) =>
+        error instanceof FetchError && error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+    const second = retry(url);
+    await Promise.race([fetchedAgain.promise, second]);
+    // Give an immediate retry write a chance to run before releasing storage.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const writesBeforeRelease = writes.slice();
+    release.resolve();
+    await second;
+    deepStrictEqual(writesBeforeRelease, ["rfc9421"]);
+    deepStrictEqual(writes, ["rfc9421", "draft-cavage-http-signatures-12"]);
+    deepStrictEqual(remembered, "draft-cavage-http-signatures-12");
+  } finally {
+    release.resolve();
+  }
+});
+
 test("getAuthenticatedDocumentLoader()", async (t) => {
   fetchMock.spyGlobal();
 

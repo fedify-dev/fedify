@@ -477,6 +477,11 @@ export class FederationImpl<TContextData>
       });
     this.contextLoaderFactory = options.contextLoaderFactory ??
       this.documentLoaderFactory;
+    const authenticatedSpecDeterminer = new KvSpecDeterminer(
+      this.kv,
+      this.kvPrefixes.httpMessageSignaturesSpec,
+      options.firstKnock,
+    );
     this.authenticatedDocumentLoaderFactory =
       options.authenticatedDocumentLoaderFactory ??
         ((identity, opts) =>
@@ -484,11 +489,7 @@ export class FederationImpl<TContextData>
             allowPrivateAddress,
             userAgent,
             timeout: opts?.timeout === undefined ? loaderTimeout : opts.timeout,
-            specDeterminer: new KvSpecDeterminer(
-              this.kv,
-              this.kvPrefixes.httpMessageSignaturesSpec,
-              options.firstKnock,
-            ),
+            specDeterminer: authenticatedSpecDeterminer,
             tracerProvider: this.tracerProvider,
           }));
     this.userAgent = userAgent;

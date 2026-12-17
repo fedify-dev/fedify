@@ -30,6 +30,10 @@ import { validateCryptoKey } from "../sig/key.ts";
 
 const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
+const pendingSpecWrites = new WeakMap<
+  HttpMessageSignaturesSpecDeterminer,
+  Map<string, Promise<void>>
+>();
 
 /**
  * Options for {@link getAuthenticatedDocumentLoader}.
@@ -43,6 +47,8 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * It determines the spec to use for signing requests.
    * It is used for double-knocking
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
+   * Authenticated loaders sharing a determiner serialize preference writes
+   * for each origin.  Waiting for a write counts toward the loader deadline.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -119,6 +125,10 @@ export function createAuthenticatedDocumentLoader(
 ): DocumentLoader {
   validateCryptoKey(identity.privateKey);
   const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
+  const writes = specDeterminer == null
+    ? new Map<string, Promise<void>>()
+    : pendingSpecWrites.get(specDeterminer) ?? new Map<string, Promise<void>>();
+  if (specDeterminer != null) pendingSpecWrites.set(specDeterminer, writes);
   async function load(
     url: string,
     options?: DocumentLoaderOptions,
@@ -151,24 +161,37 @@ export function createAuthenticatedDocumentLoader(
       originalRequest,
       identity,
       {
-        specDeterminer: signal == null || specDeterminer == null
-          ? specDeterminer
-          : {
-            determineSpec(origin) {
-              signal.throwIfAborted();
-              return raceWithDocumentLoaderAbort(
-                Promise.resolve(specDeterminer.determineSpec(origin)),
-                signal,
-              );
-            },
-            rememberSpec(origin, spec) {
-              signal.throwIfAborted();
-              return raceWithDocumentLoaderAbort(
-                Promise.resolve(specDeterminer.rememberSpec(origin, spec)),
-                signal,
-              );
-            },
+        specDeterminer: specDeterminer == null ? undefined : {
+          determineSpec(origin) {
+            if (signal == null) return specDeterminer.determineSpec(origin);
+            signal.throwIfAborted();
+            return raceWithDocumentLoaderAbort(
+              Promise.resolve(specDeterminer.determineSpec(origin)),
+              signal,
+            );
           },
+          async rememberSpec(origin, spec) {
+            const wait = (write: Promise<void>) =>
+              signal == null
+                ? write
+                : raceWithDocumentLoaderAbort(write, signal);
+            let pending: Promise<void> | undefined;
+            while ((pending = writes.get(origin)) != null) {
+              await wait(pending);
+            }
+            signal?.throwIfAborted();
+            // Keep the write registered until the storage operation settles,
+            // even if this caller stops waiting for it.
+            const write = Promise.resolve().then(() =>
+              specDeterminer.rememberSpec(origin, spec)
+            );
+            const clear = () => {
+              writes.delete(origin);
+            };
+            writes.set(origin, write.then(clear, clear));
+            await wait(write);
+          },
+        },
         log: curry(logRequest)(logger),
         tracerProvider,
         signal,
