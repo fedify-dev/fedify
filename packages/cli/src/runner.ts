@@ -1,5 +1,7 @@
 import {
   command as optiqueCommand,
+  formatDocPage,
+  getDocPageSync,
   group,
   map,
   merge,
@@ -143,6 +145,18 @@ export const command = map(
     ...value
   }) => value as PublicCommandValue,
 );
+
+export function printCliHelp(path: readonly string[]): void {
+  const page = getDocPageSync(runnableCommand, path);
+  if (page != null) {
+    process.stdout.write(
+      formatDocPage("fedify", page, {
+        colors: process.stdout.isTTY && !process.env.NO_COLOR,
+        maxWidth: process.stdout.columns,
+      }) + "\n",
+    );
+  }
+}
 
 type ConfigOptions = {
   ignoreConfig: boolean;

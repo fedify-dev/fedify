@@ -669,19 +669,17 @@ See <https://fedify.dev/manual/log.md> and
 Looking up FEPs
 ---------------
 
-When the user references a Fediverse Enhancement Proposal (for example
-`FEP-8fcf` or `FEP-1b12`), clone the proposals repository locally and
-read the relevant file; Codeberg blocks web scraping and `WebFetch`-style
-requests fail:
+When the user asks about [Fediverse Enhancement Proposals] (FEPs),
+prefer the installed CLI if it supports `fedify fep`.  Check
+`fedify fep --help` and use `fedify fep show <fep> --raw` for the original
+Markdown.  The command accepts FEP IDs (for example `FEP-8fcf` or `FEP-1b12`)
+and recognized FEP document URLs.
 
-~~~~ bash
-git clone https://codeberg.org/fediverse/fep.git
-~~~~
+If the CLI or its FEP command is unavailable, use the [FEP MCP server] if
+available.  Otherwise clone the proposals repository and read the file at
+*fep/<id>/fep-<id>.md*, using the lowercase four-digit hexadecimal ID.
 
-Files are under *fep/* keyed by the four-hex-digit identifier (for
-example *fep/8fcf/fep-8fcf.md*).  If the project is configured with the
-[FEP MCP server], prefer that instead.
-
+[Fediverse Enhancement Proposals]: https://w3id.org/fep/
 [FEP MCP server]: https://github.com/dahlia/fep-mcp
 
 

@@ -18,6 +18,7 @@ import {
   generateVocabMetadata,
   generateVocabOptions,
 } from "./generate-vocab/command.ts";
+import { fepMetadata, fepOptions } from "./fep/command.ts";
 import { inboxMetadata, inboxOptions } from "./inbox/command.ts";
 import { lookupMetadata, lookupOptions } from "./lookup/command.ts";
 import { nodeInfoMetadata, nodeInfoOptions, runNodeInfo } from "./nodeinfo.ts";
@@ -102,6 +103,19 @@ export const generatingCommands = [
 ] satisfies readonly AnyCliStaticCommand[];
 
 export const activityPubCommands = [
+  defineCliCommand({
+    path: ["fep"],
+    parser: fepOptions,
+    metadata: fepMetadata,
+    run: async (value) => {
+      if (value.action === "help") {
+        const { printCliHelp } = await import("./runner.ts");
+        return printCliHelp(["fep"]);
+      }
+      const { runFep } = await import("./fep/action.ts");
+      await runFep(value);
+    },
+  }),
   defineCliCommand({
     path: ["webfinger"],
     parser: webFingerOptions,

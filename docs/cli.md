@@ -403,6 +403,81 @@ running the framework-specific scaffolder (e.g., *create-next-app*) still
 happen as usual; only the final install step is skipped.
 
 
+`fedify fep`: Reading FEPs {#fedify-fep-reading-fediverse-enhancement-proposals}
+--------------------------------------------------------------------------------
+
+Read and search the [Fediverse Enhancement Proposals]
+(FEPs) from a local snapshot:
+
+~~~~ sh
+fedify fep show 22cd
+fedify fep FEP-22CD
+fedify fep w3id.org/fep/22cd
+fedify fep list --status final
+fedify fep search "attributing translations"
+fedify fep cited-by 171b
+fedify fep context 22cd | jq '."@context"'
+~~~~
+
+`show`, `context`, and `cited-by` accept a four-digit hexadecimal ID,
+with an optional `FEP-` prefix, or a recognized FEP document URL. IDs are
+case-insensitive. The URL may point to `w3id.org`, the Codeberg FEP
+repository, or the FEP website. A section or commit link identifies the same
+FEP in the active snapshot of the `main` branch. Run `fedify fep` for usage.
+
+| Command                 | Output                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `show <fep>` or `<fep>` | The FEP's Markdown.                                                                        |
+| `list`                  | The FEP catalog, ordered by ID.                                                            |
+| `search <query>`        | FEPs whose title or body contains all query terms, with exact IDs and title matches first. |
+| `cited-by <fep>`        | FEPs that link to the document.                                                            |
+| `context <fep>`         | The FEP's attached JSON-LD document.                                                       |
+| `refresh`               | Updates the local snapshot.                                                                |
+
+`list`, `search`, and `cited-by` accept `--status draft`, `--status final`,
+or `--status withdrawn`. The filter for `cited-by` applies to the FEPs
+that cite the requested document. When these commands write to a pipe or
+file, each result is one tab-separated line with four fields in this order:
+ID, status, title, and canonical `https://w3id.org/fep/<id>` URL. An empty
+result set produces no output and exits successfully.
+
+When stdout is a terminal, `show` renders Markdown and `context` formats
+and highlights JSON. Set `NO_COLOR` to a non-empty value to disable color
+and terminal control sequences while retaining formatting. Redirect
+either command to receive the file's original bytes from the local
+snapshot. `show --raw` does the same even on a terminal. A FEP with no
+attached JSON-LD context exits with status 1. Use `context --allow-missing`
+to make that case succeed with no output. An unknown FEP or a malformed
+context still reports an error.
+
+[Fediverse Enhancement Proposals]: https://w3id.org/fep/
+
+### Caching and offline use
+
+The first read fills the cache. Later reads use the local snapshot until
+you explicitly refresh it. The cache lives under
+`$XDG_CACHE_HOME/fedify/fep/` (defaulting to *~/.cache/fedify/fep/*) on
+Linux and macOS and under `%LOCALAPPDATA%\fedify\fep` on Windows.
+
+Fedify uses Git to fetch the repository and downloads the official ZIP
+when the Git executable is unavailable. ZIP extraction happens inside the
+CLI. If the Git executable starts but cannot clone the repository, the
+command reports its error. Git's system and user configuration files are
+isolated for this fetch. If needed, supply a standard HTTPS proxy and use
+the system trust store for its certificate.
+
+~~~~ sh
+fedify fep refresh
+fedify fep search "translations" --refresh
+fedify fep show 22cd --offline --raw
+~~~~
+
+Use `--refresh` on a read command to require a successful refresh first.
+Use `--offline` on a read command to require an existing snapshot without
+using the network. The two flags are mutually exclusive. A failed refresh
+leaves the previous snapshot available for subsequent reads.
+
+
 `fedify lookup`: Looking up an ActivityPub object
 -------------------------------------------------
 

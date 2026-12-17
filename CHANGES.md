@@ -258,6 +258,10 @@ To be released.
     and testing, including servers built without Fedify. Install it through
     the Claude Code plugin, the `@fedify/cli` npm package, or a manual
     download.  [[#1329], [#1330]]
+ -  Added `fedify fep` to read and search [Fediverse Enhancement Proposals]
+    (FEPs), find citations, and print attached JSON-LD contexts.  After the
+    first download, these commands can use the local snapshot offline.
+    [[#1490] by Hong Minhee\]
  -  Changed debug logs for suppressed recursive lookup errors to preserve the
     original error as a cause alongside the failed target.  [[#901], [#1265]]
  -  Changed `fedify init` to exclude the `actor-profile-url-required` lint
@@ -281,6 +285,7 @@ To be released.
     malformed response, or an unexpected server error—instead of always
     reporting the resource as not found.  [[#897], [#1296] by Jae-Hyuk-Jang\]
 
+[Fediverse Enhancement Proposals]: https://w3id.org/fep/
 [#893]: https://github.com/fedify-dev/fedify/issues/893
 [#894]: https://github.com/fedify-dev/fedify/issues/894
 [#897]: https://github.com/fedify-dev/fedify/issues/897
@@ -295,6 +300,7 @@ To be released.
 [#1340]: https://github.com/fedify-dev/fedify/pull/1340
 [#1346]: https://github.com/fedify-dev/fedify/pull/1346
 [#1352]: https://github.com/fedify-dev/fedify/pull/1352
+[#1490]: https://github.com/fedify-dev/fedify/pull/1490
 
 ### @fedify/debugger
 
