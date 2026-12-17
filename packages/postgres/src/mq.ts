@@ -29,31 +29,42 @@ type QueueSql = Sql<Record<never, never>>;
 type Claim = [id: string, message: unknown, orderingHash: number | null];
 
 class QueueTimeoutError extends Error {}
+const handlerAborted = Symbol();
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function withTimeout<T>(
-  result: T | PromiseLike<T>,
+async function waitForHandler(
+  pending: Promise<void>,
   timeoutMs: number,
-  description: string,
-): Promise<T> {
-  const resolved = Promise.resolve(result);
-  if (timeoutMs <= 0) return resolved;
+  signal?: AbortSignal,
+): Promise<void | typeof handlerAborted> {
+  if (signal != null) {
+    const aborted = Promise.withResolvers<typeof handlerAborted>();
+    const stop = () => aborted.resolve(handlerAborted);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    try {
+      return await Promise.race([pending, aborted.promise]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+  if (timeoutMs <= 0) return pending;
   let timer: ReturnType<typeof setTimeout>;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () =>
         reject(
           new QueueTimeoutError(
-            `${description} timed out after ${timeoutMs}ms`,
+            `Message handler timed out after ${timeoutMs}ms`,
           ),
         ),
       timeoutMs,
     );
   });
-  return Promise.race([resolved, timeoutPromise]).finally(() =>
+  return Promise.race([pending, timeoutPromise]).finally(() =>
     clearTimeout(timer!)
   );
 }
@@ -289,28 +300,30 @@ export class PostgresMessageQueue implements MessageQueue {
     handler: (message: any) => void | Promise<void>,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
-    const workers = this.#parallelWorkers.getStore() ?? 1;
+    const parallelWorkers = this.#parallelWorkers.getStore();
     // Consume the count here so handlers do not inherit it for new listeners.
     return this.#parallelWorkers.run(
       undefined,
-      () => this.#listenInParallel(workers, handler, options),
+      () => this.#listenInParallel(parallelWorkers, handler, options),
     );
   }
 
   async #listenInParallel(
-    workers: number,
+    parallelWorkers: number | undefined,
     handler: (message: unknown) => void | Promise<void>,
     options: MessageQueueListenOptions,
   ): Promise<void> {
     await this.initialize();
     const { signal } = options;
+    const abortHandlerWait = parallelWorkers != null &&
+      this.#handlerTimeoutMs <= 0;
     if (signal?.aborted) return;
     const relation = await this.#ensureLeaseSchema();
     if (signal?.aborted) return;
 
     // A wake-up arriving during a poll is coalesced into one extra poll per
     // worker.  Other slots can pick up new work while a handler is pending.
-    const slots = Array.from({ length: workers }, () => ({
+    const slots = Array.from({ length: parallelWorkers ?? 1 }, () => ({
       pending: false,
       running: undefined as Promise<void> | undefined,
     }));
@@ -343,7 +356,13 @@ export class PostgresMessageQueue implements MessageQueue {
           try {
             while (slot.pending && !signal?.aborted) {
               slot.pending = false;
-              await this.#poll(relation, handler, acknowledgeDeferred, signal);
+              await this.#poll(
+                relation,
+                handler,
+                acknowledgeDeferred,
+                abortHandlerWait,
+                signal,
+              );
             }
           } catch (error) {
             logger.error(
@@ -412,6 +431,7 @@ export class PostgresMessageQueue implements MessageQueue {
     relation: string,
     handler: (message: unknown) => void | Promise<void>,
     acknowledgeDeferred: (id: string, deferredUntil: string) => void,
+    abortHandlerWait: boolean,
     signal?: AbortSignal,
   ): Promise<void> {
     while (!signal?.aborted) {
@@ -443,6 +463,7 @@ export class PostgresMessageQueue implements MessageQueue {
         token,
         handler,
         acknowledgeDeferred,
+        abortHandlerWait,
         signal,
       );
     }
@@ -522,6 +543,7 @@ export class PostgresMessageQueue implements MessageQueue {
     token: string,
     handler: (message: unknown) => void | Promise<void>,
     acknowledgeDeferred: (id: string, deferredUntil: string) => void,
+    abortHandlerWait: boolean,
     signal?: AbortSignal,
   ): Promise<void> {
     const [id, message, orderingHash] = claim;
@@ -561,8 +583,12 @@ export class PostgresMessageQueue implements MessageQueue {
       }, LEASE_RENEWAL_MS);
     };
 
-    let completion: "acknowledge" | "release" | "defer" | "defer-timeout" =
-      "release";
+    let completion:
+      | "acknowledge"
+      | "release"
+      | "defer"
+      | "defer-timeout"
+      | "leave-leased" = "release";
     let pendingHandler: Promise<void> | undefined;
     try {
       if (!signal?.aborted) {
@@ -583,12 +609,16 @@ export class PostgresMessageQueue implements MessageQueue {
           scheduleRenewal();
           completion = "defer";
           pendingHandler = Promise.resolve(handler(message));
-          await withTimeout(
+          const outcome = await waitForHandler(
             pendingHandler,
             this.#handlerTimeoutMs,
-            "Message handler",
+            abortHandlerWait ? signal : undefined,
           );
-          completion = "acknowledge";
+          // The old invocation can still run.  Leave its key leased until
+          // expiry and do not acknowledge a result from the detached handler.
+          completion = outcome === handlerAborted
+            ? "leave-leased"
+            : "acknowledge";
         }
       }
     } catch (error) {
@@ -605,10 +635,11 @@ export class PostgresMessageQueue implements MessageQueue {
       clearTimeout(renewal);
       renewalController.abort();
       await renewing;
-      if (!lost) {
+      if (!lost && completion !== "leave-leased") {
+        const operation = completion;
         const result = await this.#withLeaseWrite(
-          (tx) => this.#changeLease(tx, id, token, completion),
-          completion === "defer-timeout" ? signal : undefined,
+          (tx) => this.#changeLease(tx, id, token, operation),
+          operation === "defer-timeout" ? signal : undefined,
         );
         const deferredUntil = result?.deferredUntil;
         if (deferredUntil != null) {

@@ -270,7 +270,9 @@ type ParallelConsumer = MessageQueue & {
  * With `PostgresMessageQueue`, a handler timeout frees its worker slot while
  * the handler can still be running.  A new handler can start in that slot.
  * Set the PostgreSQL option `handlerTimeout: { seconds: 0 }` to keep the slot
- * occupied until the handler settles.
+ * occupied until the handler settles or the listener is aborted.  On abort
+ * with no handler timeout, the pending handler's lease can expire and make
+ * the job available for retry.
  *
  * Pass `PostgresMessageQueue` directly to this wrapper for completion-aware
  * acknowledgment.  Put custom decorators outside the parallel queue and

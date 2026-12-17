@@ -21,8 +21,12 @@ links:
     when the queue retries the job, both attempts may produce side effects.
     A timeout frees a worker slot even if the handler is still running, so
     `ParallelMessageQueue` may run more handlers than configured
-    workers.  Set `handlerTimeout: { seconds: 0 }` to hold a slot until its
-    handler settles.  If a worker cannot renew its lease, another worker can
+    workers.  With `handlerTimeout: { seconds: 0 }`, a slot waits for its
+    handler while the listener is active.  On abort, the parallel listener
+    stops waiting for the handler and leaves its lease to expire.  The
+    handler can keep running, and its late result does not acknowledge the
+    job.  A direct PostgreSQL listener with no timeout still waits for its
+    handler to settle.  If a worker cannot renew its lease, another worker can
     start processing the same key after the lease expires, even when the
     handler timeout is disabled.
 

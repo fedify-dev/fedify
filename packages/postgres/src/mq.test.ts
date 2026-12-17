@@ -1742,6 +1742,52 @@ for (const orderingKey of [undefined, "actor"]) {
 }
 
 nodeTest(
+  "ParallelMessageQueue stops waiting for a PostgreSQL handler on abort with no timeout",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    const queue = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: tableName,
+      handlerTimeout: { seconds: 0 },
+    });
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let listening: Promise<void> | undefined;
+    try {
+      await queue.enqueue("job", { orderingKey: "actor" });
+      const timedOut = once(AbortSignal.timeout(5000), "abort").then(() => {
+        throw new Error("The PostgreSQL listener stayed pending");
+      });
+      listening = new ParallelMessageQueue(queue, 1).listen(() => {
+        entered.resolve();
+        return finish.promise;
+      }, controller);
+      await Promise.race([entered.promise, listening, timedOut]);
+      controller.abort();
+      await Promise.race([listening, timedOut]);
+
+      finish.resolve();
+      const rows = await sql`
+        SELECT message, lease_token IS NOT NULL
+          AND lease_until > clock_timestamp() AS leased
+        FROM ${sql(tableName)}
+      `;
+      deepStrictEqual([...rows], [{ message: "job", leased: true }]);
+    } finally {
+      controller.abort();
+      finish.resolve();
+      await Promise.allSettled([listening]);
+      await queue.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
   "PostgresMessageQueue renews a live lease and fences acknowledgment after reclamation",
   { skip: dbUrl == null },
   async () => {
