@@ -202,3 +202,29 @@ test("KvKeyCache skips caching timeouts when the store lacks CAS", async () => {
   assertEquals(result, { key: null, cached: false });
   assertEquals(await cache.get(url), undefined);
 });
+
+test("fetchKey preserves a verified key in a legacy custom cache after a timeout", async () => {
+  const keyId = new URL("https://example.com/key");
+  const actorId = new URL("https://example.com/person");
+  const backing = new KvKeyCache(new MemoryKvStore(), ["pk"]);
+  const keyCache = {
+    get: backing.get.bind(backing),
+    set: backing.set.bind(backing),
+  };
+  const timedOut = await fetchKey(keyId, CryptographicKey, {
+    keyCache,
+    documentLoader: async () => {
+      const verified = await fetchKey(keyId, CryptographicKey, {
+        keyCache,
+        documentLoader: mockDocumentLoader,
+        contextLoader: mockDocumentLoader,
+      });
+      assertEquals(verified.key?.ownerId, actorId);
+      throw documentLoaderTimeout(keyId);
+    },
+  });
+  assertEquals(timedOut, { key: null, cached: false });
+  const cached = await fetchKey(keyId, CryptographicKey, { keyCache });
+  assert(cached.cached);
+  assertEquals(cached.key?.ownerId, actorId);
+});

@@ -567,7 +567,7 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
   );
   const cacheFailure = () =>
     timedOut
-      ? keyCache?.set(cacheKey, null, { ifAbsent: true })
+      ? keyCache?.setUnavailableIfAbsent?.(cacheKey)
       : keyCache?.set(cacheKey, null);
   let document: unknown;
   // The URL the document actually came from, which may differ from the
@@ -788,12 +788,15 @@ export interface KeyCache {
    * @param keyId The key ID.
    * @param key The key to cache.  `null` means the key is not available
    *            (e.g., fetching the key was tried but failed).
-   * @param options Set `ifAbsent` to request a conditional write.  Caches
-   *                that support it skip the write if an entry already exists.
    */
-  set(
-    keyId: URL,
-    key: CryptographicKey | Multikey | null,
-    options?: { ifAbsent?: boolean },
-  ): Promise<void>;
+  set(keyId: URL, key: CryptographicKey | Multikey | null): Promise<void>;
+
+  /**
+   * Optionally records a timed-out lookup as unavailable.  Implementations
+   * must insert the negative entry atomically only if the key has no entry,
+   * and must give the negative entry a short, finite lifetime.
+   * @param keyId The key ID.
+   * @since 2.0.37
+   */
+  setUnavailableIfAbsent?(keyId: URL): Promise<void>;
 }

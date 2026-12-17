@@ -406,7 +406,9 @@ async function verifyProofInternal(
         ...options,
         keyCache: {
           get: () => Promise.resolve(null),
-          set: async (...args) => await options.keyCache?.set(...args),
+          set: async (keyId, key) => await options.keyCache?.set(keyId, key),
+          setUnavailableIfAbsent: async (keyId) =>
+            await options.keyCache?.setUnavailableIfAbsent?.(keyId),
         },
       });
     }
@@ -434,7 +436,9 @@ async function verifyProofInternal(
         ...options,
         keyCache: {
           get: () => Promise.resolve(undefined),
-          set: async (...args) => await options.keyCache?.set(...args),
+          set: async (keyId, key) => await options.keyCache?.set(keyId, key),
+          setUnavailableIfAbsent: async (keyId) =>
+            await options.keyCache?.setUnavailableIfAbsent?.(keyId),
         },
       });
     }

@@ -895,7 +895,9 @@ async function verifyRequestDraft(
           currentTime,
           keyCache: {
             get: () => Promise.resolve(undefined),
-            set: async (...args) => await keyCache?.set(...args),
+            set: async (keyId, key) => await keyCache?.set(keyId, key),
+            setUnavailableIfAbsent: async (keyId) =>
+              await keyCache?.setUnavailableIfAbsent?.(keyId),
           },
         },
       );
@@ -1234,7 +1236,9 @@ async function verifyRequestRfc9421(
             currentTime,
             keyCache: {
               get: () => Promise.resolve(undefined),
-              set: async (...args) => await keyCache?.set(...args),
+              set: async (keyId, key) => await keyCache?.set(keyId, key),
+              setUnavailableIfAbsent: async (keyId) =>
+                await keyCache?.setUnavailableIfAbsent?.(keyId),
             },
             spec: "rfc9421",
           },
