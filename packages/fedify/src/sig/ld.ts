@@ -1175,7 +1175,7 @@ export async function verifySignature(
         ...options,
         keyCache: {
           get: () => Promise.resolve(undefined),
-          set: async (keyId, key) => await options.keyCache?.set(keyId, key),
+          set: async (...args) => await options.keyCache?.set(...args),
         },
       },
     );

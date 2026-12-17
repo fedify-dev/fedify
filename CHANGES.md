@@ -13,8 +13,9 @@ To be released.
  -  Built-in federation document, context, and authenticated document
     loaders now use a 10-second deadline per call.  Use
     `documentLoaderTimeout` to adjust the duration or set it to `null` to
-    disable the deadline.  Timed-out key lookups follow the existing key
-    failure and cache behavior.  [[#1441], [#1489] by Hong Minhee\]
+    disable the deadline.  The default key cache can record a timeout for an
+    uncached key without overwriting a concurrent lookup's verified result.
+    [[#1441], [#1489] by Hong Minhee\]
  -  Object Integrity Proof verification now skips proofs that declare an
     unsupported cryptosuite while still validating supported proofs and their
     authorship.  An unsupported-only proof set cannot authenticate an object.

@@ -278,8 +278,9 @@ passed to a built-in loader factory takes precedence, including `null`.
 Custom factories manage their own timeouts.
 
 A key lookup that times out follows the same signature verification failure
-path as other failed key lookups.  The default KV key cache remembers that
-failure for five minutes.  See
+path as other failed key lookups.  The default KV key cache remembers a
+timeout for five minutes if the store supports atomic compare-and-swap and
+the key has no cache entry.  See
 [Document loader timeout](./context.md#document-loader-timeout) for the scope
 of the deadline.
 

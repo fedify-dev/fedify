@@ -1,4 +1,4 @@
-import { test } from "@fedify/fixture";
+import { mockDocumentLoader, test } from "@fedify/fixture";
 import { CryptographicKey, Multikey } from "@fedify/vocab";
 import { FetchError } from "@fedify/vocab-runtime";
 import { assert } from "@std/assert/assert";
@@ -109,22 +109,31 @@ test("KvKeyCache.get() ignores entries from an earlier generation", async () => 
   );
 });
 
+function documentLoaderTimeout(url: URL): FetchError {
+  const error = new FetchError(url, "Timed out after 10 ms");
+  error.cause = new DOMException("Timed out", "TimeoutError");
+  return error;
+}
+
 test("KvKeyCache preserves the negative TTL for a document loader timeout", async () => {
   const url = new URL("https://example.com/slow-key");
   let ttl: KvStoreSetOptions["ttl"];
   class RecordingKvStore extends MemoryKvStore {
-    override set(key: KvKey, value: unknown, options?: KvStoreSetOptions) {
+    override cas(
+      key: KvKey,
+      expected: unknown,
+      value: unknown,
+      options?: KvStoreSetOptions,
+    ) {
       ttl = options?.ttl;
-      return super.set(key, value, options);
+      return super.cas(key, expected, value, options);
     }
   }
   const kv = new RecordingKvStore();
   let fetches = 0;
   const documentLoader = () => {
     fetches++;
-    const error = new FetchError(url, "Timed out after 10 ms");
-    error.cause = new DOMException("Timed out", "TimeoutError");
-    return Promise.reject(error);
+    return Promise.reject(documentLoaderTimeout(url));
   };
   const first = await fetchKey(url, CryptographicKey, {
     documentLoader,
@@ -138,4 +147,58 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
   });
   assertEquals(second, { key: null, cached: true });
   assertEquals(fetches, 1);
+});
+
+test("KvKeyCache preserves a verified key when another lookup times out", async () => {
+  const kv = new MemoryKvStore();
+  const actorId = new URL("https://example.com/person");
+  const keyId = new URL("https://example.com/key");
+  const started = Promise.withResolvers<void>();
+  const slow = Promise.withResolvers<never>();
+  const slowCache = new KvKeyCache(kv, ["pk"]);
+  const pending = fetchKey(keyId, CryptographicKey, {
+    documentLoader: (url) => {
+      if (url !== actorId.href) return mockDocumentLoader(url);
+      started.resolve();
+      return slow.promise;
+    },
+    contextLoader: mockDocumentLoader,
+    keyCache: slowCache,
+  });
+  await started.promise;
+  try {
+    const fast = await fetchKey(keyId, CryptographicKey, {
+      documentLoader: mockDocumentLoader,
+      contextLoader: mockDocumentLoader,
+      keyCache: new KvKeyCache(kv, ["pk"]),
+    });
+    assertEquals(fast.key?.ownerId, actorId);
+    assert(!fast.cached);
+  } finally {
+    slow.reject(documentLoaderTimeout(actorId));
+    assertEquals(await pending, { key: null, cached: false });
+  }
+  const cached = await fetchKey(keyId, CryptographicKey, {
+    keyCache: slowCache,
+  });
+  assert(cached.cached);
+  assertEquals(cached.key?.ownerId, actorId);
+});
+
+test("KvKeyCache skips caching timeouts when the store lacks CAS", async () => {
+  const store = new MemoryKvStore();
+  const kv = {
+    get: store.get.bind(store),
+    set: store.set.bind(store),
+    delete: store.delete.bind(store),
+    list: store.list.bind(store),
+  };
+  const url = new URL("https://example.com/slow-key");
+  const cache = new KvKeyCache(kv, ["pk"]);
+  const result = await fetchKey(url, CryptographicKey, {
+    documentLoader: () => Promise.reject(documentLoaderTimeout(url)),
+    keyCache: cache,
+  });
+  assertEquals(result, { key: null, cached: false });
+  assertEquals(await cache.get(url), undefined);
 });

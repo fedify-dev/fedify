@@ -74,7 +74,18 @@ export class KvKeyCache implements KeyCache {
   async set(
     keyId: URL,
     key: CryptographicKey | Multikey | null,
+    options?: { ifAbsent?: boolean },
   ): Promise<void> {
+    if (options?.ifAbsent) {
+      if (this.kv.cas == null) return;
+      await this.kv.cas(
+        this.#entryKey(keyId),
+        undefined,
+        key == null ? NULL_KEY_CACHE_VALUE : await key.toJsonLd(this.options),
+        key == null ? { ttl: NULL_KEY_CACHE_TTL } : undefined,
+      );
+      return;
+    }
     if (key == null) {
       this.nullKeys.add(keyId.href);
       await this.kv.set(
