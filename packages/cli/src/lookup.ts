@@ -339,6 +339,7 @@ export async function runLookup(
   const contextLoader = await getContextLoader(loaderOptions);
   let server: TemporaryServer | undefined;
   let authLoader: DocumentLoader | undefined;
+  let outcome: LookupOutcome;
 
   try {
     if (command.authorizedFetch) {
@@ -396,7 +397,7 @@ export async function runLookup(
         },
       );
     }
-    await runLookupWithLoaders(
+    outcome = await runLookupWithLoaders(
       command,
       spinner,
       authLoader,
@@ -407,7 +408,20 @@ export async function runLookup(
   } finally {
     await server?.close();
   }
+  if (outcome === "timeout") {
+    // A timed-out native operation can still keep the event loop alive.
+    // Drain any queued diagnostics and partial results before exiting.
+    await Promise.all(
+      [process.stdout, process.stderr].map((stream) =>
+        new Promise<void>((resolve) => stream.write("", () => resolve()))
+      ),
+    );
+    process.exit(1);
+  }
+  if (outcome === "failure") process.exitCode = 1;
 }
+
+type LookupOutcome = "success" | "failure" | "timeout";
 
 async function runLookupWithLoaders(
   command: InferValue<typeof lookupCommand> & GlobalOptions,
@@ -416,7 +430,7 @@ async function runLookupWithLoaders(
   documentLoader: DocumentLoader,
   contextLoader: DocumentLoader,
   timeoutSeconds: number,
-): Promise<void> {
+): Promise<LookupOutcome> {
   spinner.text = `Looking up the ${
     command.traverse
       ? "collection"
@@ -427,6 +441,7 @@ async function runLookupWithLoaders(
 
   if (command.traverse) {
     let totalItems = 0;
+    let traversalTimedOut = false;
 
     for (let urlIndex = 0; urlIndex < command.urls.length; urlIndex++) {
       const url = command.urls[urlIndex];
@@ -449,30 +464,32 @@ async function runLookupWithLoaders(
           isDocumentLoaderTimeout(result.failure?.error)
         ) {
           handleTimeoutError(spinner, timeoutSeconds, url);
-        } else {
-          spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
-          const diagnostic = describeLookupFailure(
-            result.failure,
-            authLoader != null,
-          );
-          printError(message`${text(diagnostic.message)}`);
+          return "timeout";
         }
-        process.exitCode = 1;
-        return;
+        spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
+        const diagnostic = describeLookupFailure(
+          result.failure,
+          authLoader != null,
+        );
+        printError(message`${text(diagnostic.message)}`);
+        return traversalTimedOut ? "timeout" : "failure";
       }
       if (!(collection instanceof Collection)) {
         spinner.fail(
           `Not a collection: ${colors.red(url)}.  ` +
             "The -t/--traverse option requires a collection.",
         );
-        process.exitCode = 1;
-        return;
+        return traversalTimedOut ? "timeout" : "failure";
       }
       spinner.succeed(`Fetched collection: ${colors.green(url)}.`);
 
+      let collectionTimedOut = false;
       const diagnostics = createLookupDiagnostics(
         authLoader ?? documentLoader,
         contextLoader,
+        ({ error }) => {
+          if (isDocumentLoaderTimeout(error)) collectionTimedOut = true;
+        },
       );
       let iterating = true;
       try {
@@ -514,31 +531,36 @@ async function runLookupWithLoaders(
           isDocumentLoaderTimeout(failure.error)
         ) {
           handleTimeoutError(spinner, timeoutSeconds, url);
-        } else {
-          spinner.fail(
-            `Failed to complete the traversal for: ${colors.red(url)}.`,
-          );
-          const diagnostic = describeLookupFailure(
-            failure,
-            authLoader != null,
-          );
-          printError(message`${text(diagnostic.message)}`);
-          if (
-            iterating && !diagnostic.suggestsAuthorizedFetch &&
-            !command.suppressErrors
-          ) {
-            printError(
-              message`Use the -S/--suppress-errors option to suppress partial errors.`,
-            );
-          }
+          return "timeout";
         }
-        process.exitCode = 1;
-        return;
+        spinner.fail(
+          `Failed to complete the traversal for: ${colors.red(url)}.`,
+        );
+        const diagnostic = describeLookupFailure(failure, authLoader != null);
+        printError(message`${text(diagnostic.message)}`);
+        if (
+          iterating && !diagnostic.suggestsAuthorizedFetch &&
+          !command.suppressErrors
+        ) {
+          printError(
+            message`Use the -S/--suppress-errors option to suppress partial errors.`,
+          );
+        }
+        if (collectionTimedOut) {
+          handleTimeoutError(spinner, timeoutSeconds, url);
+          return "timeout";
+        }
+        return traversalTimedOut ? "timeout" : "failure";
+      }
+      if (collectionTimedOut) {
+        handleTimeoutError(spinner, timeoutSeconds, url);
+        traversalTimedOut = true;
       }
     }
+    if (traversalTimedOut) return "timeout";
     spinner.succeed("Successfully fetched all items in the collection.");
 
-    return;
+    return "success";
   }
 
   const objects = await Promise.all(
@@ -553,6 +575,7 @@ async function runLookupWithLoaders(
 
   spinner.stop();
   let success = true;
+  let timedOut = false;
   let i = 0;
   for (const result of objects) {
     const obj = result.object;
@@ -565,6 +588,7 @@ async function runLookupWithLoaders(
         isDocumentLoaderTimeout(result.failure?.error)
       ) {
         handleTimeoutError(spinner, timeoutSeconds, url);
+        timedOut = true;
       } else {
         spinner.fail(`Failed to fetch ${colors.red(url)}`);
         const diagnostic = describeLookupFailure(
@@ -587,6 +611,7 @@ async function runLookupWithLoaders(
         if (!isDocumentLoaderTimeout(error)) throw error;
         handleTimeoutError(spinner, timeoutSeconds, url);
         success = false;
+        timedOut = true;
       }
       if (i < command.urls.length - 1) {
         print(message`${command.separator}`);
@@ -600,10 +625,10 @@ async function runLookupWithLoaders(
         : "Successfully fetched the object.",
     );
   }
-  if (!success) process.exitCode = 1;
   if (success && command.output) {
     spinner.succeed(
       `Successfully wrote output to ${colors.green(command.output)}.`,
     );
   }
+  return timedOut ? "timeout" : success ? "success" : "failure";
 }

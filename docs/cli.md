@@ -503,6 +503,9 @@ The difference between with and without the `-S`/`--suppress-errors` option is
 that the former will suppress the partial errors during traversal, while the
 latter will stop the traversal when an error occurs.
 
+A document loader timeout is still reported with exit status 1.  Items
+already printed remain on standard output.
+
 This option depends on the `-t`/`--traverse` option.
 
 ### `-c`/`--compact`: Compact JSON-LD

@@ -1,7 +1,7 @@
 import { test } from "@fedify/fixture";
 import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ const denoDir = "Deno" in globalThis
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
 
-async function runLookup(args: string[]) {
+async function runLookup(args: string[], keepNodeAlive = false) {
   const cache = await mkdtemp(join(tmpdir(), "fedify-lookup-"));
   try {
     const env: Record<string, string | undefined> = {
@@ -45,6 +45,12 @@ async function runLookup(args: string[]) {
       ]
     ) delete env[name];
     const deno = "Deno" in globalThis;
+    const nodeArgs = ["dist/mod.js"];
+    if (keepNodeAlive) {
+      const preload = join(cache, "pending.cjs");
+      await writeFile(preload, "setInterval(() => {}, 1_000);");
+      nodeArgs.unshift("--require", preload);
+    }
     const result = await new Promise<{
       code: number | null;
       stdout: string;
@@ -69,7 +75,7 @@ async function runLookup(args: string[]) {
       ];
       const child = spawn(deno ? Deno.execPath() : process.execPath, [
         ...("Bun" in globalThis ? bunArgs : [
-          ...(deno ? ["run", "-A", "src/mod.ts"] : ["dist/mod.js"]),
+          ...(deno ? ["run", "-A", "src/mod.ts"] : nodeArgs),
           "--ignore-config",
           "lookup",
           ...args,
@@ -78,7 +84,7 @@ async function runLookup(args: string[]) {
         cwd: packageDir,
         env,
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: 60_000,
+        timeout: keepNodeAlive ? 12_000 : 60_000,
         killSignal: "SIGKILL",
       });
       let stdout = "";
@@ -163,9 +169,19 @@ async function withServer(
                 ? "page-context"
                 : path === "/collection-timeout"
                 ? "slow"
+                : path === "/collection-partial-timeout"
+                ? "first-page"
                 : "500"
             }`,
           }),
+      }
+      : path === "/first-page"
+      ? {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        type: "CollectionPage",
+        id: url.href,
+        items: [{ type: "Note", content: "First page item" }],
+        next: `${origin}/slow-next-page`,
       }
       : {
         "@context": path === "/context-failure" || path === "/page-context"
@@ -334,6 +350,36 @@ test("lookup command retains batch results when another lookup times out", () =>
     match(result.stdout, /Successful lookup/);
     equal(result.stderr.match(/Request timed out after/g)?.length, 1);
     equal(result.stderr.includes("--authorized-fetch"), false);
+  }));
+
+test(
+  "lookup command exits after a timeout with pending work",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const result = await runLookup(
+        ["-T", "0.5", `${origin}/slow`, `${origin}/success`],
+        true,
+      );
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /Request timed out after 0.5 seconds/);
+      match(result.stdout, /Successful lookup/);
+    }),
+);
+
+test("lookup command reports a suppressed page timeout with partial output", () =>
+  withServer(async (origin) => {
+    const result = await runLookup([
+      "-t",
+      "-S",
+      "-T",
+      "0.5",
+      `${origin}/collection-partial-timeout`,
+    ]);
+    equal(result.code, 1, result.stderr);
+    match(result.stdout, /First page item/);
+    match(result.stderr, /Request timed out after 0.5 seconds/);
+    equal(result.stderr.includes("Successfully fetched all items"), false);
   }));
 
 test("lookup command reports DNS failures without suggesting authorization", async () => {
