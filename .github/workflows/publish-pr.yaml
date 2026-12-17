@@ -26,7 +26,7 @@ jobs:
   # ===========================================================================
 
   get-pr-info:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
       head_repo: ${{ steps.pr.outputs.head_repo }}
@@ -55,7 +55,7 @@ jobs:
   determine-version:
     if: inputs.publish_packages
     needs: [get-pr-info]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
       short_version: ${{ steps.version.outputs.short_version }}
@@ -78,7 +78,7 @@ jobs:
   build-packages:
     if: inputs.publish_packages
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       packages_table: ${{ steps.packages-table.outputs.table }}
       packages_links: ${{ steps.packages-table.outputs.links }}
@@ -140,7 +140,7 @@ jobs:
   publish-jsr:
     if: inputs.publish_packages
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       id-token: write
       contents: read
@@ -187,7 +187,7 @@ jobs:
   publish-npm:
     if: inputs.publish_packages
     needs: [build-packages, publish-jsr]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       actions: write
     steps:
@@ -267,7 +267,7 @@ jobs:
   publish-docs:
     if: inputs.publish_docs
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     permissions:
       contents: read
     outputs:
@@ -310,7 +310,7 @@ jobs:
   comment-on-pr:
     needs: [get-pr-info, determine-version, build-packages, publish-npm, publish-docs]
     if: always() && needs.get-pr-info.result == 'success' && (needs.publish-npm.result == 'success' || needs.publish-docs.result == 'success')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       pull-requests: write
     steps:

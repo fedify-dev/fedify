@@ -8,7 +8,7 @@ jobs:
   update-sponsors:
     ## Only run on the upstream repository.
     if: github.repository == 'fedify-dev/fedify'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       contents: write
       pull-requests: write

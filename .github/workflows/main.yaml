@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-32vcpu-ubuntu-2604
     permissions:
       contents: read
       issues: read
@@ -93,7 +93,7 @@ jobs:
       continue-on-error: true
 
   test-node:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       rabbitmq:
         image: rabbitmq
@@ -143,7 +143,7 @@ jobs:
         AMQP_ORDERING_TEST: "true"
 
   test-bun:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       rabbitmq:
         image: rabbitmq
@@ -193,7 +193,7 @@ jobs:
         AMQP_ORDERING_TEST: "true"
 
   test-cfworkers:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
@@ -201,14 +201,14 @@ jobs:
       working-directory: ${{ github.workspace }}/packages/fedify/
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: mise run check
 
   release-test:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       id-token: write
       contents: read
@@ -228,7 +228,7 @@ jobs:
   build-cli-pr:
     if: github.event_name == 'pull_request'
     needs: [release-test]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-16vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
@@ -245,7 +245,7 @@ jobs:
   build-docs-pr:
     if: github.event_name == 'pull_request'
     needs: [release-test]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
@@ -262,7 +262,7 @@ jobs:
 
   determine-version:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
       short_version: ${{ steps.version.outputs.short_version }}
@@ -285,7 +285,7 @@ jobs:
   build-cli:
     if: github.event_name == 'push'
     needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-16vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
@@ -303,7 +303,7 @@ jobs:
   build-packages:
     if: github.event_name == 'push'
     needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
@@ -330,7 +330,7 @@ jobs:
   publish-jsr:
     if: github.event_name == 'push'
     needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       id-token: write
       contents: read
@@ -361,7 +361,7 @@ jobs:
   create-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build-cli, build-packages, publish-jsr]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       contents: write
     steps:
@@ -407,7 +407,7 @@ jobs:
   publish-npm:
     if: github.event_name == 'push'
     needs: [build-packages]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       actions: write
     steps:
@@ -438,7 +438,7 @@ jobs:
   publish-docs:
     if: github.event_name == 'push'
     needs: [publish-jsr, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     permissions:
       id-token: write
       pages: write
