@@ -19,11 +19,13 @@ import postgres from "postgres";
 const Temporal = globalThis.Temporal ?? temporal.Temporal;
 
 const dbUrl = process.env.POSTGRES_URL;
-const leaseColumns = [["1", "lease_token", null]];
+const leaseColumns = [["lease_token", null]];
+const mockRelation = {
+  describe: () => Promise.resolve({ columns: [{ table: 1 }] }),
+};
 
 function queryWithValues<T>(promise: Promise<T>) {
-  const values = () => promise;
-  return Object.assign(promise, { simple: () => ({ values }), values });
+  return Object.assign(promise, { values: () => promise });
 }
 
 async function getQueueRelation(sql: postgres.Sql, tableName: string) {
@@ -59,6 +61,7 @@ for (
     const sql = Object.assign(
       (strings: TemplateStringsArray | string) => {
         if (!Array.isArray(strings)) return strings;
+        if (strings[0] === "SELECT id FROM ") return mockRelation;
         statements.push(strings.join(""));
         queries++;
         if (queries === failAt) {
@@ -117,6 +120,7 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
   const sql = Object.assign(
     (strings: TemplateStringsArray | string) => {
       if (!Array.isArray(strings)) return strings;
+      if (strings[0] === "SELECT id FROM ") return mockRelation;
       queries++;
       if (queries === 1) return Promise.reject(failure);
       return queryWithValues(Promise.resolve(
@@ -189,7 +193,10 @@ for (const rejectCleanup of [false, true]) {
         const controller = new AbortController();
         let unlistenCalls = 0;
         const sql = Object.assign(
-          () => queryWithValues(Promise.resolve(leaseColumns)),
+          (strings: TemplateStringsArray | string) =>
+            Array.isArray(strings) && strings[0] === "SELECT id FROM "
+              ? mockRelation
+              : queryWithValues(Promise.resolve(leaseColumns)),
           {
             listen: async () => {
               subscribed.resolve();
@@ -277,6 +284,7 @@ test("PostgresMessageQueue drains an active poll before UNLISTEN", async () => {
   let unlistenCalls = 0;
   const sql = Object.assign((strings: TemplateStringsArray | string) => {
     if (!Array.isArray(strings)) return strings;
+    if (strings[0] === "SELECT id FROM ") return mockRelation;
     if (strings.join("").includes("pg_catalog.pg_attribute")) {
       return queryWithValues(Promise.resolve(leaseColumns));
     }
@@ -1847,9 +1855,12 @@ nodeTest(
   { skip: dbUrl == null },
   async () => {
     if (dbUrl == null) return;
-    const tableName = getRandomKey("message");
+    // The relation name collides with the pg_catalog text type.
+    const schema = getRandomKey("message");
+    const tableName = "text";
     const observed: unknown[] = [];
     const sql = postgres(dbUrl, {
+      connection: { search_path: `"${schema}"` },
       debug(_connection, query, parameters) {
         if (query.includes("pg_try_advisory_xact_lock")) {
           observed.push(parameters[0]);
@@ -1874,6 +1885,7 @@ nodeTest(
       deepStrictEqual(received, [message]);
     };
     try {
+      await sql`CREATE SCHEMA ${sql(schema)}`;
       await consume("before");
       const before = await getQueueRelation(sql, tableName);
       await mq.drop();
@@ -1885,6 +1897,7 @@ nodeTest(
       deepStrictEqual(observed, [before, after]);
     } finally {
       await mq.drop();
+      await sql`DROP SCHEMA IF EXISTS ${sql(schema)}`;
       await sql.end();
     }
   },

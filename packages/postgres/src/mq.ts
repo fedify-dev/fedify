@@ -766,16 +766,20 @@ export class PostgresMessageQueue implements MessageQueue {
   }
 
   async #prepareLeaseSchema(): Promise<string> {
-    // The table's composite type resolves even when the table is empty.
-    // Interpolation applies the driver's identifier transform.  Parse this
-    // query afresh so a prepared plan cannot retain the old type after a drop.
+    // Describe a table column without executing the query.  This applies
+    // driver identifier transforms and resolves the relation afresh.
+    const table = this.#sql(this.#tableName);
+    const { columns: [id] } = await this.#sql`SELECT id FROM ${table}`
+      .describe();
+    if (!id?.table) {
+      throw new Error(
+        `Could not resolve PostgreSQL queue table ${this.#tableName}.`,
+      );
+    }
+    const relation = String(id.table);
     const inspect = () =>
-      this.#sql<{
-        relation: string;
-        name: string;
-        issue: string | null;
-      }[]>`
-      SELECT relation.oid::text AS relation, expected.name,
+      this.#sql<{ name: string; issue: string | null }[]>`
+      SELECT expected.name,
         CASE
           WHEN attribute.attname IS NULL THEN 'missing'
           WHEN attribute.atttypid <> expected.type THEN 'unexpected data type'
@@ -787,20 +791,16 @@ export class PostgresMessageQueue implements MessageQueue {
         ('lease_token', 'uuid'::regtype),
         ('lease_until', 'timestamp with time zone'::regtype)
       ) AS expected(name, type)
-      JOIN pg_catalog.pg_type AS row_type
-        ON row_type.oid = pg_catalog.pg_typeof(NULL::${
-        this.#sql(this.#tableName)
-      })
-      JOIN pg_catalog.pg_class AS relation ON relation.oid = row_type.typrelid
       LEFT JOIN pg_catalog.pg_attribute AS attribute
-        ON attribute.attrelid = relation.oid AND attribute.attname = expected.name
+        ON attribute.attrelid = ${relation}::oid
+        AND attribute.attname = expected.name
         AND attribute.attnum > 0 AND NOT attribute.attisdropped
       ORDER BY expected.name
-    `.simple().values();
+    `.values();
     let columns = await inspect();
     if (
-      !this.#skipDdl && columns.some(([, , issue]) => issue === "missing") &&
-      columns.every(([, , issue]) => issue == null || issue === "missing")
+      !this.#skipDdl && columns.some(([, issue]) => issue === "missing") &&
+      columns.every(([, issue]) => issue == null || issue === "missing")
     ) {
       await this.#sql.begin(async (connection) => {
         const tx = connection as unknown as QueueSql;
@@ -814,8 +814,8 @@ export class PostgresMessageQueue implements MessageQueue {
       columns = await inspect();
     }
 
-    const problems = columns.filter(([, , issue]) => issue != null)
-      .map(([, name, issue]) => `${name}: ${issue}`);
+    const problems = columns.filter(([, issue]) => issue != null)
+      .map(([name, issue]) => `${name}: ${issue}`);
     if (problems.length > 0) {
       logger.warn(
         "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected lease columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid) and lease_until (timestamp with time zone), both without defaults or generation expressions.",
@@ -832,12 +832,6 @@ export class PostgresMessageQueue implements MessageQueue {
         `PostgreSQL queue table ${this.#tableName} requires a schema upgrade (${
           problems.join(", ")
         }).`,
-      );
-    }
-    const relation = columns[0]?.[0];
-    if (relation == null) {
-      throw new Error(
-        `Could not resolve PostgreSQL queue table ${this.#tableName}.`,
       );
     }
     return relation;
