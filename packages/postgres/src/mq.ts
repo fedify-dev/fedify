@@ -4,6 +4,7 @@ import type {
   MessageQueueListenOptions,
 } from "@fedify/fedify";
 import { getLogger } from "@logtape/logtape";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { JSONValue, Parameter, Sql } from "postgres";
 import postgres from "postgres";
 import { driverSerializesJson } from "./utils.ts";
@@ -19,10 +20,6 @@ const LEASE_WRITE_TIMEOUT_MS = 5_000;
 const listenInParallel: unique symbol = Symbol.for(
   "@fedify/fedify/listenInParallel",
 );
-const workerCount: unique symbol = Symbol();
-type PostgresListenOptions = MessageQueueListenOptions & {
-  [workerCount]?: number;
-};
 
 // postgres.js 3.4.8 omits the callable overloads on its transaction type,
 // but begin() still passes a query tag at runtime.
@@ -169,6 +166,7 @@ export class PostgresMessageQueue implements MessageQueue {
   readonly #pollIntervalMs: number;
   readonly #handlerTimeoutMs: number;
   readonly #skipDdl: boolean;
+  readonly #parallelWorkers = new AsyncLocalStorage<number | undefined>();
   #initialized = false;
   #initPromise?: Promise<void>;
   #leaseSchema?: Promise<string>;
@@ -194,13 +192,9 @@ export class PostgresMessageQueue implements MessageQueue {
         workers: number,
         handler: (message: unknown) => void | Promise<void>,
         options: MessageQueueListenOptions,
-      ) => {
-        const parallelOptions: PostgresListenOptions = {
-          ...options,
-          [workerCount]: workers,
-        };
-        return this.listen(handler, parallelOptions);
-      },
+      ) =>
+        // An override may await startup and forward just the public options.
+        this.#parallelWorkers.run(workers, () => this.listen(handler, options)),
     });
   }
 
@@ -295,10 +289,11 @@ export class PostgresMessageQueue implements MessageQueue {
     handler: (message: any) => void | Promise<void>,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
-    return this.#listenInParallel(
-      (options as PostgresListenOptions)[workerCount] ?? 1,
-      handler,
-      options,
+    const workers = this.#parallelWorkers.getStore() ?? 1;
+    // Consume the count here so handlers do not inherit it for new listeners.
+    return this.#parallelWorkers.run(
+      undefined,
+      () => this.#listenInParallel(workers, handler, options),
     );
   }
 

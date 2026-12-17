@@ -184,14 +184,17 @@ nodeTest(
     if (dbUrl == null) return;
     const tableName = getRandomKey("message");
     const sql = postgres(dbUrl);
+    const controller = new AbortController();
     class FilteringQueue extends PostgresMessageQueue {
-      override listen(
+      override async listen(
         handler: (message: string) => void | Promise<void>,
         options?: MessageQueueListenOptions,
       ): Promise<void> {
+        await Promise.resolve();
+        strictEqual(options, controller);
         return super.listen(
           (message: string) => handler(message.toUpperCase()),
-          options,
+          { signal: options?.signal },
         );
       }
     }
@@ -199,13 +202,12 @@ nodeTest(
       tableName,
       channelName: tableName,
     });
-    const controller = new AbortController();
     const receiveBoth = Promise.withResolvers<void>();
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(5_000),
+    const finish = Promise.race([
+      receiveBoth.promise,
+      once(controller.signal, "abort"),
     ]);
-    const finish = Promise.race([receiveBoth.promise, once(signal, "abort")]);
+    const timeout = setTimeout(() => controller.abort(), 5_000);
     const received: string[] = [];
     try {
       await queue.enqueueMany(["first", "second"]);
@@ -218,7 +220,7 @@ nodeTest(
           }
           await finish;
         },
-        { signal },
+        controller,
       );
       deepStrictEqual(received.sort(), ["FIRST", "SECOND"]);
       strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
