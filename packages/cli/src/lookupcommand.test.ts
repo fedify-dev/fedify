@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { test as testWithTimeout } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Keep Deno's dependency cache separate from each child's isolated CLI cache.
@@ -306,7 +305,7 @@ for (
     }));
 }
 
-testWithTimeout(
+test(
   "lookup command defaults to ten seconds and honors a longer override",
   { timeout: 60_000 },
   () =>

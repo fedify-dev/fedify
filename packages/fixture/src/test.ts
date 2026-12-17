@@ -8,32 +8,37 @@ import {
 import { createRequire } from "node:module";
 import type { TestContext } from "node:test";
 
+type TestDefinition = Deno.TestDefinition & {
+  /** Test timeout in milliseconds for Node.js and Bun. */
+  timeout?: number;
+};
+
 export const testDefinitions: Deno.TestDefinition[] = [];
 
-export function test(options: Deno.TestDefinition): void;
+export function test(options: TestDefinition): void;
 export function test(
   name: string,
   fn: (t: Deno.TestContext) => void | Promise<void>,
 ): void;
 export function test(
   name: string,
-  options: Omit<Deno.TestDefinition, "fn" | "name">,
+  options: Omit<TestDefinition, "fn" | "name">,
   fn: (t: Deno.TestContext) => void | Promise<void>,
 ): void;
 export function test(
-  name: string | Deno.TestDefinition,
+  name: string | TestDefinition,
   options?:
     | ((
       t: Deno.TestContext,
     ) => void | Promise<void>)
-    | Omit<Deno.TestDefinition, "fn" | "name">,
+    | Omit<TestDefinition, "fn" | "name">,
   fn?: (t: Deno.TestContext) => void | Promise<void>,
 ): void {
-  const def: Deno.TestDefinition = typeof name === "string"
+  const { timeout, ...def }: TestDefinition = typeof name === "string"
     ? typeof options === "function"
       ? { name, fn: options }
       : { name, ...options, fn: fn! }
-    : (name satisfies Deno.TestDefinition);
+    : name;
   testDefinitions.push(def);
   if ("Deno" in globalThis) {
     const func: (t: Deno.TestContext) => void | Promise<void> = def.fn;
@@ -126,9 +131,9 @@ export function test(
     }
     // @ts-ignore: Bun exists in the global scope in Bun
     const bunTest = Bun.jest(caller()).test;
-    if (def.ignore) bunTest.skip(def.name, fn);
-    else if (def.only) bunTest.only(def.name, fn);
-    else bunTest(def.name, fn);
+    if (def.ignore) bunTest.skip(def.name, fn, timeout);
+    else if (def.only) bunTest.only(def.name, fn, timeout);
+    else bunTest(def.name, fn, timeout);
   } else if (
     globalThis.process?.release?.name === "node" &&
     !("navigator" in globalThis &&
@@ -140,7 +145,7 @@ export function test(
     );
     nodeTest(
       def.name,
-      { only: def.only, skip: def.ignore },
+      { only: def.only, skip: def.ignore, timeout },
       async (t: TestContext) => {
         await def.fn(intoDenoTestContext(def.name, t));
       },
