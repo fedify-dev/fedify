@@ -139,7 +139,42 @@ links:
     ON TABLE "public"."fedify_message_v2" TO "queue_worker";
     ~~~~
 
-    Preserve the existing `SELECT`, `INSERT`, and `DELETE` permissions.
+    Preserve the worker's existing `SELECT`, `INSERT`, and `DELETE`
+    permissions.  If a role only enqueues jobs, give it column-level
+    `INSERT` on the enqueue columns.  Table-level `INSERT` also covers
+    the new lease columns.  Only workers should be able to write lease
+    state.  Use a dedicated, non-owner producer role and have the table
+    owner apply the migration before the producer starts with
+    `initialized: true`.
+
+    For a producer-only role, replace broad table grants with the grants
+    below.  Substitute your actual table and role names.
+
+    ~~~~ sql
+    BEGIN;
+    REVOKE INSERT, UPDATE ON TABLE "public"."fedify_message_v2"
+      FROM "queue_producer";
+    GRANT INSERT ("message", "delay", "ordering_key")
+      ON TABLE "public"."fedify_message_v2" TO "queue_producer";
+    COMMIT;
+    ~~~~
+
+    Check the effective permissions, including grants through inherited
+    roles or `PUBLIC`.
+
+    ~~~~ sql
+    SELECT column_name,
+           has_column_privilege('queue_producer', 'public.fedify_message_v2',
+                                column_name, 'INSERT') AS can_insert,
+           has_column_privilege('queue_producer', 'public.fedify_message_v2',
+                                column_name, 'UPDATE') AS can_update
+    FROM (VALUES ('lease_token'), ('lease_until')) AS lease_columns(column_name);
+    ~~~~
+
+    Expect `false` for both privileges on both columns.  If either
+    privilege remains, remove the grant that supplies it or use a producer
+    role without that access.  Keep any worker role grants separate.
+
     If row-level security is enabled, check that each worker's `UPDATE`
     policy covers the same jobs as its `DELETE` policy before starting upgraded
     consumers.  Keep existing deletion restrictions and narrow the claim

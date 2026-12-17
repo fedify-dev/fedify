@@ -56,7 +56,8 @@ lease columns during automatic initialization.  For `initialized: true`,
 have the table owner add nullable `lease_token uuid` and
 `lease_until timestamp with time zone` columns without defaults before
 restarting the workers.  Workers need `SELECT` and `UPDATE` on the lease
-columns in addition to existing queue permissions.
+columns in addition to existing queue permissions.  Grant producer-only
+roles column-level `INSERT` on `message`, `delay`, and `ordering_key`.
 
 For the migration SQL, verification steps, and rollback procedure, see
 the [Fedify changelog].  Upgrade *@fedify/fedify* and *@fedify/postgres*

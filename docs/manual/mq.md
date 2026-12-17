@@ -297,6 +297,13 @@ ALTER TABLE "public"."fedify_message_v2"
 ~~~~
 
 Both columns must allow `NULL` and have no defaults or generation expressions.
+For a dedicated producer role, grant `INSERT` only on `message`, `delay`,
+and `ordering_key`.  Table-level `INSERT` also allows the role to initialize
+the lease columns.  Verify that the producer has no effective `INSERT` or
+`UPDATE` on the lease columns, including grants through other roles or
+`PUBLIC`.  See the [changelog](../changelog.md) for the grant and verification
+SQL.
+
 The worker role needs `SELECT` and `UPDATE` privileges on the lease columns,
 in addition to its existing queue permissions.  With row-level security,
 check that each worker's `UPDATE` policy for claiming jobs covers the same
