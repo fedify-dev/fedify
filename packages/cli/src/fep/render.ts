@@ -40,6 +40,23 @@ const oscTarget = new RegExp(
   "g",
 );
 
+const metadataLabels = new Map([
+  ["discussionsTo", "Discussion"],
+  ["dateReceived", "Received"],
+  ["dateFinalized", "Finalized"],
+  ["dateWithdrawn", "Withdrawn"],
+  ["relatedFeps", "Related FEPs"],
+]);
+
+function metadataText(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? "null";
+  } catch {
+    return "…";
+  }
+}
+
 function hyperlinkTarget(href: string, id: string): string | undefined {
   if (safeText(href) !== href || /[\t\n]/.test(href)) return undefined;
   if (!/^(?:https?:)?\/\//i.test(href)) {
@@ -67,9 +84,11 @@ export async function renderFepMarkdown(
   {
     format = "auto",
     expandLinks = false,
+    metadata,
   }: {
     format?: "auto" | "unwrapped" | number;
     expandLinks?: boolean;
+    metadata?: Readonly<Record<string, unknown>>;
   } = {},
 ): Promise<string> {
   const [
@@ -121,20 +140,107 @@ export async function renderFepMarkdown(
       })
       .join("\n");
   }
+  function renderLink(label: string, target: string, expanded = false): string {
+    // Keep destinations out of the renderer's text transforms while
+    // wrap-ansi lays out the visible labels.
+    const index = targets.push(target) - 1;
+    const start = oscLink + index + oscEnd;
+    const end = oscLink + oscEnd;
+    const link = label
+      .split("\r")
+      .map((line) => start + chalk.blue.underline(line) + end)
+      .join("\r");
+    if (!expanded) return link;
+    // Keep the address the correct width during wrapping.
+    return (
+      link +
+      ` (${oscLink}url-${index}${oscEnd}${"x".repeat(stringWidth(target))}${end})`
+    );
+  }
+  function renderMetadata(): string {
+    const entries = Object.entries(metadata ?? {}).flatMap(([key, value]) => {
+      const label =
+        metadataLabels.get(key) ??
+        safeText(key)
+          .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+          .replace(/[\s_-]+/gu, " ")
+          .trim()
+          .replace(/^\p{L}/u, (first) => first.toUpperCase());
+      return label === "" ? [] : [{ key, label: label + ":", value }];
+    });
+    if (entries.length === 0) return "";
+    const labelWidth = entries.reduce(
+      (longest, { label }) => Math.max(longest, stringWidth(label)),
+      0,
+    );
+    const stacked = width - labelWidth < 16;
+    const offset = stacked ? 2 : labelWidth + 2;
+    const continuation = " ".repeat(offset);
+    return (
+      entries
+        .map(({ key, label, value }) => {
+          const values =
+            Array.isArray(value) && value.length > 0 ? value : [value];
+          const lines = values.flatMap((item) => {
+            const raw = metadataText(item);
+            const text = safeText(raw.replace(/\r\n/g, "\n")).replaceAll(
+              "\t",
+              " ",
+            );
+            let rendered = text;
+            if (hyperlinks && raw === text && !text.includes("\n")) {
+              const related = key === "relatedFeps" ? fepId(text) : undefined;
+              const target = /^https?:\/\//i.test(text)
+                ? hyperlinkTarget(text, id)
+                : related == null
+                  ? undefined
+                  : fepUrl(related);
+              if (target != null) rendered = renderLink(text, target);
+            }
+            return rendered
+              .split("\n")
+              .flatMap((line) =>
+                (format === "unwrapped"
+                  ? line
+                  : wrapAnsi(line, Math.max(1, width - offset))
+                ).split("\n"),
+              );
+          });
+          const heading = display.colors ? chalk.bold(label) : label;
+          if (stacked) {
+            return [
+              heading,
+              ...lines.map((line) => line && continuation + line),
+            ].join("\n");
+          }
+          const [first, ...rest] = lines;
+          return [
+            first === ""
+              ? heading
+              : heading + " ".repeat(offset - stringWidth(label)) + first,
+            ...rest.map((line) => line && continuation + line),
+          ].join("\n");
+        })
+        .join("\n") + "\n\n"
+    );
+  }
   const terminal = markedTerminal({
     paragraph: wrapProse,
     showSectionPrefix: false,
   });
   const parser = new Marked(terminal);
   const sectionHeadings = new WeakSet();
+  let titleHeading: object | undefined;
   parser.use({
     hooks: {
       processAllTokens(tokens) {
         let firstBlock = true;
         for (const token of tokens) {
           if (token.type === "space") continue;
-          if (token.type === "heading" && !firstBlock)
-            sectionHeadings.add(token);
+          if (token.type === "heading") {
+            if (!firstBlock) sectionHeadings.add(token);
+            else if (token.depth === 1) titleHeading = token;
+          }
           firstBlock = false;
         }
         return tokens;
@@ -161,7 +267,8 @@ export async function renderFepMarkdown(
           title +
           "\n" +
           (depth === 1 ? "=" : "-").repeat(columns) +
-          "\n\n"
+          "\n\n" +
+          (token === titleHeading ? renderMetadata() : "")
         );
       },
       list(token) {
@@ -218,26 +325,12 @@ export async function renderFepMarkdown(
             ? label
             : `${label} (${address})`;
         }
-        // The renderer transforms inline text. Keep destinations out of
-        // those transforms while wrap-ansi lays out the visible labels.
-        const index = targets.push(target) - 1;
-        const start = oscLink + index + oscEnd;
-        const end = oscLink + oscEnd;
-        const link = (label || href)
-          .split("\r")
-          .map((line) => start + chalk.blue.underline(line) + end)
-          .join("\r");
-        if (!expandLinks) return link;
-        // A single, URL-width word keeps wrapping accurate and stays intact
-        // until the address can be inserted after the renderer's transforms.
-        return (
-          link +
-          ` (${oscLink}url-${index}${oscEnd}${"x".repeat(stringWidth(target))}${end})`
-        );
+        return renderLink(label || href, target, expandLinks);
       },
     },
   });
-  const rendered = await parser.parse(safeText(body.replace(/\r\n/g, "\n")));
+  const markdown = await parser.parse(safeText(body.replace(/\r\n/g, "\n")));
+  const rendered = (titleHeading == null ? renderMetadata() : "") + markdown;
   if (!display.colors) return stripVTControlCharacters(rendered);
   return hyperlinks
     ? rendered.replace(

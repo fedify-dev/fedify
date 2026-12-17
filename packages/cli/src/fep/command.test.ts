@@ -3,11 +3,118 @@ import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { command } from "../runner.ts";
+import { readFepDocument } from "./documents.ts";
 import {
   renderFepContext,
   renderFepMarkdown,
   renderFepMatches,
 } from "./render.ts";
+
+test("FEP Markdown shows frontmatter below the title and keeps unknown fields", async () => {
+  const document = readFepDocument(
+    [
+      "\uFEFF---",
+      "status: DRAFT",
+      "authors:",
+      "  - First Author",
+      "  - Second Author",
+      "dateReceived: 2026-09-16",
+      "discussionsTo: https://example.org/topic?a=b+c",
+      "relatedFeps:",
+      "  - FEP-171b",
+      "  - https://w3id.org/fep/2931?rev=1#example",
+      "extraField: true",
+      "---",
+      "# Example",
+      "",
+      "The proposal.",
+    ].join("\r\n"),
+  );
+  const display = { tty: true, colors: false, width: 80 };
+  const plain = await renderFepMarkdown(
+    document.body,
+    "22cd",
+    display,
+    document,
+  );
+  equal(
+    plain,
+    "Example\n=======\n\n" +
+      "Status:        DRAFT\n" +
+      "Authors:       First Author\n" +
+      "               Second Author\n" +
+      "Received:      2026-09-16\n" +
+      "Discussion:    https://example.org/topic?a=b+c\n" +
+      "Related FEPs:  FEP-171b\n" +
+      "               https://w3id.org/fep/2931?rev=1#example\n" +
+      "Extra Field:   true\n\n" +
+      "The proposal.\n\n",
+  );
+  const narrow = await renderFepMarkdown(document.body, "22cd", display, {
+    metadata: document.metadata,
+    format: 18,
+  });
+  match(narrow, /^Authors:\n {2}First Author\n {2}Second Author$/m);
+  const linked = await renderFepMarkdown(
+    document.body,
+    "22cd",
+    {
+      ...display,
+      colors: true,
+      hyperlinks: true,
+    },
+    document,
+  );
+  ok(linked.includes("\x1b]8;;https://example.org/topic?a=b+c\x07"));
+  ok(linked.includes("\x1b]8;;https://w3id.org/fep/171b\x07"));
+  ok(linked.includes("\x1b]8;;https://w3id.org/fep/2931?rev=1#example\x07"));
+  const multiline = await renderFepMarkdown(
+    document.body,
+    "22cd",
+    {
+      ...display,
+      colors: true,
+      hyperlinks: true,
+    },
+    {
+      metadata: { relatedFeps: "https://w3id.org/fep/17\n1b" },
+    },
+  );
+  equal(multiline.includes("\x1b]8;;"), false);
+});
+
+test("FEP Markdown keeps the body with invalid or missing frontmatter", async () => {
+  for (const source of [
+    "---\nstatus: [\n---\n## Body\n",
+    "---\n- status\n---\n## Body\n",
+    "---\nkey: &x Draft\nstatus: *x\n---\n## Body\n",
+    "## Body\n",
+  ]) {
+    const doc = readFepDocument(source);
+    equal(doc.metadata, undefined);
+    equal(
+      await renderFepMarkdown(
+        doc.body,
+        "22cd",
+        { tty: true, colors: false },
+        doc,
+      ),
+      "Body\n----\n\n",
+    );
+  }
+  const doc = readFepDocument(
+    "---\nstatus: FINAL\n---\nBody without a title.\n",
+  );
+  equal(
+    await renderFepMarkdown(
+      doc.body,
+      "22cd",
+      { tty: true, colors: false },
+      doc,
+    ),
+    "Status:  FINAL\n\nBody without a title.\n\n",
+  );
+});
 
 test("FEP parser routes explicit and positional show through the same options", () => {
   const show = parse(command, ["fep", "show", "22cd", "--offline", "--raw"]);

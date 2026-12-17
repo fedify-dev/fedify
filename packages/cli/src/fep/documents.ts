@@ -1,5 +1,5 @@
 import { Marked, type Token } from "marked";
-import { parse as parseYaml } from "yaml";
+import { isMap, parseDocument } from "yaml";
 import { contextNames, fepId, fepUrl } from "./paths.ts";
 import type { FepFiles } from "./snapshot.ts";
 
@@ -24,25 +24,38 @@ function splitDocument(markdown: string): { metadata?: string; body: string } {
     : { body: markdown.replace(/^\uFEFF/, "") };
 }
 
+export function readFepDocument(markdown: string): {
+  metadata?: Readonly<Record<string, unknown>>;
+  body: string;
+} {
+  const { metadata, body } = splitDocument(markdown);
+  if (metadata == null) return { body };
+  try {
+    const header = parseDocument(metadata, { logLevel: "silent" });
+    if (header.errors.length === 0 && isMap(header.contents)) {
+      const values = header.toJS({ maxAliasCount: 0 }) as Record<
+        string,
+        unknown
+      >;
+      return { metadata: values, body };
+    }
+  } catch {
+    // Malformed frontmatter does not hide the proposal body.
+  }
+  return { body };
+}
+
 export function readDocuments(files: FepFiles): FepDocument[] {
   const docs: FepDocument[] = [];
   for (const [path, bytes] of files) {
     if (!path.endsWith(".md")) continue;
     const id = path.split("/")[1];
-    const { metadata, body } = splitDocument(bytes.toString("utf8"));
-    let status: FepDocument["status"] = "unknown";
-    if (metadata != null) {
-      try {
-        const value: unknown = parseYaml(metadata, {
-          maxAliasCount: 0,
-        })?.status;
-        if (typeof value === "string") {
-          status = statuses.find((s) => s === value.toLowerCase()) ?? "unknown";
-        }
-      } catch {
-        // A malformed header must not hide the document from the list.
-      }
-    }
+    const { metadata, body } = readFepDocument(bytes.toString("utf8"));
+    const value = metadata?.status;
+    const status =
+      typeof value === "string"
+        ? (statuses.find((s) => s === value.toLowerCase()) ?? "unknown")
+        : "unknown";
     const heading = marked
       .lexer(body)
       .find((token) => token.type === "heading" && token.depth === 1);
@@ -146,8 +159,4 @@ export function fepContext(files: FepFiles, id: string) {
     }
   }
   return undefined;
-}
-
-export function fepBody(markdown: string): string {
-  return splitDocument(markdown).body;
 }

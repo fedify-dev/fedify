@@ -359,6 +359,7 @@ test("FEP action exit statuses and stdout support scripts", async () => {
   const home = await mkdtemp(join(tmpdir(), "fedify-fep-cli-test-"));
   try {
     const original =
+      "\uFEFF---\r\nstatus: DRAFT\r\nauthors: Example Author\r\n---\r\n" +
       "# FEP-22cd: Example\r\n\r\n[Example](https://example.org/)\r\n";
     const files = new Map([
       ["fep/22cd/fep-22cd.md", Buffer.from(original)],

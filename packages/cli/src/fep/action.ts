@@ -3,9 +3,9 @@ import { describeError } from "../utils.ts";
 import type { FepOptions } from "./command.ts";
 import {
   cites,
-  fepBody,
   fepContext,
   readDocuments,
+  readFepDocument,
   searchFep,
 } from "./documents.ts";
 import {
@@ -42,15 +42,17 @@ export async function runFep(
           throw new Error(
             `FEP-${options.id} was not found in the local snapshot.`,
           );
+        if (options.format === "raw" || !display.tty) {
+          await writeFepOutput(original);
+          return;
+        }
+        const { metadata, body } = readFepDocument(original.toString("utf8"));
         await writeFepOutput(
-          options.format === "raw" || !display.tty
-            ? original
-            : await renderFepMarkdown(
-                fepBody(original.toString("utf8")),
-                options.id,
-                display,
-                { format: options.format, expandLinks: options.expandLinks },
-              ),
+          await renderFepMarkdown(body, options.id, display, {
+            format: options.format,
+            expandLinks: options.expandLinks,
+            metadata,
+          }),
         );
         return;
       }

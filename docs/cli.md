@@ -444,6 +444,8 @@ result set produces no output and exits successfully.
 
 When stdout is a terminal, `show` renders Markdown with underlined
 level-one and level-two headings and two blank lines between sections.
+It shows frontmatter such as status, authors, dates, and discussion links
+under the title or at the top if there is no opening title.
 Unordered lists use `•`, and ordered list text aligns across digit counts.
 Nested lists are indented beyond the parent item's text.
 It wraps prose at the terminal width
