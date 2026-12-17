@@ -975,8 +975,10 @@ selected properties are not resolved.
 
 ### `outbox-listener-delivery-not-awaited`
 
-Warns when an outbox listener calls `ctx.sendActivity()` or
-`ctx.forwardActivity()` and lets the returned promise go without waiting for it.
+Warns when a listener or task handler calls `ctx.sendActivity()` or
+`ctx.forwardActivity()` and lets the returned promise go without waiting for
+it.  The rule keeps its original name for configuration compatibility, but it
+covers inbox listeners and task handlers as well as outbox listeners.
 
 ::: info
 This rule is available in ESLint and Oxlint, but not in Deno Lint: Deno turns on
@@ -987,7 +989,8 @@ enable it by name.
 :::
 
 **When this rule applies:**
-You've registered an outbox listener with `setOutboxListeners()`, and it calls
+You've registered an outbox or inbox listener with `setOutboxListeners()` or
+`setInboxListeners()`, or a task handler with `defineTask()`, and it calls
 `ctx.sendActivity()` or `ctx.forwardActivity()` in a way that drops the
 returned promise.  The rule follows the promise from the call to where it ends
 up.  A call counts as handled when its promise is awaited, returned, passed to
@@ -1033,13 +1036,13 @@ When it cannot tell where a promise goes, the rule stays quiet.  In practice:
     helper that delivers counts as running once its name is mentioned, even if
     it is only stored or logged, so a bare delivery call inside it is still
     reported.
- -  As in `outbox-listener-delivery-required`, the rule reads only the listener
-    body.  A delivery call in a helper that is declared outside the listener,
+ -  As in `outbox-listener-delivery-required`, the rule reads only the callback
+    body.  A delivery call in a helper that is declared outside the callback,
     or in another module, is not seen.
  -  A function assigned to an enclosing object inside a local setup helper is
     not followed back to the caller.  A dropped delivery promise inside that
     function may go unreported, even if the caller awaits the installed
-    function.  Define and call the delivery helper directly in the listener
+    function.  Define and call the delivery helper directly in the callback
     body so that the rule can check it.
 
 **Why it matters:**

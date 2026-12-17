@@ -1,9 +1,9 @@
 import type { Rule } from "eslint";
 import {
-  createOutboxListenerVisitor,
+  createDeliveryCallbackVisitor,
   DELIVERY_METHOD_NAMES,
   unwrapContextParam,
-} from "../lib/outbox-listener.ts";
+} from "../lib/delivery-callback.ts";
 import { isNode } from "../lib/pred.ts";
 import {
   collectReferencedNames,
@@ -608,7 +608,7 @@ function createRule<Context = Deno.lint.RuleContext | Rule.RuleContext>(
       },
 ) {
   return (context: Context) =>
-    createOutboxListenerVisitor((listener) =>
+    createDeliveryCallbackVisitor((listener) =>
       checkListener(listener, (node) => {
         (context as { report: (arg: unknown) => void }).report({
           node,
@@ -627,7 +627,7 @@ export const eslint: Rule.RuleModule = {
     type: "suggestion",
     docs: {
       description:
-        "Warn when an outbox listener delivers an activity without awaiting it",
+        "Warn when a listener or task handler delivers an activity without awaiting it",
     },
     schema: [],
     messages: {
