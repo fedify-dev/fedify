@@ -216,12 +216,7 @@ export class PostgresMessageQueue implements MessageQueue {
       );
     `;
     logger.debug("Enqueued a message.", { message, orderingKey });
-    await this.#sql.notify(this.#channelName, delay.toString());
-    logger.debug("Notified the message queue channel {channelName}.", {
-      channelName: this.#channelName,
-      message,
-      orderingKey,
-    });
+    await this.#notify(delay);
   }
 
   async enqueueMany(
@@ -253,11 +248,23 @@ export class PostgresMessageQueue implements MessageQueue {
       `;
     }
     logger.debug("Enqueued messages.", { messages, orderingKey });
-    await this.#sql.notify(this.#channelName, delay.toString());
+    await this.#notify(delay);
+  }
+
+  async #notify(delay: Temporal.Duration): Promise<void> {
+    try {
+      await this.#sql.notify(this.#channelName, delay.toString());
+    } catch (error) {
+      // The jobs are already stored.  Rejecting here can cause a caller to
+      // insert them again, while polling can deliver them without a wake-up.
+      logger.warn(
+        "Could not notify PostgreSQL queue channel {channelName} after enqueue. Workers will discover the queued jobs by polling: {error}",
+        { channelName: this.#channelName, error },
+      );
+      return;
+    }
     logger.debug("Notified the message queue channel {channelName}.", {
       channelName: this.#channelName,
-      messages,
-      orderingKey,
     });
   }
 

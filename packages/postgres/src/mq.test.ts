@@ -146,6 +146,43 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
   strictEqual(notifications, 1);
 });
 
+nodeTest(
+  "PostgresMessageQueue keeps successful enqueues when NOTIFY fails",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    // PostgreSQL rejects notifications sent to an empty channel name.
+    const producer = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: "",
+    });
+    const consumer = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: getRandomKey("channel"),
+      initialized: true,
+    });
+    const controller = new AbortController();
+    const received: string[] = [];
+    try {
+      await producer.enqueue("one");
+      await producer.enqueueMany(["two", "three"]);
+      await consumer.listen((message: string) => {
+        received.push(message);
+        if (received.length === 3) controller.abort();
+      }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      });
+      deepStrictEqual(received.sort(), ["one", "three", "two"]);
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+    } finally {
+      await producer.drop();
+      await sql.end();
+    }
+  },
+);
+
 test("PostgresMessageQueue", { ignore: dbUrl == null }, () => {
   if (dbUrl == null) return; // Bun does not support skip option
 
