@@ -280,20 +280,12 @@ type ParallelConsumer = MessageQueue & {
  * for I/O-bound tasks, but not for CPU-bound tasks, which is okay for Fedify's
  * workloads.
  *
- * When using `ParallelMessageQueue`, the ordering guarantee is preserved
- * *only if* the underlying queue implementation delivers messages in a wrapper
- * format that includes the `__fedify_ordering_key__` property.  Currently,
- * only `DenoKvMessageQueue` and `WorkersMessageQueue` use this format.
- * For other queue implementations (e.g., `InProcessMessageQueue`,
- * `RedisMessageQueue`, `PostgresMessageQueue`, `SqliteMessageQueue`,
- * `AmqpMessageQueue`), the ordering key cannot be detected by
- * `ParallelMessageQueue`, so ordering guarantees are handled by those
- * implementations directly rather than at the `ParallelMessageQueue` level.
- *
- * Ordering within a key depends on the underlying queue.  PostgreSQL
- * excludes concurrent claims for a key while the workers can see its active
- * lease.  If the lease expires, another worker can start while the previous
- * handler is still running.
+ * The wrapper sequences messages with an embedded `__fedify_ordering_key__`
+ * from `DenoKvMessageQueue` and `WorkersMessageQueue`.  With multiple workers,
+ * Redis and SQLite can release a key before its user handler finishes.
+ * PostgreSQL excludes concurrent claims for a key while workers can see
+ * its active lease.  If the lease expires, another worker can start while
+ * the previous handler is still running.
  * Messages with different ordering keys (or no ordering key) can still be
  * processed in parallel.
  *

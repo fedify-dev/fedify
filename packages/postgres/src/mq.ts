@@ -19,6 +19,10 @@ const LEASE_WRITE_TIMEOUT_MS = 5_000;
 const listenInParallel: unique symbol = Symbol.for(
   "@fedify/fedify/listenInParallel",
 );
+const workerCount: unique symbol = Symbol();
+type PostgresListenOptions = MessageQueueListenOptions & {
+  [workerCount]?: number;
+};
 
 // postgres.js 3.4.8 omits the callable overloads on its transaction type,
 // but begin() still passes a query tag at runtime.
@@ -186,7 +190,17 @@ export class PostgresMessageQueue implements MessageQueue {
     ).total("millisecond");
     this.#skipDdl = options?.initialized ?? false;
     Object.defineProperty(this, listenInParallel, {
-      value: this.#listenInParallel.bind(this),
+      value: (
+        workers: number,
+        handler: (message: unknown) => void | Promise<void>,
+        options: MessageQueueListenOptions,
+      ) => {
+        const parallelOptions: PostgresListenOptions = {
+          ...options,
+          [workerCount]: workers,
+        };
+        return this.listen(handler, parallelOptions);
+      },
     });
   }
 
@@ -281,7 +295,11 @@ export class PostgresMessageQueue implements MessageQueue {
     handler: (message: any) => void | Promise<void>,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
-    return this.#listenInParallel(1, handler, options);
+    return this.#listenInParallel(
+      (options as PostgresListenOptions)[workerCount] ?? 1,
+      handler,
+      options,
+    );
   }
 
   async #listenInParallel(

@@ -950,8 +950,10 @@ The following implementations support ordering keys:
 
 > [!NOTE]
 > `ParallelMessageQueue` uses embedded keys to sequence messages from
-> `DenoKvMessageQueue` and `WorkersMessageQueue`.  Other backends, including
-> PostgreSQL, handle ordering internally under their own guarantees.
+> `DenoKvMessageQueue` and `WorkersMessageQueue`.  PostgreSQL manages ordering
+> through its leases.  With multiple workers, Redis and SQLite release
+> their ordering locks when the wrapper's callback returns, so another
+> handler with the same key can start before the previous one finishes.
 
 [^1]: `AmqpMessageQueue` requires the [`rabbitmq_consistent_hash_exchange`]
       plugin to be enabled on the RabbitMQ server.  This is a Tier 1 plugin that

@@ -1,3 +1,7 @@
+import {
+  type MessageQueueListenOptions,
+  ParallelMessageQueue,
+} from "@fedify/fedify";
 import { test } from "@fedify/fixture";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { PostgresMessageQueue } from "@fedify/postgres/mq";
@@ -166,6 +170,58 @@ nodeTest(
       strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
       await queue.enqueueMany(["first", "second"]);
       strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 2);
+    } finally {
+      await queue.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
+  "PostgresMessageQueue uses the public listen override in parallel",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    class FilteringQueue extends PostgresMessageQueue {
+      override listen(
+        handler: (message: string) => void | Promise<void>,
+        options?: MessageQueueListenOptions,
+      ): Promise<void> {
+        return super.listen(
+          (message: string) => handler(message.toUpperCase()),
+          options,
+        );
+      }
+    }
+    const queue = new FilteringQueue(sql, {
+      tableName,
+      channelName: tableName,
+    });
+    const controller = new AbortController();
+    const receiveBoth = Promise.withResolvers<void>();
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(5_000),
+    ]);
+    const finish = Promise.race([receiveBoth.promise, once(signal, "abort")]);
+    const received: string[] = [];
+    try {
+      await queue.enqueueMany(["first", "second"]);
+      await new ParallelMessageQueue(queue, 2).listen(
+        async (message: string) => {
+          received.push(message);
+          if (received.length === 2) {
+            receiveBoth.resolve();
+            controller.abort();
+          }
+          await finish;
+        },
+        { signal },
+      );
+      deepStrictEqual(received.sort(), ["FIRST", "SECOND"]);
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
     } finally {
       await queue.drop();
       await sql.end();
