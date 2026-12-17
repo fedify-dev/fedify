@@ -173,6 +173,79 @@ export async function* backfill<TObject extends APObject = APObject>(
   }
 }
 
+/**
+ * Backfills original activities from a conversation collection in traversal
+ * order, without sorting or dereferencing activity targets.
+ *
+ * Uses the same collection selection and traversal controls as {@link backfill}.
+ * Direct posts are skipped. Activities are deduplicated by activity ID,
+ * independently of the seed post ID; anonymous activities are yielded per
+ * occurrence. `maxItems` counts yielded activities.
+ *
+ * Items reuse {@link BackfillItem}: `object` is the activity, `id` is its ID,
+ * `strategy` is `"context-activities"`, `origin` is `"collection"`, and
+ * `depth` is 0, even when ancestors were searched to discover the collection.
+ * Unlike the existing post strategy, this function preserves `Create` itself.
+ * Collection discovery does not constitute verified inbox delivery; callers
+ * must authorize activities before applying them.
+ *
+ * @since 2.5.0
+ */
+export async function* backfillActivities(
+  context: BackfillContext,
+  seed: APObject,
+  options: BackfillActivityOptions = {},
+): AsyncGenerator<BackfillItem<Activity>, void, void> {
+  if (options.maxItems != null && options.maxItems <= 0) return;
+  const budget: RequestBudget = {
+    signal: options.signal,
+    requestCount: 0,
+    documents: new Map(),
+    discovery:
+      options.contextDiscovery === "ancestors"
+        ? { copies: new WeakMap(), sources: new WeakMap() }
+        : undefined,
+  };
+  const seenIds = new Set<string>();
+  let yielded = 0;
+  try {
+    const collection = await discoverConversationCollection(
+      context,
+      copyDiscoveryObject(seed, budget),
+      options,
+      budget,
+    );
+    if (collection == null) return;
+    for await (const object of getCollectionItems(
+      context,
+      collection,
+      options,
+      budget,
+    )) {
+      if (!(object instanceof Activity)) continue;
+      const id = object.id ?? undefined;
+      if (id != null) {
+        if (seenIds.has(id.href)) continue;
+        seenIds.add(id.href);
+      }
+      options.signal?.throwIfAborted();
+      yield {
+        object,
+        id,
+        strategy: "context-activities",
+        origin: "collection",
+        depth: 0,
+      };
+      yielded++;
+      if (options.maxItems != null && yielded >= options.maxItems) return;
+    }
+  } catch (error) {
+    if (error instanceof IntervalConfigurationError) throw error.cause;
+    if (error instanceof MaxRequestsExceeded) return;
+    throw error;
+  }
+}
+
 function normalizeStrategies(
   strategies: readonly BackfillStrategy[] = defaultStrategies,
 ): readonly BackfillStrategy[] {
@@ -869,7 +942,14 @@ async function getCreateActivityObject(
   try {
     return await object.getObject({
       documentLoader: async (url) => {
-        return await loadCollectionItemDocument(context, url, options, budget);
+        return await loadCollectionItemDocument(
+          context,
+          url,
+          options,
+          budget,
+          undefined,
+          { skipUnavailable: false },
+        );
       },
       crossOrigin: "ignore",
     });
