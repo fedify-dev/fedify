@@ -225,6 +225,39 @@ nodeTest(
       deepStrictEqual(received.sort(), ["FIRST", "SECOND"]);
       strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
     } finally {
+      clearTimeout(timeout);
+      await queue.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
+  "PostgresMessageQueue claims jobs with oversized ordering keys",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    const queue = new PostgresMessageQueue(sql, { tableName });
+    const orderingKey = Array.from(
+      crypto.getRandomValues(new Uint8Array(4096)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const controller = new AbortController();
+    const received: string[] = [];
+    try {
+      await queue.enqueue("long", { orderingKey });
+      await queue.enqueue("short", { orderingKey: "short" });
+      await queue.listen((message: string) => {
+        received.push(message);
+        if (received.length === 2) controller.abort();
+      }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      });
+      deepStrictEqual(received, ["long", "short"]);
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+    } finally {
       await queue.drop();
       await sql.end();
     }

@@ -26,7 +26,7 @@ const listenInParallel: unique symbol = Symbol.for(
 type QueueSql = Sql<Record<never, never>>;
 
 // postgres.js types positional results as arrays without fixed lengths.
-type Claim = [id: string, message: unknown, orderingKey: string | null];
+type Claim = [id: string, message: unknown, orderingHash: number | null];
 
 class QueueTimeoutError extends Error {}
 
@@ -432,7 +432,7 @@ export class PostgresMessageQueue implements MessageQueue {
             lease_until = clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'
         FROM candidate
         WHERE queue.id = candidate.id
-        RETURNING queue.id, queue.message, queue.ordering_key
+        RETURNING queue.id, queue.message, NULL::integer
       `.values() as unknown as Claim[];
       const claim = unordered ??
         await this.#claimOrdered(relation, token, signal);
@@ -455,8 +455,10 @@ export class PostgresMessageQueue implements MessageQueue {
   ): Promise<Claim | undefined> {
     const tried: string[] = [];
     while (!signal?.aborted) {
-      const [[key] = []] = await this.#sql<{ ordering_key: string }[]>`
-        SELECT ordering_key
+      const [candidate] = await this.#sql<
+        { ordering_key: string; ordering_hash: number }[]
+      >`
+        SELECT ordering_key, pg_catalog.hashtext(ordering_key) AS ordering_hash
         FROM ${this.#sql(this.#tableName)}
         WHERE ordering_key IS NOT NULL
           AND created + delay < statement_timestamp()
@@ -468,14 +470,15 @@ export class PostgresMessageQueue implements MessageQueue {
       }
         ORDER BY created, id
         LIMIT 1
-      `.values();
-      if (key == null) return;
+      `.values() as unknown as [string, number][];
+      if (candidate == null) return;
+      const [key, orderingHash] = candidate;
       const claim = await this.#sql.begin(
         "isolation level read committed",
         async (connection) => {
           const tx = connection as unknown as QueueSql;
           const [[acquired]] = await tx<{ acquired: boolean }[]>`
-          SELECT pg_try_advisory_xact_lock(hashtext(${relation}), hashtext(${key}))
+          SELECT pg_try_advisory_xact_lock(hashtext(${relation}), ${orderingHash}::integer)
             AS acquired
         `.values();
           if (!acquired) return;
@@ -490,7 +493,8 @@ export class PostgresMessageQueue implements MessageQueue {
               AND (lease_until IS NULL OR lease_until <= statement_timestamp())
               AND NOT EXISTS (
                 SELECT 1 FROM ${tx(this.#tableName)}
-                WHERE ordering_key = ${key} AND lease_token IS NOT NULL
+                WHERE pg_catalog.hashtext(ordering_key) = ${orderingHash}::integer
+                  AND ordering_key = ${key} AND lease_token IS NOT NULL
                   AND lease_until > statement_timestamp()
               )
             ORDER BY created, id
@@ -502,7 +506,7 @@ export class PostgresMessageQueue implements MessageQueue {
               lease_until = clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'
           FROM candidate
           WHERE queue.id = candidate.id
-          RETURNING queue.id, queue.message, queue.ordering_key
+          RETURNING queue.id, queue.message, ${orderingHash}::integer
         `.values() as unknown as Claim[];
           return row;
         },
@@ -520,7 +524,7 @@ export class PostgresMessageQueue implements MessageQueue {
     acknowledgeDeferred: (id: string, deferredUntil: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const [id, message, orderingKey] = claim;
+    const [id, message, orderingHash] = claim;
     let renewal: ReturnType<typeof setTimeout> | undefined;
     let renewing: Promise<void> | undefined;
     let finished = false;
@@ -530,11 +534,11 @@ export class PostgresMessageQueue implements MessageQueue {
       try {
         const count = await this.#withLeaseWrite(async (tx) => {
           if (finished) return 0;
-          if (orderingKey != null) {
+          if (orderingHash != null) {
             await tx`SET LOCAL lock_timeout = '1s'`;
             await tx`
               SELECT pg_advisory_xact_lock(
-                hashtext(${relation}), hashtext(${orderingKey})
+                hashtext(${relation}), ${orderingHash}::integer
               )
             `;
           }
@@ -795,7 +799,9 @@ export class PostgresMessageQueue implements MessageQueue {
           CREATE INDEX IF NOT EXISTS ${
           this.#sql(getQueueIndexName(this.#tableName, "lease"))
         }
-          ON ${this.#sql(this.#tableName)} (ordering_key, lease_until)
+          ON ${
+          this.#sql(this.#tableName)
+        } (pg_catalog.hashtext(ordering_key), lease_until)
           WHERE lease_token IS NOT NULL
         `;
         break;

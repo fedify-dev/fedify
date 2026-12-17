@@ -95,11 +95,29 @@ links:
 
     ~~~~ sql
     CREATE INDEX CONCURRENTLY IF NOT EXISTS "fedify_message_v2_live_leases"
-      ON "public"."fedify_message_v2" (ordering_key, lease_until)
+      ON "public"."fedify_message_v2"
+        (pg_catalog.hashtext(ordering_key), lease_until)
       WHERE lease_token IS NOT NULL;
     ~~~~
 
     Use a distinct index name for each queue table in the same schema.
+    If a concurrent build fails, verify the index before retrying.  PostgreSQL
+    can leave an invalid index that `IF NOT EXISTS` will skip.  Substitute
+    your index and table names in this query.
+
+    ~~~~ sql
+    SELECT indisvalid, pg_get_indexdef(indexrelid)
+    FROM pg_catalog.pg_index
+    WHERE indexrelid = to_regclass('public.fedify_message_v2_live_leases')
+      AND indrelid = 'public.fedify_message_v2'::regclass;
+    ~~~~
+
+    Expect one row with `indisvalid = true` and the definition above.  If
+    there is no row, check the names and rerun the build if the index is
+    absent.  If the intended queue index is invalid or has an obsolete
+    definition, have the table owner drop it with
+    `DROP INDEX CONCURRENTLY public.fedify_message_v2_live_leases` and rerun
+    the build.  Run both commands outside a transaction block.
 
     If the worker role uses column-level grants, add any missing permissions.
     Substitute the actual role and table.

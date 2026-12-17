@@ -60,6 +60,9 @@ To be released.
     policy gives up, the queue handler returns and the job is acknowledged.
     An enqueue that has stored a job succeeds even if its wake-up notification
     fails.  Workers discover the stored job by polling.
+    PostgreSQL stores an unkeyed `enqueueMany()` batch in one transaction.
+    Fedify enqueues ordered fanout deliveries individually.  If only some
+    destinations are queued, retrying the fanout can repeat those deliveries.
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*

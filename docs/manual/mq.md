@@ -295,6 +295,8 @@ When a manually managed table is missing the columns or has incompatible
 definitions, the listener logs a warning with the table name and how to fix
 it.  Apply the migration and restart the workers.  See the
 [changelog](../changelog.md) for verification SQL and rollback instructions.
+If the concurrent lease index build fails, use the changelog's index
+verification query before rerunning it.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html
