@@ -1772,6 +1772,77 @@ for (const transform of [undefined, postgres.camel]) {
 }
 
 nodeTest(
+  "PostgresMessageQueue rolls back a blocked deferral before shutdown returns",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const deferring = Promise.withResolvers<void>();
+    const sql = postgres(dbUrl, {
+      max: 1,
+      debug(_connection, query) {
+        if (query.includes("RETURNING lease_until::text")) deferring.resolve();
+      },
+    });
+    const blocker = postgres(dbUrl);
+    const mq = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: tableName,
+      handlerTimeout: { seconds: 1 },
+    });
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    let listening: Promise<void> | undefined;
+    let blocking: Promise<void> | undefined;
+    try {
+      await mq.enqueue("blocked");
+      listening = mq.listen(() => {
+        entered.resolve();
+        return finish.promise;
+      }, {
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(12_000),
+        ]),
+      });
+      const stopped = listening.then(() => {
+        throw new Error("Listener stopped before attempting the deferral");
+      });
+      await Promise.race([entered.promise, stopped]);
+      blocking = blocker.begin(async (connection) => {
+        const tx = connection as unknown as postgres.Sql;
+        await tx`SELECT id FROM ${tx(tableName)} FOR UPDATE`;
+        locked.resolve();
+        await unlock.promise;
+      });
+      await Promise.race([locked.promise, blocking, stopped]);
+      await Promise.race([deferring.promise, stopped]);
+      controller.abort();
+      finish.resolve();
+      await listening;
+      unlock.resolve();
+      await blocking;
+
+      // With a one-connection pool this runs after any detached deferral.
+      const [{ leased }] = await sql<{ leased: boolean }[]>`
+        SELECT lease_token IS NOT NULL AS leased FROM ${sql(tableName)}
+      `;
+      strictEqual(leased, true, "the timed-out write must roll back");
+    } finally {
+      controller.abort();
+      finish.resolve();
+      unlock.resolve();
+      await Promise.allSettled([listening, blocking]);
+      await mq.drop();
+      await Promise.all([sql.end(), blocker.end()]);
+    }
+  },
+);
+
+nodeTest(
   "PostgresMessageQueue uses the current relation when listening again",
   { skip: dbUrl == null },
   async () => {

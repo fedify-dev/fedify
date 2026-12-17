@@ -283,6 +283,23 @@ export class PostgresMessageQueue implements MessageQueue {
       pending: false,
       running: undefined as Promise<void> | undefined,
     }));
+    const acknowledgments = new Set<Promise<void>>();
+    let closed = false;
+    const acknowledgeDeferred = (id: string, deferredUntil: string) => {
+      if (closed) return;
+      const acknowledgment = this.#acknowledgeDeferred(id, deferredUntil)
+        .catch((error) => {
+          logger.warn(
+            "Could not acknowledge a PostgreSQL queue handler that finished after its timeout for {tableName}: {error}",
+            { tableName: this.#tableName, error },
+          );
+        })
+        .finally(() => {
+          acknowledgments.delete(acknowledgment);
+        });
+      // Track the settled operation separately from the uncancellable handler.
+      acknowledgments.add(acknowledgment);
+    };
     const requestPoll = (trigger: string) => {
       if (signal?.aborted) return;
       for (const slot of slots) {
@@ -291,7 +308,7 @@ export class PostgresMessageQueue implements MessageQueue {
           try {
             while (slot.pending && !signal?.aborted) {
               slot.pending = false;
-              await this.#poll(relation, handler, signal);
+              await this.#poll(relation, handler, acknowledgeDeferred, signal);
             }
           } catch (error) {
             logger.error(
@@ -343,6 +360,8 @@ export class PostgresMessageQueue implements MessageQueue {
       clearInterval(interval);
       for (const timeout of timeouts) clearTimeout(timeout);
       await Promise.all(slots.map((slot) => slot.running));
+      closed = true;
+      await Promise.all(acknowledgments);
       try {
         await listen.unlisten();
       } catch (error) {
@@ -357,6 +376,7 @@ export class PostgresMessageQueue implements MessageQueue {
   async #poll(
     relation: string,
     handler: (message: unknown) => void | Promise<void>,
+    acknowledgeDeferred: (id: string, deferredUntil: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
     while (!signal?.aborted) {
@@ -382,7 +402,14 @@ export class PostgresMessageQueue implements MessageQueue {
       const claim = unordered ??
         await this.#claimOrdered(relation, token, signal);
       if (claim == null) return;
-      await this.#handleClaim(relation, claim, token, handler, signal);
+      await this.#handleClaim(
+        relation,
+        claim,
+        token,
+        handler,
+        acknowledgeDeferred,
+        signal,
+      );
     }
   }
 
@@ -455,46 +482,42 @@ export class PostgresMessageQueue implements MessageQueue {
     claim: Claim,
     token: string,
     handler: (message: unknown) => void | Promise<void>,
+    acknowledgeDeferred: (id: string, deferredUntil: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
     const [id, message, orderingKey] = claim;
     let renewal: ReturnType<typeof setTimeout> | undefined;
+    let renewing: Promise<void> | undefined;
     let finished = false;
     let lost = false;
+    const renew = async () => {
+      try {
+        const count = await this.#withLeaseWrite(async (tx) => {
+          if (finished) return 0;
+          if (orderingKey != null) {
+            await tx`SET LOCAL lock_timeout = '1s'`;
+            await tx`
+              SELECT pg_advisory_xact_lock(
+                hashtext(${relation}), hashtext(${orderingKey})
+              )
+            `;
+          }
+          if (finished) return 0;
+          const { count } = await this.#changeLease(tx, id, token, "renew");
+          return count;
+        });
+        if (!finished) lost = count === 0;
+      } catch (error) {
+        logger.warn(
+          "Could not renew a PostgreSQL queue lease for {tableName}: {error}",
+          { tableName: this.#tableName, error },
+        );
+      }
+      if (!finished && !lost) scheduleRenewal();
+    };
     const scheduleRenewal = () => {
-      renewal = setTimeout(async () => {
-        try {
-          const count = await this.#sql.begin(async (connection) => {
-            const tx = connection as unknown as QueueSql;
-            if (finished) return 0;
-            if (orderingKey != null) {
-              await tx`SET LOCAL lock_timeout = '1s'`;
-              await tx`
-                SELECT pg_advisory_xact_lock(
-                  hashtext(${relation}), hashtext(${orderingKey})
-                )
-              `;
-            }
-            if (finished) return 0;
-            const { count } = await this.#changeLease(
-              tx,
-              id,
-              token,
-              "renew",
-            );
-            return count;
-          });
-          if (!finished) lost = count === 0;
-        } catch (error) {
-          logger.warn(
-            "Could not renew a PostgreSQL queue lease for {tableName}: {error}",
-            {
-              tableName: this.#tableName,
-              error,
-            },
-          );
-        }
-        if (!finished && !lost) scheduleRenewal();
+      renewal = setTimeout(() => {
+        renewing = renew();
       }, LEASE_RENEWAL_MS);
     };
 
@@ -540,34 +563,41 @@ export class PostgresMessageQueue implements MessageQueue {
     } finally {
       finished = true;
       clearTimeout(renewal);
+      await renewing;
       if (!lost) {
-        const { deferredUntil } = await withTimeout(
-          this.#changeLease(this.#sql, id, token, completion),
-          LEASE_WRITE_TIMEOUT_MS,
-          "Message lease completion",
+        const { deferredUntil } = await this.#withLeaseWrite((tx) =>
+          this.#changeLease(tx, id, token, completion)
         );
         if (deferredUntil != null) {
           void pendingHandler?.then(
-            () => this.#acknowledgeDeferred(id, deferredUntil),
+            () => acknowledgeDeferred(id, deferredUntil),
             () => {},
-          ).catch((error) => {
-            logger.warn(
-              "Could not acknowledge a PostgreSQL queue handler that finished after its timeout for {tableName}: {error}",
-              { tableName: this.#tableName, error },
-            );
-          });
+          );
         }
       }
     }
   }
 
+  async #withLeaseWrite<T>(write: (tx: QueueSql) => Promise<T>): Promise<T> {
+    const { result } = await this.#sql.begin(async (connection) => {
+      const tx = connection as unknown as QueueSql;
+      // Let PostgreSQL abort a slow statement and wait for the transaction's
+      // outcome so a write cannot commit after its result was discarded.
+      await tx`SELECT set_config('statement_timeout', ${
+        String(LEASE_WRITE_TIMEOUT_MS)
+      }, true)`;
+      return { result: await write(tx) };
+    });
+    return result;
+  }
+
   async #acknowledgeDeferred(id: string, deferredUntil: string): Promise<void> {
-    const table = this.#sql(this.#tableName);
     // A deferral no longer holds an ordering key.  Only the exact, still
     // pending deferral may be acknowledged, before another worker can claim it.
     // Bind the deadline as text so the driver preserves its microseconds.
-    await withTimeout(
-      this.#sql`
+    await this.#withLeaseWrite(async (tx) => {
+      const table = tx(this.#tableName);
+      await tx`
         WITH locked AS MATERIALIZED (
           SELECT id, lease_until FROM ${table}
           WHERE id = ${id} AND lease_token IS NULL
@@ -577,10 +607,8 @@ export class PostgresMessageQueue implements MessageQueue {
         DELETE FROM ${table}
         WHERE id IN (SELECT id FROM locked WHERE lease_until > clock_timestamp())
           AND lease_token IS NULL
-      `,
-      LEASE_WRITE_TIMEOUT_MS,
-      "Deferred message acknowledgment",
-    );
+      `;
+    });
   }
 
   async #changeLease(
