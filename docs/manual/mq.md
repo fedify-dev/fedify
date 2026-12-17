@@ -262,9 +262,16 @@ its handler settles.  Lease renewal is still required for ordering across
 workers.
 
 Update *@fedify/fedify* and *@fedify/postgres* together when using
-[`ParallelMessageQueue`](#parallel-message-processing).  Workers use
-connections for short database operations and release them during handler
-execution.  The queue also uses a connection for PostgreSQL notifications.
+[`ParallelMessageQueue`](#parallel-message-processing).  Pass the
+`PostgresMessageQueue` directly to `ParallelMessageQueue`.  Apply any
+custom decorator outside the resulting parallel queue.  If the decorator wraps
+a handler, have it return the handler's result.  A decorator between
+them that forwards only public queue methods uses the generic parallel
+scheduler, which can acknowledge a job before the handler finishes.
+
+Workers use connections for short database operations and release them during
+handler execution.  The queue also uses a connection for PostgreSQL
+notifications.
 
 #### Upgrading existing PostgreSQL queues
 

@@ -60,6 +60,9 @@ columns in addition to existing queue permissions.
 
 For the migration SQL, verification steps, and rollback procedure, see
 the [Fedify changelog].  Upgrade *@fedify/fedify* and *@fedify/postgres*
-together when using `ParallelMessageQueue`.
+together when using `ParallelMessageQueue` and pass the
+`PostgresMessageQueue` directly to it.  Place custom decorators outside
+the resulting parallel queue.  If a decorator wraps a handler, have it
+return the handler's result.
 
 [Fedify changelog]: https://fedify.dev/changelog

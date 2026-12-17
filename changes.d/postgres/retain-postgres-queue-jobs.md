@@ -43,8 +43,12 @@ links:
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*
-    together.  An older core can acknowledge jobs before their handlers
-    finish.
+    together and pass the `PostgresMessageQueue` directly to
+    `ParallelMessageQueue`.  Wrap the resulting parallel queue if you need
+    a custom decorator.  If it wraps the handler, have it return the handler's
+    result.  An older core or a decorator that forwards only
+    public queue methods between the two queues can acknowledge a job after
+    scheduling the handler, before it finishes.
 
     When `initialized` is omitted or `false`, start one upgraded process to
     apply the schema upgrade, then start the remaining consumers.  Automatic

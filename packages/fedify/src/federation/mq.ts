@@ -272,6 +272,12 @@ type ParallelConsumer = MessageQueue & {
  * Set the PostgreSQL option `handlerTimeout: { seconds: 0 }` to keep the slot
  * occupied until the handler settles.
  *
+ * Pass `PostgresMessageQueue` directly to this wrapper for completion-aware
+ * acknowledgment.  Put custom decorators outside the parallel queue and
+ * return the handler's result if a decorator wraps it.
+ * A decorator between these two queues that forwards only public methods
+ * uses the generic scheduler, which can acknowledge before the handler ends.
+ *
  * Actually, it's rather a decorator than a queue itself.
  *
  * Note that the workers do not run in truly parallel, in the sense that they
