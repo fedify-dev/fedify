@@ -23718,7 +23718,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         ) {
           const prop = this._cachedJsonLd[
             \\"assertionMethod\\"];
-          const doc = Array.isArray(prop) ? prop.filter((entry) => entry != null)[
+          const doc = Array.isArray(prop) ? prop.flat(Infinity).filter((entry) => entry != null)[
                 getAssertionMethodJsonLdIndex(this, 0)] : prop;
           if (doc != null && typeof doc === \\"object\\" && \\"@context\\" in doc) {
             try {
@@ -23799,7 +23799,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           );
         }
         const vs = this.#_4EHQFWZSz1k1d4LmPrQiMba2GbP3_assertionMethod;
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
@@ -23827,7 +23827,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           ) {
             const prop = this._cachedJsonLd[
               \\"assertionMethod\\"];
-            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.flat(Infinity).filter((entry) => entry != null))[
                   getAssertionMethodJsonLdIndex(this, i)] : prop;
             if (obj != null && typeof obj === \\"object\\" && \\"@context\\" in obj) {
               try {
@@ -42895,7 +42895,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         ) {
           const prop = this._cachedJsonLd[
             \\"assertionMethod\\"];
-          const doc = Array.isArray(prop) ? prop.filter((entry) => entry != null)[
+          const doc = Array.isArray(prop) ? prop.flat(Infinity).filter((entry) => entry != null)[
                 getAssertionMethodJsonLdIndex(this, 0)] : prop;
           if (doc != null && typeof doc === \\"object\\" && \\"@context\\" in doc) {
             try {
@@ -42976,7 +42976,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           );
         }
         const vs = this.#_4EHQFWZSz1k1d4LmPrQiMba2GbP3_assertionMethod;
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
@@ -43004,7 +43004,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           ) {
             const prop = this._cachedJsonLd[
               \\"assertionMethod\\"];
-            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.flat(Infinity).filter((entry) => entry != null))[
                   getAssertionMethodJsonLdIndex(this, i)] : prop;
             if (obj != null && typeof obj === \\"object\\" && \\"@context\\" in obj) {
               try {
@@ -57136,7 +57136,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         ) {
           const prop = this._cachedJsonLd[
             \\"assertionMethod\\"];
-          const doc = Array.isArray(prop) ? prop.filter((entry) => entry != null)[
+          const doc = Array.isArray(prop) ? prop.flat(Infinity).filter((entry) => entry != null)[
                 getAssertionMethodJsonLdIndex(this, 0)] : prop;
           if (doc != null && typeof doc === \\"object\\" && \\"@context\\" in doc) {
             try {
@@ -57217,7 +57217,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           );
         }
         const vs = this.#_4EHQFWZSz1k1d4LmPrQiMba2GbP3_assertionMethod;
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
@@ -57245,7 +57245,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           ) {
             const prop = this._cachedJsonLd[
               \\"assertionMethod\\"];
-            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.flat(Infinity).filter((entry) => entry != null))[
                   getAssertionMethodJsonLdIndex(this, i)] : prop;
             if (obj != null && typeof obj === \\"object\\" && \\"@context\\" in obj) {
               try {
@@ -64454,7 +64454,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         ) {
           const prop = this._cachedJsonLd[
             \\"assertionMethod\\"];
-          const doc = Array.isArray(prop) ? prop.filter((entry) => entry != null)[
+          const doc = Array.isArray(prop) ? prop.flat(Infinity).filter((entry) => entry != null)[
                 getAssertionMethodJsonLdIndex(this, 0)] : prop;
           if (doc != null && typeof doc === \\"object\\" && \\"@context\\" in doc) {
             try {
@@ -64535,7 +64535,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           );
         }
         const vs = this.#_4EHQFWZSz1k1d4LmPrQiMba2GbP3_assertionMethod;
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
@@ -64563,7 +64563,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           ) {
             const prop = this._cachedJsonLd[
               \\"assertionMethod\\"];
-            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.flat(Infinity).filter((entry) => entry != null))[
                   getAssertionMethodJsonLdIndex(this, i)] : prop;
             if (obj != null && typeof obj === \\"object\\" && \\"@context\\" in obj) {
               try {
@@ -77382,7 +77382,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         ) {
           const prop = this._cachedJsonLd[
             \\"assertionMethod\\"];
-          const doc = Array.isArray(prop) ? prop.filter((entry) => entry != null)[
+          const doc = Array.isArray(prop) ? prop.flat(Infinity).filter((entry) => entry != null)[
                 getAssertionMethodJsonLdIndex(this, 0)] : prop;
           if (doc != null && typeof doc === \\"object\\" && \\"@context\\" in doc) {
             try {
@@ -77463,7 +77463,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           );
         }
         const vs = this.#_4EHQFWZSz1k1d4LmPrQiMba2GbP3_assertionMethod;
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;
         for (let i = 0; i < vs.length; i++) {
           let v = vs[i];
@@ -77491,7 +77491,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           ) {
             const prop = this._cachedJsonLd[
               \\"assertionMethod\\"];
-            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            const obj = Array.isArray(prop) ? (assertionMethodSource ??= prop.flat(Infinity).filter((entry) => entry != null))[
                   getAssertionMethodJsonLdIndex(this, i)] : prop;
             if (obj != null && typeof obj === \\"object\\" && \\"@context\\" in obj) {
               try {

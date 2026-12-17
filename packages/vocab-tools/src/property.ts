@@ -31,6 +31,8 @@ async function* generateProperty(
 ): AsyncIterable<string> {
   const offsetAssertionMethod = decodeActorKeys &&
     isActorAssertionMethod(type.uri, property);
+  const normalizeAssertionMethodSource =
+    "prop.flat(Infinity).filter((entry) => entry != null)";
   const override = emitOverride(type.uri, types, property);
   const doc = `\n/** ${property.description.replaceAll("\n", "\n * ")}\n */\n`;
   if (areAllScalarTypes(property.range, types)) {
@@ -255,7 +257,7 @@ async function* generateProperty(
             ${JSON.stringify(property.compactName)}];
           const doc = Array.isArray(prop) ? ${
           offsetAssertionMethod
-            ? `prop.filter((entry) => entry != null)[
+            ? `${normalizeAssertionMethodSource}[
                 getAssertionMethodJsonLdIndex(this, 0)]`
             : "prop[0]"
         } : prop;
@@ -340,7 +342,7 @@ async function* generateProperty(
         const vs = this.${await getFieldName(property.uri)};${
         offsetAssertionMethod
           ? `
-        // Match the sequence after JSON-LD expansion drops null entries.
+        // Match the sequence after JSON-LD expansion flattens arrays and drops nulls.
         let assertionMethodSource: unknown[] | undefined;`
           : ""
       }
@@ -374,7 +376,7 @@ async function* generateProperty(
               ${JSON.stringify(property.compactName)}];
             const obj = Array.isArray(prop) ? ${
           offsetAssertionMethod
-            ? `(assertionMethodSource ??= prop.filter((entry) => entry != null))[
+            ? `(assertionMethodSource ??= ${normalizeAssertionMethodSource})[
                   getAssertionMethodJsonLdIndex(this, i)]`
             : "prop[i]"
         } : prop;

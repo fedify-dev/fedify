@@ -857,6 +857,9 @@ test("actors preserve unsupported inline keys in the original JSON-LD", async ()
         [null, unsupported, supported],
         [supported, null, unsupported],
         [unsupported, null, supported],
+        [[], unsupported, supported],
+        [[null, unsupported], [[supported]]],
+        [[[supported]], [], [unsupported, null]],
       ]
     ) {
       const input = {
