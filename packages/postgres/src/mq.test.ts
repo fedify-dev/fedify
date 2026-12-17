@@ -147,6 +147,33 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
 });
 
 nodeTest(
+  "PostgresMessageQueue rolls back a partially inserted unkeyed batch",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    const queue = new PostgresMessageQueue(sql, { tableName });
+    try {
+      await queue.initialize();
+      await sql`
+        ALTER TABLE ${sql(tableName)}
+        ADD CHECK (message::jsonb <> '"rejected"'::jsonb)
+      `;
+      await rejects(queue.enqueueMany(["first", "rejected"]), {
+        code: "23514",
+      });
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+      await queue.enqueueMany(["first", "second"]);
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 2);
+    } finally {
+      await queue.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
   "PostgresMessageQueue keeps successful enqueues when NOTIFY fails",
   { skip: dbUrl == null },
   async () => {

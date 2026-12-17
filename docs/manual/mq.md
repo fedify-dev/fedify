@@ -240,7 +240,10 @@ removes the job.  Fedify catches inbox listener errors and handles them
 through its inbox retry policy.  When that policy gives up, the queue
 handler returns and PostgreSQL acknowledges the job.  If a notification
 fails after an enqueue has stored the job, workers can still find it by
-polling.
+polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch in one
+transaction.  Fedify fans out deliveries with ordering keys by enqueueing
+each destination separately.  If only some of those enqueues succeed,
+retrying the fanout can enqueue deliveries to those inboxes again.
 
 Same-key exclusion applies while workers can see a live lease.  If renewal
 fails and the lease expires, another worker can start a job with that key

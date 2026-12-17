@@ -237,15 +237,23 @@ export class PostgresMessageQueue implements MessageQueue {
     } else {
       logger.debug("Enqueuing messages...", { messages, orderingKey });
     }
-    for (const message of messages) {
-      await this.#sql`
-        INSERT INTO ${this.#sql(this.#tableName)} (message, delay, ordering_key)
-        VALUES (
-          ${this.#json(message)},
-          ${delay.toString()},
-          ${orderingKey}
-        );
-      `;
+    const insert = async (sql: QueueSql) => {
+      for (const message of messages) {
+        await sql`
+          INSERT INTO ${sql(this.#tableName)} (message, delay, ordering_key)
+          VALUES (
+            ${this.#json(message)},
+            ${delay.toString()},
+            ${orderingKey}
+          );
+        `;
+      }
+    };
+    if (orderingKey == null) {
+      await this.#sql.begin((tx) => insert(tx as unknown as QueueSql));
+    } else {
+      // Keep distinct transaction timestamps for jobs that share a key.
+      await insert(this.#sql);
     }
     logger.debug("Enqueued messages.", { messages, orderingKey });
     await this.#notify(delay);
