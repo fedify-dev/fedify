@@ -4,7 +4,7 @@ description: Set up mise and install dependencies
 runs:
   using: composite
   steps:
-  - uses: jdx/mise-action@v4
+  - uses: jdx/mise-action@v5
     with:
       version: 2026.6.12
   - run: mise run install
