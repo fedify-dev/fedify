@@ -13,6 +13,9 @@ links:
     the 60-second wait before retry and the queue listener is still running.
     Shutdown drains writes already in progress.  A handler that finishes after
     `listen()` returns leaves its job eligible for retry.
+    If a handler can exhaust the queue's connection pool with long-running
+    transactions, give it a separate pool.  A poll already waiting for a
+    connection can still delay shutdown after the handler times out.
     Another ready job with the same ordering
     key can run during that wait.  If a timed-out handler is still running
     when the queue retries the job, both attempts may produce side effects.
@@ -33,6 +36,10 @@ links:
     PostgreSQL stores an unkeyed `enqueueMany()` batch in one transaction.
     Fedify enqueues ordered fanout deliveries individually.  If only some
     destinations are queued, retrying the fanout can repeat those deliveries.
+    If the database commits a replacement job but the connection drops before
+    the worker learns the result, the original job and its replacement can
+    both run.  Fedify stores the replacement and acknowledges the original
+    in separate operations.
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*

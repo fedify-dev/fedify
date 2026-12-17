@@ -234,6 +234,11 @@ expires normally.  A handler that finishes after `listen()` returns leaves
 its job eligible for retry.  Once the queue defers a failed or timed-out job,
 other ready jobs with the same ordering key can run.
 
+Use a separate PostgreSQL connection pool for application handlers that can
+hold long-running transactions.  If a handler exhausts the queue's pool,
+a worker waiting for a connection to poll can delay listener shutdown,
+even after that handler times out.
+
 If an error keeps escaping the queue handler, its job and payload stay in
 the queue and can be retried until the cause is corrected or an operator
 removes the job.  Fedify catches inbox listener errors and handles them
@@ -244,6 +249,10 @@ polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch in one
 transaction.  Fedify fans out deliveries with ordering keys by enqueueing
 each destination separately.  If only some of those enqueues succeed,
 retrying the fanout can enqueue deliveries to those inboxes again.
+
+Fedify stores a retry job and acknowledges the original in separate
+operations.  If a connection drops after the retry job is stored but
+before the worker receives the result, both jobs can run.
 
 Same-key exclusion applies while workers can see a live lease.  If renewal
 fails and the lease expires, another worker can start a job with that key
