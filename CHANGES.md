@@ -43,6 +43,12 @@ To be released.
     the 60-second wait before retry.  Another ready job with the same ordering
     key can run during that wait.  If a timed-out handler is still running
     when the queue retries the job, both attempts may produce side effects.
+    A timeout frees a worker slot even if the handler is still running, so
+    `ParallelMessageQueue` may run more handlers than configured
+    workers.  Set `handlerTimeout` to zero to hold a slot until its handler
+    settles.  If a worker cannot renew its lease, another worker can start
+    processing the same key after the lease expires, even when the handler
+    timeout is disabled.
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*
@@ -51,9 +57,10 @@ To be released.
 
     When `initialized` is omitted or `false`, start one upgraded process to
     apply the schema upgrade, then start the remaining consumers.  Automatic
-    setup requires permission to create a table in the schema or ownership of
-    the existing table.  If workers use a role without DDL permissions, have
-    the table owner complete the manual migration and set `initialized: true`.
+    setup requires `CREATE` permission on the schema for a new table.  For an
+    existing table, run automatic setup as its owner so it can run
+    `ALTER TABLE`. If workers use a role without DDL permissions, have the
+    table owner complete the manual migration and set `initialized: true`.
 
     With `initialized: true`, have the table owner run the following before
     starting upgraded consumers.  The example uses the default
@@ -115,7 +122,9 @@ To be released.
 
     Preserve the existing `SELECT`, `INSERT`, and `DELETE` permissions.
     If row-level security is enabled, allow workers to read and update jobs
-    and delete acknowledged jobs.  A LogTape warning identifies the table,
+    and delete acknowledged jobs.  Workers sharing an ordering key must be
+    able to read all jobs with that key for leases to prevent concurrent
+    processing.  A LogTape warning identifies the table,
     affected columns, and next steps when a schema mismatch blocks consumer
     startup.  Apply the schema changes and restart the workers.
 

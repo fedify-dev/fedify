@@ -227,14 +227,21 @@ expires.  A job can run more than once, for example if its handler produces
 side effects before the worker can acknowledge it.  Design handlers to
 tolerate repeated delivery.  After a timeout the queue waits 60 seconds
 before offering the job again.  A handler that succeeds during that delay
-can still acknowledge it.  Failed and timed-out jobs release their ordering
-keys so other ready jobs with the same key can run.
+can still acknowledge it while the queue listener is running.  Shutdown
+waits for writes already in progress.  A handler that finishes after
+`listen()` returns leaves its job eligible for retry.  Failed and timed-out
+jobs release their ordering keys so other ready jobs with the same key can run.
+
+If a handler keeps throwing, its job and payload stay in the queue and can
+be retried until the cause is corrected or an operator removes the job.
+Monitor recurring handler errors when operating the queue.
 
 Same-key exclusion applies while workers can see a live lease.  If renewal
 fails and the lease expires, another worker can start a job with that key
-while the previous handler is still running.  Disabling `handlerTimeout`
-keeps a local worker slot occupied until its handler settles.  Lease renewal
-is still required for ordering across workers.
+while the previous handler is still running.  Set
+`handlerTimeout: { seconds: 0 }` to keep a local worker slot occupied until
+its handler settles.  Lease renewal is still required for ordering across
+workers.
 
 Update *@fedify/fedify* and *@fedify/postgres* together when using
 [`ParallelMessageQueue`](#parallel-message-processing).  Workers use
@@ -246,6 +253,10 @@ execution.  The queue also uses a connection for PostgreSQL notifications.
 Stop all consumers that share a queue table before upgrading.  By default,
 Fedify adds the lease columns during initialization.  Start one upgraded
 process to complete the change, then start the remaining consumers.
+The first upgraded producer can also trigger initialization on enqueue.
+Automatic index creation can block writes, so pause producers during
+automatic setup or use the manual migration and concurrent index build
+described in the [changelog](../changelog.md).
 
 If you use `initialized: true`, have the table owner apply this SQL before
 starting upgraded workers.  Replace `public.fedify_message_v2` with your
@@ -260,7 +271,12 @@ ALTER TABLE "public"."fedify_message_v2"
 Both columns must allow `NULL` and have no defaults or generation expressions.
 The worker role needs `SELECT` and `UPDATE` privileges on the lease columns,
 in addition to its existing queue permissions.  With row-level security,
-workers sharing an ordering key need visibility into all jobs with that key.
+check that each worker's `UPDATE` policy for claiming jobs covers the same
+jobs as its `DELETE` policy for acknowledging them.  Keep existing deletion
+restrictions and narrow the claim policy if needed.  A worker that can claim
+a job it cannot delete can run its handler and leave the job eligible for
+retry.  Workers sharing an ordering key also need visibility into all jobs
+with that key.
 When a manually managed table is missing the columns or has incompatible
 definitions, the listener logs a warning with the table name and how to fix
 it.  Apply the migration and restart the workers.  See the
@@ -697,7 +713,8 @@ const federation = createFederation<void>({
 With `PostgresMessageQueue`, a timeout frees the worker slot even if its
 handler is still running.  A subsequent handler can start in that slot, so
 the total number of running handlers can exceed the configured worker count.
-Set `handlerTimeout` to zero if each slot must wait for its handler to settle.
+Set `handlerTimeout: { seconds: 0 }` if each slot must wait for its handler to
+settle.
 
 > [!NOTE]
 > The workers do not run in truly parallel, in the sense that they are not

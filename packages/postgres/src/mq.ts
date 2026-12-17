@@ -126,10 +126,12 @@ export interface PostgresMessageQueueOptions {
    * treated as an error and the poll loop moves on to the next message,
    * preventing a single hung handler from permanently blocking the queue.
    * A timed-out handler can still acknowledge its job if it succeeds within
-   * 60 seconds of deferral, before the queue can offer the job again.
+   * 60 seconds of deferral and before the listener stops accepting writes.
+   * Once `listen()` returns, any pending timed-out handler leaves its job
+   * eligible for retry.
    * A timeout frees the worker slot while the original handler can still run.
    *
-   * Set to zero to disable the timeout (not recommended in production).
+   * Use `{ seconds: 0 }` to disable the timeout (not recommended in production).
    *
    * 60 seconds by default.
    * @default `{ seconds: 60 }`
