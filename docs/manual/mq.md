@@ -232,9 +232,13 @@ waits for writes already in progress.  A handler that finishes after
 `listen()` returns leaves its job eligible for retry.  Failed and timed-out
 jobs release their ordering keys so other ready jobs with the same key can run.
 
-If a handler keeps throwing, its job and payload stay in the queue and can
-be retried until the cause is corrected or an operator removes the job.
-Monitor recurring handler errors when operating the queue.
+If an error keeps escaping the queue handler, its job and payload stay in
+the queue and can be retried until the cause is corrected or an operator
+removes the job.  Fedify catches inbox listener errors and handles them
+through its inbox retry policy.  When that policy gives up, the queue
+handler returns and PostgreSQL acknowledges the job.  If a notification
+fails after an enqueue has stored the job, workers can still find it by
+polling.
 
 Same-key exclusion applies while workers can see a live lease.  If renewal
 fails and the lease expires, another worker can start a job with that key
@@ -258,9 +262,12 @@ Automatic index creation can block writes, so pause producers during
 automatic setup or use the manual migration and concurrent index build
 described in the [changelog](../changelog.md).
 
-If you use `initialized: true`, have the table owner apply this SQL before
-starting upgraded workers.  Replace `public.fedify_message_v2` with your
-actual schema and queue table.
+For the manual migration, set `initialized: true` on every upgraded queue
+instance sharing the table, including producers.  This keeps a producer's
+first enqueue from building a second index under the automatic name.
+Have the table owner apply this SQL before starting
+upgraded workers.  Replace `public.fedify_message_v2` with your actual schema
+and queue table.
 
 ~~~~ sql
 ALTER TABLE "public"."fedify_message_v2"
@@ -276,7 +283,9 @@ jobs as its `DELETE` policy for acknowledging them.  Keep existing deletion
 restrictions and narrow the claim policy if needed.  A worker that can claim
 a job it cannot delete can run its handler and leave the job eligible for
 retry.  Workers sharing an ordering key also need visibility into all jobs
-with that key.
+with that key.  When worker roles must keep their jobs private from one
+another, give each visibility group its own queue table.  If you need to
+order work across those groups, coordinate that ordering in the application.
 When a manually managed table is missing the columns or has incompatible
 definitions, the listener logs a warning with the table name and how to fix
 it.  Apply the migration and restart the workers.  See the
@@ -896,16 +905,21 @@ in a specific order.  For example, when a post is created and quickly deleted,
 the `Delete` activity might arrive before the `Create` activity, resulting in
 “zombie posts” that should have been deleted.
 
-To address this, you can use the `~MessageQueueEnqueueOptions.orderingKey`
-option when enqueuing messages.  Messages with the same ordering key are
-guaranteed to be processed in the order they were enqueued.  Messages without
-an ordering key or with different ordering keys can be processed in parallel.
+Use `~MessageQueueEnqueueOptions.orderingKey` to group related messages.
+The guarantees depend on the backend and on how it handles retries.  In
+PostgreSQL, workers that can see a live lease exclude concurrent claims for
+its key.  After a lease expires, another worker can start same-key work
+while the previous handler is still running.  If a job fails and is
+deferred, later ready jobs with the same key can run before its next
+attempt.  Use application-level sequencing when the order of effects must
+hold through failures or across visibility groups.  Messages without an
+ordering key or with different ordering keys can be processed in parallel.
 
 ~~~~ typescript twoslash
 import type { KvStore, MessageQueue } from "@fedify/fedify";
 declare const queue: MessageQueue;
 // ---cut-before---
-// These messages will be processed in order (1, 2, 3)
+// Group these operations under the same ordering key
 await queue.enqueue({ action: "create", noteId: "123" }, { orderingKey: "note:123" });
 await queue.enqueue({ action: "update", noteId: "123" }, { orderingKey: "note:123" });
 await queue.enqueue({ action: "delete", noteId: "123" }, { orderingKey: "note:123" });
@@ -930,13 +944,9 @@ The following implementations support ordering keys:
 | `WorkersMessageQueue`    | Yes[^2]              |
 
 > [!NOTE]
-> When using `ParallelMessageQueue`, the ordering guarantee is preserved
-> only if the underlying queue delivers messages in wrapper format with the
-> ordering key embedded (currently `DenoKvMessageQueue` and
-> `WorkersMessageQueue`).  For other implementations, ordering is handled
-> internally by the queue itself, not by `ParallelMessageQueue`.
-> Messages with the same ordering key will never be processed concurrently,
-> ensuring sequential processing within each key.
+> `ParallelMessageQueue` uses embedded keys to sequence messages from
+> `DenoKvMessageQueue` and `WorkersMessageQueue`.  Other backends, including
+> PostgreSQL, handle ordering internally under their own guarantees.
 
 [^1]: `AmqpMessageQueue` requires the [`rabbitmq_consistent_hash_exchange`]
       plugin to be enabled on the RabbitMQ server.  This is a Tier 1 plugin that

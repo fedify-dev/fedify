@@ -14,13 +14,13 @@ export interface MessageQueueEnqueueOptions {
   readonly delay?: Temporal.Duration;
 
   /**
-   * An optional key that ensures messages with the same ordering key are
-   * processed sequentially (one at a time).  Messages with different ordering
-   * keys (or no ordering key) may be processed in parallel.
+   * An optional key for grouping messages for sequential processing.
+   * The queue implementation defines the ordering guarantees, including
+   * what happens when work is retried or a lease expires.  Messages with
+   * different ordering keys (or no ordering key) may be processed in parallel.
    *
-   * This is useful for ensuring that related messages are processed in order,
-   * such as ensuring that a `Delete` activity is processed after a `Create`
-   * activity for the same object.
+   * Use it to group related messages, such as `Create` and `Delete`
+   * activities for the same object.
    *
    * @since 2.0.0
    */

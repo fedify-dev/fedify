@@ -23,9 +23,13 @@ links:
     start processing the same key after the lease expires, even when the
     handler timeout is disabled.
 
-    A job whose handler keeps throwing remains in the queue with its payload.
-    Monitor recurring handler failures.  The job can keep retrying until the
-    cause is corrected or an operator removes it.
+    A job whose error keeps escaping the queue handler remains in the queue
+    with its payload.  Monitor recurring handler failures.  The job can keep
+    retrying until the cause is corrected or an operator removes it.  Fedify
+    handles inbox listener errors through its inbox retry policy.  When that
+    policy gives up, the queue handler returns and the job is acknowledged.
+    An enqueue that has stored a job succeeds even if its wake-up notification
+    fails.  Workers discover the stored job by polling.
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*
@@ -36,13 +40,14 @@ links:
     apply the schema upgrade, then start the remaining consumers.  Automatic
     setup requires `CREATE` permission on the schema for a new table.  For an
     existing table, run automatic setup as its owner so it can run
-    `ALTER TABLE`. If workers use a role without DDL permissions, have the
-    table owner complete the manual migration and set `initialized: true`.
+    `ALTER TABLE`.  Use the manual migration for processes that cannot run DDL.
 
-    With `initialized: true`, have the table owner run the following before
-    starting upgraded consumers.  The example uses the default
-    `fedify_message_v2` table in the `public` schema.  Substitute the actual
-    schema and table for your deployment.
+    For manual migration, set `initialized: true` on every upgraded queue
+    instance sharing the table, including producers.  Automatic setup uses a
+    different index name and would build a second index.  Have the table owner
+    run the following before starting upgraded consumers.  The example uses the
+    default `fedify_message_v2` table in the `public` schema.  Substitute the
+    actual schema and table for your deployment.
 
     ~~~~ sql
     BEGIN;
@@ -111,7 +116,9 @@ links:
     job it cannot delete can perform the work and leave the job eligible for
     retry.  Workers sharing an ordering key must be
     able to read all jobs with that key for leases to prevent concurrent
-    processing.  A LogTape warning identifies the table,
+    processing.  Give worker roles that must keep payloads private separate
+    queue tables.  Coordinate ordering in the application if it must span
+    those tables.  A LogTape warning identifies the table,
     affected columns, and next steps when a schema mismatch blocks consumer
     startup.  Apply the schema changes and restart the workers.
 

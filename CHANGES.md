@@ -40,15 +40,22 @@ To be released.
     idempotent handlers where repeated effects matter.  [[#1459], [#1487]]
 
     A timed-out handler can still acknowledge its job if it succeeds during
-    the 60-second wait before retry.  Another ready job with the same ordering
+    the 60-second wait before retry and the queue listener is still running.
+    Shutdown drains writes already in progress.  A handler that finishes after
+    `listen()` returns leaves its job eligible for retry.
+    Another ready job with the same ordering
     key can run during that wait.  If a timed-out handler is still running
     when the queue retries the job, both attempts may produce side effects.
     A timeout frees a worker slot even if the handler is still running, so
     `ParallelMessageQueue` may run more handlers than configured
-    workers.  Set `handlerTimeout` to zero to hold a slot until its handler
-    settles.  If a worker cannot renew its lease, another worker can start
-    processing the same key after the lease expires, even when the handler
-    timeout is disabled.
+    workers.  Set `handlerTimeout: { seconds: 0 }` to hold a slot until its
+    handler settles.  If a worker cannot renew its lease, another worker can
+    start processing the same key after the lease expires, even when the
+    handler timeout is disabled.
+
+    A job whose handler keeps throwing remains in the queue with its payload.
+    Monitor recurring handler failures.  The job can keep retrying until the
+    cause is corrected or an operator removes it.
 
     Stop all consumers that share each queue table before upgrading.  If you
     use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*
@@ -99,7 +106,12 @@ To be released.
     correct incompatible definitions before starting the consumers.
 
     Automatic setup builds a partial index for checking ordering keys with
-    active leases.  If you manage the schema manually and use ordering keys,
+    active leases.  This automatic index build can block producer writes,
+    including writes from older processes.  Starting an upgraded producer
+    first can trigger the build during enqueue.  Pause producers for automatic
+    setup, or use `initialized: true` and run the column migration and the
+    concurrent index build separately.  If you manage the schema manually and
+    use ordering keys,
     create the index after the column migration.  Run this statement outside
     a transaction block.
 
@@ -121,8 +133,13 @@ To be released.
     ~~~~
 
     Preserve the existing `SELECT`, `INSERT`, and `DELETE` permissions.
-    If row-level security is enabled, allow workers to read and update jobs
-    and delete acknowledged jobs.  Workers sharing an ordering key must be
+    If row-level security is enabled, check that each worker's `UPDATE`
+    policy covers the same jobs as its `DELETE` policy before starting upgraded
+    consumers.  Keep existing deletion restrictions and narrow the claim
+    policy if needed.  Claiming a job is an
+    `UPDATE`, and acknowledging it is a `DELETE`.  A worker that can claim a
+    job it cannot delete can perform the work and leave the job eligible for
+    retry.  Workers sharing an ordering key must be
     able to read all jobs with that key for leases to prevent concurrent
     processing.  A LogTape warning identifies the table,
     affected columns, and next steps when a schema mismatch blocks consumer
