@@ -127,6 +127,7 @@ export interface PostgresMessageQueueOptions {
    * preventing a single hung handler from permanently blocking the queue.
    * A timed-out handler can still acknowledge its job if it succeeds within
    * 60 seconds of deferral, before the queue can offer the job again.
+   * A timeout frees the worker slot while the original handler can still run.
    *
    * Set to zero to disable the timeout (not recommended in production).
    *

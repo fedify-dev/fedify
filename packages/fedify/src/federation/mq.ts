@@ -267,6 +267,11 @@ type ParallelConsumer = MessageQueue & {
  * {@link MessageQueue}, and processes messages in parallel up to a certain
  * number of workers.
  *
+ * With `PostgresMessageQueue`, a handler timeout frees its worker slot while
+ * the handler can still be running.  A new handler can start in that slot.
+ * Set the PostgreSQL `handlerTimeout` to zero to keep the slot occupied until
+ * the handler settles.
+ *
  * Actually, it's rather a decorator than a queue itself.
  *
  * Note that the workers do not run in truly parallel, in the sense that they
@@ -285,8 +290,10 @@ type ParallelConsumer = MessageQueue & {
  * `ParallelMessageQueue`, so ordering guarantees are handled by those
  * implementations directly rather than at the `ParallelMessageQueue` level.
  *
- * Messages with the same ordering key will never be processed concurrently
- * by different workers, ensuring sequential processing within each key.
+ * Ordering within a key depends on the underlying queue.  PostgreSQL
+ * excludes concurrent claims for a key while the workers can see its active
+ * lease.  If the lease expires, another worker can start while the previous
+ * handler is still running.
  * Messages with different ordering keys (or no ordering key) can still be
  * processed in parallel.
  *

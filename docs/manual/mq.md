@@ -230,6 +230,12 @@ before offering the job again.  A handler that succeeds during that delay
 can still acknowledge it.  Failed and timed-out jobs release their ordering
 keys so other ready jobs with the same key can run.
 
+Same-key exclusion applies while workers can see a live lease.  If renewal
+fails and the lease expires, another worker can start a job with that key
+while the previous handler is still running.  Disabling `handlerTimeout`
+keeps a local worker slot occupied until its handler settles.  Lease renewal
+is still required for ordering across workers.
+
 Update *@fedify/fedify* and *@fedify/postgres* together when using
 [`ParallelMessageQueue`](#parallel-message-processing).  Workers use
 connections for short database operations and release them during handler
@@ -253,11 +259,12 @@ ALTER TABLE "public"."fedify_message_v2"
 
 Both columns must allow `NULL` and have no defaults or generation expressions.
 The worker role needs `SELECT` and `UPDATE` privileges on the lease columns,
-in addition to its existing queue permissions.  When a manually managed table
-is missing the columns or has incompatible definitions, the listener logs a
-warning with the table name and how to fix it.  Apply the migration and restart
-the workers.  See the [changelog](../changelog.md) for verification SQL and
-rollback instructions.
+in addition to its existing queue permissions.  With row-level security,
+workers sharing an ordering key need visibility into all jobs with that key.
+When a manually managed table is missing the columns or has incompatible
+definitions, the listener logs a warning with the table name and how to fix
+it.  Apply the migration and restart the workers.  See the
+[changelog](../changelog.md) for verification SQL and rollback instructions.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html
@@ -686,6 +693,11 @@ const federation = createFederation<void>({
   // ---cut-end---
 });
 ~~~~
+
+With `PostgresMessageQueue`, a timeout frees the worker slot even if its
+handler is still running.  A subsequent handler can start in that slot, so
+the total number of running handlers can exceed the configured worker count.
+Set `handlerTimeout` to zero if each slot must wait for its handler to settle.
 
 > [!NOTE]
 > The workers do not run in truly parallel, in the sense that they are not
