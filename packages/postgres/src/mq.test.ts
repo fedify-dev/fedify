@@ -1781,11 +1781,14 @@ for (const transform of [undefined, postgres.camel]) {
 
 nodeTest(
   "PostgresMessageQueue rolls back a blocked deferral before shutdown returns",
-  { skip: dbUrl == null },
+  { skip: dbUrl == null, concurrency: false },
   async () => {
     if (dbUrl == null) return;
     const tableName = getRandomKey("message");
     const deferring = Promise.withResolvers<void>();
+    const handlerTimeoutMs = 1234;
+    const timeoutReady = Promise.withResolvers<() => void>();
+    const originalSetTimeout = globalThis.setTimeout;
     const sql = postgres(dbUrl, {
       max: 1,
       debug(_connection, query) {
@@ -1796,10 +1799,9 @@ nodeTest(
     const mq = new PostgresMessageQueue(sql, {
       tableName,
       channelName: tableName,
-      handlerTimeout: { seconds: 1 },
+      handlerTimeout: { milliseconds: handlerTimeoutMs },
     });
     const controller = new AbortController();
-    const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const locked = Promise.withResolvers<void>();
     const unlock = Promise.withResolvers<void>();
@@ -1807,10 +1809,20 @@ nodeTest(
     let blocking: Promise<void> | undefined;
     try {
       await mq.enqueue("blocked");
-      listening = mq.listen(() => {
-        entered.resolve();
-        return finish.promise;
-      }, {
+      // Hold the handler's timer until the separate transaction owns the
+      // row lock.  All other timers keep running on the real clock.
+      globalThis.setTimeout = ((callback, timeout, ...args) => {
+        if (timeout !== handlerTimeoutMs || typeof callback !== "function") {
+          return originalSetTimeout(callback, timeout, ...args);
+        }
+        const handle = originalSetTimeout(() => {}, 60_000);
+        timeoutReady.resolve(() => {
+          clearTimeout(handle);
+          callback(...args);
+        });
+        return handle;
+      }) as typeof globalThis.setTimeout;
+      listening = mq.listen(() => finish.promise, {
         signal: AbortSignal.any([
           controller.signal,
           AbortSignal.timeout(12_000),
@@ -1819,7 +1831,8 @@ nodeTest(
       const stopped = listening.then(() => {
         throw new Error("Listener stopped before attempting the deferral");
       });
-      await Promise.race([entered.promise, stopped]);
+      const fireTimeout = await Promise.race([timeoutReady.promise, stopped]);
+      globalThis.setTimeout = originalSetTimeout;
       blocking = blocker.begin(async (connection) => {
         const tx = connection as unknown as postgres.Sql;
         await tx`SELECT id FROM ${tx(tableName)} FOR UPDATE`;
@@ -1827,6 +1840,7 @@ nodeTest(
         await unlock.promise;
       });
       await Promise.race([locked.promise, blocking, stopped]);
+      fireTimeout();
       await Promise.race([deferring.promise, stopped]);
       controller.abort();
       finish.resolve();
@@ -1840,6 +1854,7 @@ nodeTest(
       `;
       strictEqual(leased, true, "the timed-out write must roll back");
     } finally {
+      globalThis.setTimeout = originalSetTimeout;
       controller.abort();
       finish.resolve();
       unlock.resolve();
