@@ -5854,7 +5854,7 @@ function getAllProperties(
   type: TypeSchema,
   types: Record<string, TypeSchema>,
 ): PropertySchema[] {
-  const props: PropertySchema[] = type.properties;
+  const props = [...type.properties];
   if (type.extends != null) {
     props.push(...getAllProperties(types[type.extends], types));
   }
@@ -6031,38 +6031,37 @@ for (const typeUri in types) {
           );
         }
       }
+    }
 
-      const empty = new cls({});
-      for (const property of allProperties) {
-        if (areAllScalarTypes(property.range, types)) {
-          if (property.functional || property.singularAccessor) {
-            deepStrictEqual(empty[property.singularName], null);
-          }
-          if (!property.functional) {
-            deepStrictEqual(empty[property.pluralName], []);
-          }
-        } else {
-          if (property.functional || property.singularAccessor) {
-            deepStrictEqual(
-              await empty[`get${pascalCase(property.singularName)}`].call(
-                empty,
-                { documentLoader: mockDocumentLoader },
-              ),
-              null,
-            );
-            deepStrictEqual(empty[`${property.singularName}Id`], null);
-          }
-          if (!property.functional) {
-            deepStrictEqual(
-              await Array.fromAsync(
-                empty[`get${pascalCase(property.pluralName)}`].call(empty, {
-                  documentLoader: mockDocumentLoader,
-                }),
-              ),
-              [],
-            );
-            deepStrictEqual(empty[`${property.singularName}Ids`], []);
-          }
+    const empty = new cls({});
+    for (const property of allProperties) {
+      if (areAllScalarTypes(property.range, types)) {
+        if (property.functional || property.singularAccessor) {
+          deepStrictEqual(empty[property.singularName], null);
+        }
+        if (!property.functional) {
+          deepStrictEqual(empty[property.pluralName], []);
+        }
+      } else {
+        if (property.functional || property.singularAccessor) {
+          deepStrictEqual(
+            await empty[`get${pascalCase(property.singularName)}`].call(empty, {
+              documentLoader: mockDocumentLoader,
+            }),
+            null,
+          );
+          deepStrictEqual(empty[`${property.singularName}Id`], null);
+        }
+        if (!property.functional) {
+          deepStrictEqual(
+            await Array.fromAsync(
+              empty[`get${pascalCase(property.pluralName)}`].call(empty, {
+                documentLoader: mockDocumentLoader,
+              }),
+            ),
+            [],
+          );
+          deepStrictEqual(empty[`${property.singularName}Ids`], []);
         }
       }
     }
@@ -6437,7 +6436,7 @@ for (const typeUri in types) {
 
       const instance2 = instance.clone(
         globalThis.Object.fromEntries(
-          type.properties
+          allProperties
             .filter((p) => !areAllScalarTypes(p.range, types))
             .map((p) =>
               p.functional
@@ -6450,7 +6449,7 @@ for (const typeUri in types) {
 
       const instance3 = instance.clone(
         globalThis.Object.fromEntries(
-          type.properties
+          allProperties
             .filter((p) => !p.functional)
             .map((p) => {
               ok(!p.functional);
