@@ -764,6 +764,12 @@ server process responsive by offloading message processing to worker nodes.
 > To ensure that messages are enqueued only from the `NODE_TYPE=web` nodes,
 > you should not place the `NODE_TYPE=worker` nodes behind a load balancer.
 
+When upgrading to a Fedify release that accepts unsupported inline assertion
+keys, upgrade all inbox workers before upgrading the web nodes that enqueue
+inbox activities.  An older worker can fail to parse activities containing
+these keys before invoking the inbox listener.  An activity whose retries have
+ended may need to be resent.
+
 
 Native retry mechanisms
 -----------------------

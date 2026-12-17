@@ -8,6 +8,19 @@ Version 2.0.37
 
 To be released.
 
+### @fedify/fedify
+
+ -  Object Integrity Proof verification now skips proofs that declare an
+    unsupported cryptosuite while still validating supported proofs and their
+    authorship.  An unsupported-only proof set cannot authenticate an object.
+    If inbox workers run separately, upgrade all workers before upgrading the
+    servers that enqueue work.  Older workers may fail to parse activities
+    containing embedded actors with unsupported inline assertion keys.
+    [[#1476], [#1486] by Hong Minhee\]
+
+[#1476]: https://github.com/fedify-dev/fedify/issues/1476
+[#1486]: https://github.com/fedify-dev/fedify/pull/1486
+
 ### @fedify/nestjs
 
  -  Fixed Fedify-handled NestJS requests reaching downstream handlers while the
@@ -17,6 +30,15 @@ To be released.
 
 [#1485]: https://github.com/fedify-dev/fedify/issues/1485
 [#1488]: https://github.com/fedify-dev/fedify/pull/1488
+
+### @fedify/vocab
+
+ -  Actors can publish unsupported inline `Multikey` entries alongside
+    supported assertion methods.  The unsupported entries are omitted from
+    key lookup.  An unsupported key embedded directly in a proof's
+    `verificationMethod` still fails to decode.  Existing negative key cache
+    entries may delay recovery briefly after upgrading.
+    [[#1476], [#1486] by Hong Minhee\]
 
 
 Version 2.0.36
