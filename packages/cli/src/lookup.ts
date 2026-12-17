@@ -351,8 +351,18 @@ export async function runLookup(
   const timeout = toDocumentLoaderTimeout(command.timeout);
   const timeoutSeconds = (timeout ?? DEFAULT_DOCUMENT_LOADER_TIMEOUT) / 1000;
   const loaderOptions = { userAgent: command.userAgent, timeout };
-  const documentLoader = await getDocumentLoader(loaderOptions);
-  const contextLoader = await getContextLoader(loaderOptions);
+  let loaderTimedOut = false;
+  const trackTimeout =
+    (loader: DocumentLoader): DocumentLoader => async (url, options) => {
+      try {
+        return await loader(url, options);
+      } catch (error) {
+        if (isDocumentLoaderTimeout(error)) loaderTimedOut = true;
+        throw error;
+      }
+    };
+  const documentLoader = trackTimeout(await getDocumentLoader(loaderOptions));
+  const contextLoader = trackTimeout(await getContextLoader(loaderOptions));
   let server: TemporaryServer | undefined;
   let authLoader: DocumentLoader | undefined;
   let outcome: LookupOutcome;
@@ -396,7 +406,7 @@ export async function runLookup(
           { contextLoader },
         );
       }, { service: command.tunnelService });
-      authLoader = getAuthenticatedDocumentLoader(
+      authLoader = trackTimeout(getAuthenticatedDocumentLoader(
         {
           keyId: new URL("#main-key", server.url),
           privateKey: key.privateKey,
@@ -411,7 +421,7 @@ export async function runLookup(
             },
           },
         },
-      );
+      ));
     }
     outcome = await runLookupWithLoaders(
       command,
@@ -424,7 +434,7 @@ export async function runLookup(
   } finally {
     await server?.close();
   }
-  if (outcome === "timeout") {
+  if (outcome === "timeout" || loaderTimedOut) {
     // A timed-out native operation can still keep the event loop alive.
     // Drain any queued diagnostics and partial results before exiting.
     await Promise.all(
@@ -432,7 +442,7 @@ export async function runLookup(
         new Promise<void>((resolve) => stream.write("", () => resolve()))
       ),
     );
-    process.exit(1);
+    process.exit(outcome === "success" ? 0 : 1);
   }
   if (outcome === "failure") process.exitCode = 1;
 }

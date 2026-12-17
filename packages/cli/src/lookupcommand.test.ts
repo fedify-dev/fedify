@@ -23,7 +23,7 @@ const denoDir = "Deno" in globalThis
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
 
-async function runLookup(args: string[], keepNodeAlive = false) {
+async function runLookup(args: string[], nodePreload?: string) {
   const cache = await mkdtemp(join(tmpdir(), "fedify-lookup-"));
   try {
     const env: Record<string, string | undefined> = {
@@ -46,9 +46,9 @@ async function runLookup(args: string[], keepNodeAlive = false) {
     ) delete env[name];
     const deno = "Deno" in globalThis;
     const nodeArgs = ["dist/mod.js"];
-    if (keepNodeAlive) {
+    if (nodePreload != null) {
       const preload = join(cache, "pending.cjs");
-      await writeFile(preload, "setInterval(() => {}, 1_000);");
+      await writeFile(preload, nodePreload);
       nodeArgs.unshift("--require", preload);
     }
     const result = await new Promise<{
@@ -84,7 +84,7 @@ async function runLookup(args: string[], keepNodeAlive = false) {
         cwd: packageDir,
         env,
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: keepNodeAlive ? 12_000 : 60_000,
+        timeout: nodePreload != null ? 12_000 : 60_000,
         killSignal: "SIGKILL",
       });
       let stdout = "";
@@ -379,12 +379,55 @@ test(
     withServer(async (origin) => {
       const result = await runLookup(
         ["-T", "0.5", `${origin}/slow`, `${origin}/success`],
-        true,
+        "setInterval(() => {}, 1_000);",
       );
       equal(result.code, 1, result.stderr);
       match(result.stderr, /Request timed out after 0.5 seconds/);
       match(result.stdout, /Successful lookup/);
     }),
+);
+
+test(
+  "lookup command exits successfully after recovering a collection timeout",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  async () => {
+    const origin = "https://[2001:db8::1]";
+    const result = await runLookup(
+      ["-t", "-T", "0.5", `${origin}/slow`],
+      `
+      setInterval(() => {}, 1_000);
+      const origin = ${JSON.stringify(origin)};
+      globalThis.fetch = async (input, options) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : input);
+        switch (pathname) {
+          case "/slow": {
+            const signal = options?.signal ?? input.signal;
+            signal.throwIfAborted();
+            return await new Promise((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          }
+          case "/.well-known/webfinger":
+            return Response.json({ links: [{
+              rel: "self", type: "application/activity+json", href: origin + "/collection",
+            }] });
+          case "/collection":
+            return Response.json({
+              "@context": "https://www.w3.org/ns/activitystreams",
+              id: origin + "/collection",
+              type: "Collection",
+              items: [{ type: "Note", content: "Recovered item" }],
+            }, { headers: { "Content-Type": "application/activity+json" } });
+          default:
+            throw new Error("Unexpected fixture request: " + pathname);
+        }
+      };
+    `,
+    );
+    equal(result.code, 0, result.stderr);
+    match(result.stdout, /Recovered item/);
+    match(result.stderr, /Successfully fetched all items/);
+  },
 );
 
 test("lookup command reports a suppressed page timeout with partial output", () =>
