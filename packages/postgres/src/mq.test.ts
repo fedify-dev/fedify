@@ -1817,6 +1817,76 @@ for (const transform of [undefined, postgres.camel]) {
 }
 
 nodeTest(
+  "PostgresMessageQueue abandons a timeout deferral queued for a connection",
+  { skip: dbUrl == null, concurrency: false },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl, { max: 1 });
+    const queue = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: tableName,
+      handlerTimeout: { milliseconds: 31 },
+    });
+    const controller = new AbortController();
+    const holding = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deferring = Promise.withResolvers<void>();
+    let listening: Promise<void> | undefined;
+    const begin = sql.begin.bind(sql);
+    let held: Promise<unknown> | undefined;
+    try {
+      await queue.enqueue("blocked");
+      // Observe the deferral being handed to the real one-connection pool.
+      sql.begin = ((...args: Parameters<typeof sql.begin>) => {
+        deferring.resolve();
+        return begin(...args);
+      }) as typeof sql.begin;
+      listening = queue.listen(async () => {
+        held = begin(async () => {
+          holding.resolve();
+          await release.promise;
+        });
+        await held;
+      }, { signal: controller.signal });
+      const neverStarted = listening.then(() => {
+        throw new Error("Listener stopped before attempting the deferral");
+      });
+      const setupTimeout = once(AbortSignal.timeout(5000), "abort").then(() => {
+        throw new Error(
+          "The handler did not hold a connection for the deferral",
+        );
+      });
+      await Promise.race([holding.promise, neverStarted, setupTimeout]);
+      await Promise.race([deferring.promise, neverStarted, setupTimeout]);
+      controller.abort();
+      await Promise.race([
+        listening,
+        once(AbortSignal.timeout(1000), "abort").then(() => {
+          throw new Error("Shutdown waited for the handler's connection");
+        }),
+      ]);
+      release.resolve();
+      await held;
+      const [{ leased }] = await sql<{ leased: boolean }[]>`
+        SELECT lease_token IS NOT NULL AS leased FROM ${sql(tableName)}
+      `;
+      strictEqual(
+        leased,
+        true,
+        "the abandoned transaction must not defer the job",
+      );
+    } finally {
+      controller.abort();
+      release.resolve();
+      await Promise.allSettled([listening, held]);
+      await queue.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
   "PostgresMessageQueue rolls back a blocked deferral before shutdown returns",
   { skip: dbUrl == null, concurrency: false },
   async () => {

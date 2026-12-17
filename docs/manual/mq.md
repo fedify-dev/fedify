@@ -228,9 +228,11 @@ side effects before the worker can acknowledge it.  Design handlers to
 tolerate repeated delivery.  After a timeout the queue waits 60 seconds
 before offering the job again.  A handler that succeeds during that delay
 can still acknowledge it while the queue listener is running.  Shutdown
-waits for writes already in progress.  A handler that finishes after
-`listen()` returns leaves its job eligible for retry.  Failed and timed-out
-jobs release their ordering keys so other ready jobs with the same key can run.
+waits for lease writes already in progress.  If shutdown skips a timed-out
+handler's deferral while it is waiting for a connection, the existing lease
+expires normally.  A handler that finishes after `listen()` returns leaves
+its job eligible for retry.  Once the queue defers a failed or timed-out job,
+other ready jobs with the same ordering key can run.
 
 If an error keeps escaping the queue handler, its job and payload stay in
 the queue and can be retried until the cause is corrected or an operator

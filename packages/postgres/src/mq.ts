@@ -297,7 +297,11 @@ export class PostgresMessageQueue implements MessageQueue {
     let closed = false;
     const acknowledgeDeferred = (id: string, deferredUntil: string) => {
       if (closed) return;
-      const acknowledgment = this.#acknowledgeDeferred(id, deferredUntil)
+      const acknowledgment = this.#acknowledgeDeferred(
+        id,
+        deferredUntil,
+        signal,
+      )
         .catch((error) => {
           logger.warn(
             "Could not acknowledge a PostgreSQL queue handler that finished after its timeout for {tableName}: {error}",
@@ -500,6 +504,7 @@ export class PostgresMessageQueue implements MessageQueue {
     let renewing: Promise<void> | undefined;
     let finished = false;
     let lost = false;
+    const renewalController = new AbortController();
     const renew = async () => {
       try {
         const count = await this.#withLeaseWrite(async (tx) => {
@@ -515,8 +520,8 @@ export class PostgresMessageQueue implements MessageQueue {
           if (finished) return 0;
           const { count } = await this.#changeLease(tx, id, token, "renew");
           return count;
-        });
-        if (!finished) lost = count === 0;
+        }, renewalController.signal);
+        if (!finished && count != null) lost = count === 0;
       } catch (error) {
         logger.warn(
           "Could not renew a PostgreSQL queue lease for {tableName}: {error}",
@@ -573,11 +578,14 @@ export class PostgresMessageQueue implements MessageQueue {
     } finally {
       finished = true;
       clearTimeout(renewal);
+      renewalController.abort();
       await renewing;
       if (!lost) {
-        const { deferredUntil } = await this.#withLeaseWrite((tx) =>
-          this.#changeLease(tx, id, token, completion)
+        const result = await this.#withLeaseWrite(
+          (tx) => this.#changeLease(tx, id, token, completion),
+          completion === "defer-timeout" ? signal : undefined,
         );
+        const deferredUntil = result?.deferredUntil;
         if (deferredUntil != null) {
           void pendingHandler?.then(
             () => acknowledgeDeferred(id, deferredUntil),
@@ -588,20 +596,54 @@ export class PostgresMessageQueue implements MessageQueue {
     }
   }
 
-  async #withLeaseWrite<T>(write: (tx: QueueSql) => Promise<T>): Promise<T> {
-    const { result } = await this.#sql.begin(async (connection) => {
-      const tx = connection as unknown as QueueSql;
-      // Let PostgreSQL abort a slow statement and wait for the transaction's
-      // outcome so a write cannot commit after its result was discarded.
-      await tx`SELECT set_config('statement_timeout', ${
-        String(LEASE_WRITE_TIMEOUT_MS)
-      }, true)`;
-      return { result: await write(tx) };
-    });
-    return result;
+  async #withLeaseWrite<T>(
+    write: (tx: QueueSql) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T | undefined> {
+    if (signal?.aborted) return;
+    const acquisition = Promise.withResolvers<undefined>();
+    let abandoned = false;
+    const onAbort = () => {
+      abandoned = true;
+      acquisition.resolve(undefined);
+    };
+    const timer = setTimeout(() => {
+      abandoned = true;
+      acquisition.reject(
+        new QueueTimeoutError(
+          "Timed out obtaining a connection for a queue lease write",
+        ),
+      );
+    }, LEASE_WRITE_TIMEOUT_MS);
+    const clearAcquisitionWait = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const transaction = this.#sql.begin(async (connection) => {
+        // postgres.js may enter a queued transaction after we stop waiting.
+        if (abandoned) return;
+        clearAcquisitionWait();
+        const tx = connection as unknown as QueueSql;
+        // Drain the transaction once it starts.  PostgreSQL aborts a slow
+        // statement and the driver waits for the rollback to finish.
+        await tx`SELECT set_config('statement_timeout', ${
+          String(LEASE_WRITE_TIMEOUT_MS)
+        }, true)`;
+        return { result: await write(tx) };
+      });
+      return (await Promise.race([transaction, acquisition.promise]))?.result;
+    } finally {
+      clearAcquisitionWait();
+    }
   }
 
-  async #acknowledgeDeferred(id: string, deferredUntil: string): Promise<void> {
+  async #acknowledgeDeferred(
+    id: string,
+    deferredUntil: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     // A deferral no longer holds an ordering key.  Only the exact, still
     // pending deferral may be acknowledged, before another worker can claim it.
     // Bind the deadline as text so the driver preserves its microseconds.
@@ -618,7 +660,7 @@ export class PostgresMessageQueue implements MessageQueue {
         WHERE id IN (SELECT id FROM locked WHERE lease_until > clock_timestamp())
           AND lease_token IS NULL
       `;
-    });
+    }, signal);
   }
 
   async #changeLease(
