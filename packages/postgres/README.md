@@ -46,3 +46,20 @@ pnpm add     @fedify/postgres  # pnpm
 yarn add     @fedify/postgres  # Yarn
 bun  add     @fedify/postgres  # Bun
 ~~~~
+
+
+Upgrading PostgreSQL queues
+---------------------------
+
+Stop all consumers sharing a queue table before upgrading.  Fedify adds the
+lease columns during automatic initialization.  For `initialized: true`,
+have the table owner add nullable `lease_token uuid` and
+`lease_until timestamp with time zone` columns without defaults before
+restarting the workers.  Workers need `SELECT` and `UPDATE` on the lease
+columns in addition to existing queue permissions.
+
+For the migration SQL, verification steps, and rollback procedure, see
+the [Fedify changelog].  Upgrade *@fedify/fedify* and *@fedify/postgres*
+together when using `ParallelMessageQueue`.
+
+[Fedify changelog]: https://fedify.dev/changelog

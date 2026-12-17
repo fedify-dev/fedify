@@ -221,22 +221,47 @@ const federation = createFederation<void>({
 });
 ~~~~
 
-> [!WARNING]
-> When using `PostgresMessageQueue` together with
-> [`ParallelMessageQueue`](#parallel-message-processing)`(queue, N)`,
-> make sure the PostgreSQL connection pool is sized to at least `N` plus a few
-> extra connections.  This is because each parallel worker may hold a database
-> connection, and poll operations also require additional connections for
-> advisory lock management.  If the pool is shared with other parts of your
-> application (e.g., a KV store, HTTP request handlers), increase the pool size
-> accordingly—or use a dedicated pool for the queue.  Using the default pool
-> size of 10 with `ParallelMessageQueue(queue, 10)` can cause connection
-> starvation that makes the application appear hung.  [[#603]]
+PostgreSQL keeps a queued job until its handler succeeds.  If a worker
+stops while processing a job, another worker can pick it up after its lease
+expires.  A job can run more than once, for example if its handler produces
+side effects before the worker can acknowledge it.  Design handlers to
+tolerate repeated delivery.  After a timeout the queue waits 60 seconds
+before offering the job again.  A handler that succeeds during that delay
+can still acknowledge it.  Failed and timed-out jobs release their ordering
+keys so other ready jobs with the same key can run.
+
+Update *@fedify/fedify* and *@fedify/postgres* together when using
+[`ParallelMessageQueue`](#parallel-message-processing).  Workers use
+connections for short database operations and release them during handler
+execution.  The queue also uses a connection for PostgreSQL notifications.
+
+#### Upgrading existing PostgreSQL queues
+
+Stop all consumers that share a queue table before upgrading.  By default,
+Fedify adds the lease columns during initialization.  Start one upgraded
+process to complete the change, then start the remaining consumers.
+
+If you use `initialized: true`, have the table owner apply this SQL before
+starting upgraded workers.  Replace `public.fedify_message_v2` with your
+actual schema and queue table.
+
+~~~~ sql
+ALTER TABLE "public"."fedify_message_v2"
+  ADD COLUMN IF NOT EXISTS "lease_token" uuid,
+  ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone;
+~~~~
+
+Both columns must allow `NULL` and have no defaults or generation expressions.
+The worker role needs `SELECT` and `UPDATE` privileges on the lease columns,
+in addition to its existing queue permissions.  When a manually managed table
+is missing the columns or has incompatible definitions, the listener logs a
+warning with the table name and how to fix it.  Apply the migration and restart
+the workers.  See the [changelog](../changelog.md) for verification SQL and
+rollback instructions.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html
 [`NOTIFY`]: https://www.postgresql.org/docs/current/sql-notify.html
-[#603]: https://github.com/fedify-dev/fedify/issues/603
 
 ### `AmqpMessageQueue`
 
@@ -673,13 +698,8 @@ const federation = createFederation<void>({
 > running multiple nodes of your application so that each node can process
 > messages in parallel with the shared message queue.
 
-> [!WARNING]
-> When using `ParallelMessageQueue(queue, N)` with [`PostgresMessageQueue`],
-> make sure the PostgreSQL connection pool is sized to at least `N` plus a few
-> extra connections.  If the pool is shared with other parts of your application
-> (e.g., a KV store, HTTP request handlers), increase the pool size
-> accordingly—or use a dedicated pool for the queue.  See the
-> [*`PostgresMessageQueue`* section](#postgresmessagequeue) for details.
+When using `ParallelMessageQueue` with [`PostgresMessageQueue`], update both
+packages together so jobs are acknowledged after their handlers complete.
 
 
 Separating message processing from the main process

@@ -249,6 +249,19 @@ export class InProcessMessageQueue implements MessageQueue {
 
 type Uuid = ReturnType<typeof crypto.randomUUID>;
 
+// PostgreSQL ties acknowledgment to actual handler completion and owns the
+// concurrency limit when it implements this capability.
+const listenInParallel: unique symbol = Symbol.for(
+  "@fedify/fedify/listenInParallel",
+);
+type ParallelConsumer = MessageQueue & {
+  [listenInParallel]?: (
+    workers: number,
+    handler: (message: unknown) => void | Promise<void>,
+    options: MessageQueueListenOptions,
+  ) => Promise<void>;
+};
+
 /**
  * A message queue that processes messages in parallel.  It takes another
  * {@link MessageQueue}, and processes messages in parallel up to a certain
@@ -374,6 +387,10 @@ export class ParallelMessageQueue implements MessageQueue {
     handler: (message: any) => Promise<void> | void,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
+    const queue: ParallelConsumer = this.queue;
+    if (queue[listenInParallel] != null) {
+      return queue[listenInParallel](this.workers, handler, options);
+    }
     const workers = new Map<Uuid, Promise<Uuid>>();
     return this.queue.listen(async (message) => {
       while (workers.size >= this.workers) {

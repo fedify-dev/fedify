@@ -1,4 +1,5 @@
 import { test } from "@fedify/fixture";
+import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { PostgresMessageQueue } from "@fedify/postgres/mq";
 import { getRandomKey, testMessageQueue } from "@fedify/testing";
 import * as temporal from "@js-temporal/polyfill";
@@ -8,13 +9,17 @@ import {
   rejects,
   strictEqual,
 } from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { test as nodeTest } from "node:test";
 import postgres from "postgres";
 
 const Temporal = globalThis.Temporal ?? temporal.Temporal;
 
 const dbUrl = process.env.POSTGRES_URL;
+const leaseColumns = [{ relation: "1", issue: null }];
 
 // Gate both attempts so concurrent callers cannot accidentally pass by running
 // separate initializations that happen to finish before the assertions.
@@ -22,7 +27,7 @@ for (
   const { phase, failAt, initialized } of [
     { phase: "first DDL", failAt: 1, initialized: false },
     { phase: "partial DDL", failAt: 2, initialized: false },
-    { phase: "JSON probe", failAt: 4, initialized: false },
+    { phase: "JSON probe", failAt: 6, initialized: false },
     { phase: "JSON probe without DDL", failAt: 1, initialized: true },
   ]
 ) {
@@ -32,10 +37,13 @@ for (
     });
     const failureStarted = Promise.withResolvers<void>();
     const failedQuery = Promise.withResolvers<{ test: string }[]>();
-    const retryQuery = Promise.withResolvers<{ test: string }[]>();
+    const retryQuery = Promise.withResolvers<object[]>();
     let queries = 0;
     const statements: string[] = [];
-    const result = [{ test: '{"foo":1}' }];
+    const result = (statement: string) =>
+      statement.includes("pg_catalog.pg_attribute")
+        ? leaseColumns
+        : [{ test: '{"foo":1}' }];
     const sql = Object.assign(
       (strings: TemplateStringsArray | string) => {
         if (!Array.isArray(strings)) return strings;
@@ -46,7 +54,7 @@ for (
           return failedQuery.promise;
         }
         if (queries === failAt + 1) return retryQuery.promise;
-        return Promise.resolve(result);
+        return Promise.resolve(result(statements.at(-1)!));
       },
       { json: (value: unknown) => value },
     ) as unknown as postgres.Sql;
@@ -76,9 +84,10 @@ for (
     notStrictEqual(retry, first, "a later call must start a new attempt");
     strictEqual(retry, concurrentRetry);
     strictEqual(queries, failAt + 1);
-    retryQuery.resolve(result);
+    retryQuery.resolve(result(statements.at(-1)!));
     await Promise.all([retry, concurrentRetry]);
-    const expectedQueries = failAt + (initialized ? 1 : 4);
+    const retryQueries = initialized ? 1 : phase === "JSON probe" ? 5 : 6;
+    const expectedQueries = failAt + retryQueries;
     strictEqual(queries, expectedQueries);
     await mq.initialize();
     strictEqual(
@@ -98,7 +107,11 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
       if (!Array.isArray(strings)) return strings;
       queries++;
       if (queries === 1) return Promise.reject(failure);
-      return Promise.resolve([{ test: '{"foo":1}' }]);
+      return Promise.resolve(
+        strings.join("").includes("pg_catalog.pg_attribute")
+          ? leaseColumns
+          : [{ test: '{"foo":1}' }],
+      );
     },
     {
       json: (value: unknown) => value,
@@ -113,7 +126,7 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
   strictEqual(queries, 1);
   strictEqual(notifications, 0);
   await mq.enqueue("second");
-  strictEqual(queries, 6, "retry runs four initialization queries and INSERT");
+  strictEqual(queries, 8, "retry runs initialization and INSERT");
   strictEqual(notifications, 1);
 });
 
@@ -163,7 +176,7 @@ for (const rejectCleanup of [false, true]) {
         const cleanup = Promise.withResolvers<void>();
         const controller = new AbortController();
         let unlistenCalls = 0;
-        const sql = Object.assign(() => Promise.resolve([]), {
+        const sql = Object.assign(() => Promise.resolve(leaseColumns), {
           listen: async () => {
             subscribed.resolve();
             await subscription.promise;
@@ -247,7 +260,11 @@ test("PostgresMessageQueue drains an active poll before UNLISTEN", async () => {
   const pollStarted = Promise.withResolvers<void>();
   const poll = Promise.withResolvers<never[]>();
   let unlistenCalls = 0;
-  const sql = Object.assign(() => {
+  const sql = Object.assign((strings: TemplateStringsArray | string) => {
+    if (!Array.isArray(strings)) return strings;
+    if (strings.join("").includes("pg_catalog.pg_attribute")) {
+      return Promise.resolve(leaseColumns);
+    }
     pollStarted.resolve();
     return poll.promise;
   }, {
@@ -1443,3 +1460,410 @@ nodeTest(
 );
 
 // cspell: ignore sqls
+
+for (const orderingKey of [undefined, "actor"]) {
+  for (const mode of ["direct", "parallel"]) {
+    nodeTest(
+      `PostgresMessageQueue recovers a ${mode} worker's unfinished ${
+        orderingKey ? "ordered" : "unordered"
+      } job`,
+      { skip: dbUrl == null },
+      async () => {
+        if (dbUrl == null) return;
+        const tableName = getRandomKey("message");
+        const sql = postgres(dbUrl, { max: 1 });
+        const mq = new PostgresMessageQueue(sql, {
+          tableName,
+          channelName: tableName,
+          pollInterval: { milliseconds: 30 },
+        });
+        const worker = fileURLToPath(
+          new URL("./mq-worker.test.ts", import.meta.url),
+        );
+        const args = "Deno" in globalThis
+          ? ["run", "--allow-env", "--allow-net", worker]
+          : "Bun" in globalThis
+          ? [worker]
+          : ["--experimental-transform-types", worker];
+        const controller = new AbortController();
+        try {
+          await mq.enqueue("interrupted", { orderingKey });
+          const child = spawn(process.execPath, [
+            ...args,
+            "fedify-postgres-crash-test",
+            tableName,
+            mode,
+          ], {
+            env: { POSTGRES_URL: dbUrl },
+            stdio: ["ignore", "pipe", "inherit"],
+          });
+          const exited = once(child, "exit");
+          // Observe errors from spawn even if it fails before emitting output.
+          void exited.catch(() => {});
+          let output = "";
+          const entered = Promise.withResolvers<void>();
+          child.stdout.on("data", (chunk) => {
+            output += chunk;
+            if (output.includes("handler entered\n")) entered.resolve();
+          });
+          const watchdog = setTimeout(
+            () =>
+              entered.reject(new Error("The worker did not enter its handler")),
+            10_000,
+          );
+          try {
+            await Promise.race([
+              entered.promise,
+              exited.then(() => {
+                throw new Error(
+                  "The worker stopped before entering its handler",
+                );
+              }),
+            ]);
+          } finally {
+            clearTimeout(watchdog);
+            child.kill("SIGKILL");
+            await exited;
+          }
+
+          const rows = await sql`SELECT message FROM ${sql(tableName)}`;
+          deepStrictEqual([...rows], [{ message: "interrupted" }]);
+          // Make this particular lease expire shortly so the real polling
+          // path observes its expiration without a minute-long runtime test.
+          await sql`
+            UPDATE ${sql(tableName)}
+            SET lease_until = statement_timestamp() + interval '120 milliseconds'
+          `;
+          const recovered: unknown[] = [];
+          const timeout = setTimeout(() => controller.abort(), 5000);
+          try {
+            await mq.listen(async (message) => {
+              recovered.push(message);
+              // The handler shares a single connection with the listener.
+              if (message === "interrupted") {
+                await mq.enqueue("follow-up", { orderingKey });
+              } else {
+                controller.abort();
+              }
+            }, { signal: controller.signal });
+          } finally {
+            clearTimeout(timeout);
+          }
+          deepStrictEqual(recovered, ["interrupted", "follow-up"]);
+          strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+        } finally {
+          await mq.drop();
+          await sql.end();
+        }
+      },
+    );
+  }
+}
+
+nodeTest(
+  "PostgresMessageQueue renews a live lease and fences acknowledgment after reclamation",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl, { max: 2 });
+    const options = {
+      tableName,
+      channelName: tableName,
+      handlerTimeout: { seconds: 0 },
+      pollInterval: { milliseconds: 100 },
+    };
+    const first = new PostgresMessageQueue(sql, options);
+    const second = new PostgresMessageQueue(sql, {
+      ...options,
+      initialized: true,
+    });
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const firstEntered = Promise.withResolvers<string>();
+    const secondEntered = Promise.withResolvers<string>();
+    const finishFirst = Promise.withResolvers<void>();
+    const finishSecond = Promise.withResolvers<void>();
+    const listeners: Promise<void>[] = [];
+    const readLease = async () => {
+      const [row] = await sql<{
+        lease_token: string;
+        lease_until: Date;
+        observed_at: Date;
+      }[]>`
+        SELECT lease_token, lease_until, clock_timestamp() AS observed_at
+        FROM ${sql(tableName)}
+      `;
+      return row;
+    };
+    const waitForHandler = async (
+      entered: Promise<string>,
+      listening: Promise<void>,
+    ) => {
+      const timeout = AbortSignal.timeout(5000);
+      await Promise.race([
+        entered.then((message) => strictEqual(message, "job")),
+        listening.then(() => {
+          throw new Error("Listener stopped before receiving the job");
+        }),
+        new Promise<never>((_, reject) => {
+          timeout.addEventListener(
+            "abort",
+            () => reject(new Error("Worker did not receive the job")),
+            { once: true },
+          );
+        }),
+      ]);
+    };
+    try {
+      await first.enqueue("job", { orderingKey: "actor" });
+      const original = first.listen(async (message: string) => {
+        firstEntered.resolve(message);
+        await finishFirst.promise;
+      }, { signal: firstController.signal });
+      listeners.push(original);
+      await waitForHandler(firstEntered.promise, original);
+
+      const initial = await readLease();
+      const replacement = second.listen(async (message: string) => {
+        secondEntered.resolve(message);
+        await finishSecond.promise;
+      }, { signal: secondController.signal });
+      listeners.push(replacement);
+      void replacement.catch(() => {});
+      // Move the first deadline close to the first scheduled renewal so
+      // losing the lease would let the other worker claim it in this test.
+      const [shortened] = await sql<{ lease_until: Date }[]>`
+        UPDATE ${sql(tableName)}
+        SET lease_until = clock_timestamp() + interval '25 seconds'
+        RETURNING lease_until
+      `;
+      const renewalDeadline = Date.now() + 30_000;
+      let renewed = await readLease();
+      while (
+        renewed.observed_at < shortened.lease_until &&
+        Date.now() < renewalDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        renewed = await readLease();
+      }
+      strictEqual(renewed.observed_at >= shortened.lease_until, true);
+      strictEqual(renewed.lease_token, initial.lease_token);
+      strictEqual(
+        renewed.lease_until > shortened.lease_until,
+        true,
+        "a running handler must extend its lease",
+      );
+
+      // Expire only this row while the first handler is still alive.
+      await sql`UPDATE ${sql(tableName)} SET lease_until = clock_timestamp()`;
+      await waitForHandler(secondEntered.promise, replacement);
+      const reclaimed = await readLease();
+      notStrictEqual(reclaimed.lease_token, initial.lease_token);
+
+      firstController.abort();
+      finishFirst.resolve();
+      await original;
+      strictEqual(
+        (await readLease())?.lease_token,
+        reclaimed.lease_token,
+        "the previous handler must leave the replacement worker's claim intact",
+      );
+
+      secondController.abort();
+      finishSecond.resolve();
+      await replacement;
+      strictEqual(await readLease(), undefined);
+    } finally {
+      firstController.abort();
+      secondController.abort();
+      finishFirst.resolve();
+      finishSecond.resolve();
+      await Promise.allSettled(listeners);
+      await first.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
+  "PostgresMessageQueue acknowledges a late success after another job with the same key runs",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    const mq = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: tableName,
+      handlerTimeout: { seconds: 1 },
+      pollInterval: { milliseconds: 30 },
+    });
+    const controller = new AbortController();
+    const followUp = Promise.withResolvers<void>();
+    const finishLate = Promise.withResolvers<void>();
+    let listening: Promise<void> | undefined;
+    let lateRuns = 0;
+    try {
+      const orderingKey = "actor";
+      await mq.enqueue("late", { orderingKey });
+      await mq.enqueue("follow-up", { orderingKey });
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(5000),
+      ]);
+      listening = mq.listen((message: string) => {
+        if (message === "late") {
+          lateRuns++;
+          return finishLate.promise;
+        }
+        followUp.resolve();
+      }, { signal });
+      await Promise.race([
+        followUp.promise,
+        listening.then(() => {
+          throw new Error("The next job did not run after the timeout");
+        }),
+      ]);
+      strictEqual(lateRuns, 1);
+      finishLate.resolve();
+
+      while (!signal.aborted) {
+        const rows = await sql`SELECT id FROM ${sql(tableName)}`;
+        if (rows.length === 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+      strictEqual(lateRuns, 1);
+    } finally {
+      controller.abort();
+      finishLate.resolve();
+      await Promise.allSettled([listening]);
+      await mq.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
+  "PostgresMessageQueue warns before consuming a table that requires manual upgrade",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const schema = getRandomKey("mq_schema");
+    const tableName = `${schema}.queue`;
+    const sql = postgres(dbUrl);
+    const mq = new PostgresMessageQueue(sql, {
+      initialized: true,
+      tableName,
+      channelName: schema,
+    });
+    const records: LogRecord[] = [];
+    await configure({
+      sinks: {
+        capture(record) {
+          records.push(record);
+        },
+      },
+      loggers: [
+        { category: ["fedify", "postgres", "mq"], sinks: ["capture"] },
+      ],
+    });
+    try {
+      await sql`CREATE SCHEMA ${sql(schema)}`;
+      await sql`
+        CREATE TABLE ${sql(tableName)} (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          message jsonb NOT NULL,
+          delay interval DEFAULT '0 seconds',
+          created timestamptz DEFAULT CURRENT_TIMESTAMP,
+          ordering_key text
+        )
+      `;
+      await mq.enqueue("queued");
+      const outcomes = await Promise.allSettled([
+        mq.listen(() => {
+          throw new Error("unexpected delivery");
+        }),
+        mq.listen(() => {
+          throw new Error("unexpected delivery");
+        }),
+      ]);
+      deepStrictEqual(outcomes.map(({ status }) => status), [
+        "rejected",
+        "rejected",
+      ]);
+      const warnings = records.filter((record) => record.level === "warning");
+      strictEqual(warnings.length, 1);
+      strictEqual(warnings[0].properties.tableName, tableName);
+      strictEqual(warnings[0].properties.initialized, true);
+      strictEqual(
+        warnings[0].properties.columnProblems,
+        "lease_token: missing, lease_until: missing",
+      );
+      strictEqual((await sql`SELECT message FROM ${sql(tableName)}`).length, 1);
+
+      await sql`
+        ALTER TABLE ${sql(tableName)}
+          ADD COLUMN lease_token uuid, ADD COLUMN lease_until timestamptz
+      `;
+      const controller = new AbortController();
+      const handled: unknown[] = [];
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        await mq.listen((message) => {
+          handled.push(message);
+          controller.abort();
+        }, { signal: controller.signal });
+      } finally {
+        clearTimeout(timeout);
+      }
+      deepStrictEqual(handled, ["queued"]);
+      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+    } finally {
+      await mq.drop();
+      await sql`DROP SCHEMA IF EXISTS ${sql(schema)}`;
+      await sql.end();
+      await reset();
+    }
+  },
+);
+
+for (const initialized of [undefined, false]) {
+  nodeTest(
+    `PostgresMessageQueue upgrades an existing table with initialized=${initialized}`,
+    { skip: dbUrl == null },
+    async () => {
+      if (dbUrl == null) return;
+      const tableName = getRandomKey("message");
+      const sql = postgres(dbUrl);
+      const mq = new PostgresMessageQueue(sql, { tableName, initialized });
+      try {
+        await sql`
+          CREATE TABLE ${sql(tableName)} (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            message jsonb NOT NULL,
+            delay interval DEFAULT '0 seconds',
+            created timestamptz DEFAULT CURRENT_TIMESTAMP,
+            ordering_key text
+          )
+        `;
+        await sql`INSERT INTO ${
+          sql(tableName)
+        } (message) VALUES ('"existing"')`;
+        await mq.initialize();
+        const rows = await sql`
+          SELECT message, lease_token, lease_until FROM ${sql(tableName)}
+        `;
+        deepStrictEqual([...rows], [{
+          message: "existing",
+          lease_token: null,
+          lease_until: null,
+        }]);
+      } finally {
+        await mq.drop();
+        await sql.end();
+      }
+    },
+  );
+}

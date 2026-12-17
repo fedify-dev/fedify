@@ -1,0 +1,95 @@
+---
+links:
+  '#1459': https://github.com/fedify-dev/fedify/issues/1459
+  '#1487': https://github.com/fedify-dev/fedify/pull/1487
+---
+ -  Fixed PostgreSQL queue jobs disappearing when a worker stopped before its
+    handler finished.  Unfinished jobs become available again after their
+    leases expire.  A job may run more than once if a worker stops after a
+    handler produces side effects or if its acknowledgment fails.  Use
+    idempotent handlers where repeated effects matter.  [[#1459], [#1487]]
+
+    A timed-out handler can still acknowledge its job if it succeeds during
+    the 60-second wait before retry.  Another ready job with the same ordering
+    key can run during that wait.  If a timed-out handler is still running
+    when the queue retries the job, both attempts may produce side effects.
+
+    Stop all consumers that share each queue table before upgrading.  If you
+    use `ParallelMessageQueue`, update *@fedify/fedify* and *@fedify/postgres*
+    together.  An older core can acknowledge jobs before their handlers
+    finish.
+
+    When `initialized` is omitted or `false`, start one upgraded process to
+    apply the schema upgrade, then start the remaining consumers.  Automatic
+    setup requires permission to create a table in the schema or ownership of
+    the existing table.  If workers use a role without DDL permissions, have
+    the table owner complete the manual migration and set `initialized: true`.
+
+    With `initialized: true`, have the table owner run the following before
+    starting upgraded consumers.  The example uses the default
+    `fedify_message_v2` table in the `public` schema.  Substitute the actual
+    schema and table for your deployment.
+
+    ~~~~ sql
+    BEGIN;
+    SET LOCAL lock_timeout = '5s';
+    ALTER TABLE "public"."fedify_message_v2"
+      ADD COLUMN IF NOT EXISTS "lease_token" uuid,
+      ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone;
+    COMMIT;
+    ~~~~
+
+    Adding these nullable columns takes an exclusive table lock.  If the
+    lock attempt times out, roll back before retrying and check for open
+    transactions.  Older producers may keep adding jobs with their existing
+    column lists, but writes can wait for the migration lock.
+
+    As the table owner, verify the column definitions.  Substitute the same
+    schema and table names used in the migration.
+
+    ~~~~ sql
+    SELECT column_name, data_type, is_nullable, column_default, is_generated
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'fedify_message_v2'
+      AND column_name IN ('lease_token', 'lease_until')
+    ORDER BY column_name;
+    ~~~~
+
+    Expect two rows, with `uuid` and `timestamp with time zone` respectively,
+    `YES` for nullability, a `NULL` default, and `NEVER` for generation.
+    `IF NOT EXISTS` leaves existing definitions intact.  Have the table owner
+    correct incompatible definitions before starting the consumers.
+
+    Automatic setup builds a partial index for checking ordering keys with
+    active leases.  If you manage the schema manually and use ordering keys,
+    create the index after the column migration.  Run this statement outside
+    a transaction block.
+
+    ~~~~ sql
+    CREATE INDEX CONCURRENTLY IF NOT EXISTS "fedify_message_v2_live_leases"
+      ON "public"."fedify_message_v2" (ordering_key, lease_until)
+      WHERE lease_token IS NOT NULL;
+    ~~~~
+
+    Use a distinct index name for each queue table in the same schema.
+
+    If the worker role uses column-level grants, add any missing permissions.
+    Substitute the actual role and table.
+
+    ~~~~ sql
+    GRANT SELECT ("lease_token", "lease_until"),
+          UPDATE ("lease_token", "lease_until")
+    ON TABLE "public"."fedify_message_v2" TO "queue_worker";
+    ~~~~
+
+    Preserve the existing `SELECT`, `INSERT`, and `DELETE` permissions.
+    If row-level security is enabled, allow workers to read and update jobs
+    and delete acknowledged jobs.  A LogTape warning identifies the table,
+    affected columns, and next steps when a schema mismatch blocks consumer
+    startup.  Apply the schema changes and restart the workers.
+
+    To roll back, stop all upgraded consumers and leave the new columns in
+    place.  Older consumers ignore existing leases and can process those jobs
+    immediately, so a job can repeat earlier side effects.  The worker-crash
+    loss behavior returns with the older adapter.
