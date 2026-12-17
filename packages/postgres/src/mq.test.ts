@@ -19,7 +19,19 @@ import postgres from "postgres";
 const Temporal = globalThis.Temporal ?? temporal.Temporal;
 
 const dbUrl = process.env.POSTGRES_URL;
-const leaseColumns = [{ relation: "1", issue: null }];
+const leaseColumns = [["1", "lease_token", null]];
+
+function queryWithValues<T>(promise: Promise<T>) {
+  const values = () => promise;
+  return Object.assign(promise, { simple: () => ({ values }), values });
+}
+
+async function getQueueRelation(sql: postgres.Sql, tableName: string) {
+  const [{ relation }] = await sql<{ relation: string }[]>`
+    SELECT quote_ident(${tableName})::regclass::oid::text AS relation
+  `;
+  return relation;
+}
 
 // Gate both attempts so concurrent callers cannot accidentally pass by running
 // separate initializations that happen to finish before the assertions.
@@ -51,10 +63,10 @@ for (
         queries++;
         if (queries === failAt) {
           failureStarted.resolve();
-          return failedQuery.promise;
+          return queryWithValues(failedQuery.promise);
         }
-        if (queries === failAt + 1) return retryQuery.promise;
-        return Promise.resolve(result(statements.at(-1)!));
+        if (queries === failAt + 1) return queryWithValues(retryQuery.promise);
+        return queryWithValues(Promise.resolve(result(statements.at(-1)!)));
       },
       { json: (value: unknown) => value },
     ) as unknown as postgres.Sql;
@@ -86,7 +98,7 @@ for (
     strictEqual(queries, failAt + 1);
     retryQuery.resolve(result(statements.at(-1)!));
     await Promise.all([retry, concurrentRetry]);
-    const retryQueries = initialized ? 1 : phase === "JSON probe" ? 5 : 6;
+    const retryQueries = initialized ? 1 : 6;
     const expectedQueries = failAt + retryQueries;
     strictEqual(queries, expectedQueries);
     await mq.initialize();
@@ -107,11 +119,11 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
       if (!Array.isArray(strings)) return strings;
       queries++;
       if (queries === 1) return Promise.reject(failure);
-      return Promise.resolve(
+      return queryWithValues(Promise.resolve(
         strings.join("").includes("pg_catalog.pg_attribute")
           ? leaseColumns
           : [{ test: '{"foo":1}' }],
-      );
+      ));
     },
     {
       json: (value: unknown) => value,
@@ -176,19 +188,22 @@ for (const rejectCleanup of [false, true]) {
         const cleanup = Promise.withResolvers<void>();
         const controller = new AbortController();
         let unlistenCalls = 0;
-        const sql = Object.assign(() => Promise.resolve(leaseColumns), {
-          listen: async () => {
-            subscribed.resolve();
-            await subscription.promise;
-            return {
-              unlisten: () => {
-                unlistenCalls++;
-                cleanupStarted.resolve();
-                return cleanup.promise;
-              },
-            };
+        const sql = Object.assign(
+          () => queryWithValues(Promise.resolve(leaseColumns)),
+          {
+            listen: async () => {
+              subscribed.resolve();
+              await subscription.promise;
+              return {
+                unlisten: () => {
+                  unlistenCalls++;
+                  cleanupStarted.resolve();
+                  return cleanup.promise;
+                },
+              };
+            },
           },
-        }) as unknown as postgres.Sql;
+        ) as unknown as postgres.Sql;
         class InitializedQueue extends PostgresMessageQueue {
           override initialize(): Promise<void> {
             return Promise.resolve();
@@ -263,10 +278,10 @@ test("PostgresMessageQueue drains an active poll before UNLISTEN", async () => {
   const sql = Object.assign((strings: TemplateStringsArray | string) => {
     if (!Array.isArray(strings)) return strings;
     if (strings.join("").includes("pg_catalog.pg_attribute")) {
-      return Promise.resolve(leaseColumns);
+      return queryWithValues(Promise.resolve(leaseColumns));
     }
     pollStarted.resolve();
-    return poll.promise;
+    return queryWithValues(poll.promise);
   }, {
     listen: (
       _channel: string,
@@ -387,9 +402,10 @@ nodeTest(
       // be FULLY released.  With the bug, the lock counter would be > 0
       // because pg_try_advisory_lock was called N times but pg_advisory_unlock
       // was only called once.
+      const relation = await getQueueRelation(sql2, tableName);
       const lockAfterProcessing = await sql2`
         SELECT pg_try_advisory_lock(
-          hashtext(${tableName}),
+          hashtext(${relation}),
           hashtext(${orderingKey})
         ) AS acquired
       `;
@@ -399,7 +415,7 @@ nodeTest(
       if (lockReleasedAfterProcessing) {
         await sql2`
           SELECT pg_advisory_unlock(
-            hashtext(${tableName}),
+            hashtext(${relation}),
             hashtext(${orderingKey})
           )
         `;
@@ -767,10 +783,11 @@ nodeTest(
       // THE KEY ASSERTION: verify that no advisory locks remain held.
       // If the lock leaked (lock/unlock on different pooled connections),
       // pg_try_advisory_lock from a separate session will return false.
+      const relation = await getQueueRelation(sqlCheck, tableName);
       for (const key of [keyA, keyB]) {
         const lockResult = await sqlCheck`
           SELECT pg_try_advisory_lock(
-            hashtext(${tableName}),
+            hashtext(${relation}),
             hashtext(${key})
           ) AS acquired
         `;
@@ -784,7 +801,7 @@ nodeTest(
         // Release the lock we just acquired for the check
         await sqlCheck`
           SELECT pg_advisory_unlock(
-            hashtext(${tableName}),
+            hashtext(${relation}),
             hashtext(${key})
           )
         `;
@@ -1432,9 +1449,10 @@ nodeTest(
       await listening;
 
       // Verify advisory lock was released after timeout
+      const relation = await getQueueRelation(sqlCheck, tableName);
       const lockResult = await sqlCheck`
         SELECT pg_try_advisory_lock(
-          hashtext(${tableName}),
+          hashtext(${relation}),
           hashtext(${orderingKey})
         ) AS acquired
       `;
@@ -1446,7 +1464,7 @@ nodeTest(
       if (lockResult[0].acquired) {
         await sqlCheck`
           SELECT pg_advisory_unlock(
-            hashtext(${tableName}),
+            hashtext(${relation}),
             hashtext(${orderingKey})
           )
         `;
@@ -1686,59 +1704,115 @@ nodeTest(
   },
 );
 
+for (const transform of [undefined, postgres.camel]) {
+  nodeTest(
+    `PostgresMessageQueue acknowledges a late success after another job with the same key runs (${
+      transform ? "camel" : "default"
+    })`,
+    { skip: dbUrl == null },
+    async () => {
+      if (dbUrl == null) return;
+      const tableName = getRandomKey(transform ? "camelQueue" : "message");
+      const sql = postgres(dbUrl, { transform });
+      const mq = new PostgresMessageQueue(sql, {
+        tableName,
+        channelName: tableName,
+        handlerTimeout: { seconds: 1 },
+        pollInterval: { milliseconds: 30 },
+      });
+      const controller = new AbortController();
+      const followUp = Promise.withResolvers<void>();
+      const finishLate = Promise.withResolvers<void>();
+      let listening: Promise<void> | undefined;
+      let lateRuns = 0;
+      let unorderedRuns = 0;
+      try {
+        const orderingKey = "actor";
+        await mq.enqueue("unordered");
+        await mq.enqueue("late", { orderingKey });
+        await mq.enqueue("follow-up", { orderingKey });
+        const signal = AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(5000),
+        ]);
+        listening = mq.listen((message: string) => {
+          if (message === "late") {
+            lateRuns++;
+            return finishLate.promise;
+          }
+          if (message === "unordered") unorderedRuns++;
+          if (message === "follow-up") followUp.resolve();
+        }, { signal });
+        await Promise.race([
+          followUp.promise,
+          listening.then(() => {
+            throw new Error("The next job did not run after the timeout");
+          }),
+        ]);
+        strictEqual(unorderedRuns, 1);
+        strictEqual(lateRuns, 1);
+        finishLate.resolve();
+
+        while (!signal.aborted) {
+          const rows = await sql`SELECT id FROM ${sql(tableName)}`;
+          if (rows.length === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+        strictEqual(lateRuns, 1);
+      } finally {
+        controller.abort();
+        finishLate.resolve();
+        await Promise.allSettled([listening]);
+        await mq.drop();
+        await sql.end();
+      }
+    },
+  );
+}
+
 nodeTest(
-  "PostgresMessageQueue acknowledges a late success after another job with the same key runs",
+  "PostgresMessageQueue uses the current relation when listening again",
   { skip: dbUrl == null },
   async () => {
     if (dbUrl == null) return;
     const tableName = getRandomKey("message");
-    const sql = postgres(dbUrl);
+    const observed: unknown[] = [];
+    const sql = postgres(dbUrl, {
+      debug(_connection, query, parameters) {
+        if (query.includes("pg_try_advisory_xact_lock")) {
+          observed.push(parameters[0]);
+        }
+      },
+    });
     const mq = new PostgresMessageQueue(sql, {
       tableName,
       channelName: tableName,
-      handlerTimeout: { seconds: 1 },
       pollInterval: { milliseconds: 30 },
     });
-    const controller = new AbortController();
-    const followUp = Promise.withResolvers<void>();
-    const finishLate = Promise.withResolvers<void>();
-    let listening: Promise<void> | undefined;
-    let lateRuns = 0;
+    const consume = async (message: string) => {
+      const controller = new AbortController();
+      const received: string[] = [];
+      await mq.enqueue(message, { orderingKey: "actor" });
+      await mq.listen((value: string) => {
+        received.push(value);
+        controller.abort();
+      }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      });
+      deepStrictEqual(received, [message]);
+    };
     try {
-      const orderingKey = "actor";
-      await mq.enqueue("late", { orderingKey });
-      await mq.enqueue("follow-up", { orderingKey });
-      const signal = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(5000),
-      ]);
-      listening = mq.listen((message: string) => {
-        if (message === "late") {
-          lateRuns++;
-          return finishLate.promise;
-        }
-        followUp.resolve();
-      }, { signal });
-      await Promise.race([
-        followUp.promise,
-        listening.then(() => {
-          throw new Error("The next job did not run after the timeout");
-        }),
-      ]);
-      strictEqual(lateRuns, 1);
-      finishLate.resolve();
-
-      while (!signal.aborted) {
-        const rows = await sql`SELECT id FROM ${sql(tableName)}`;
-        if (rows.length === 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-      strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
-      strictEqual(lateRuns, 1);
+      await consume("before");
+      const before = await getQueueRelation(sql, tableName);
+      await mq.drop();
+      const replacement = new PostgresMessageQueue(sql, { tableName });
+      await replacement.initialize();
+      const after = await getQueueRelation(sql, tableName);
+      notStrictEqual(before, after);
+      await consume("after");
+      deepStrictEqual(observed, [before, after]);
     } finally {
-      controller.abort();
-      finishLate.resolve();
-      await Promise.allSettled([listening]);
       await mq.drop();
       await sql.end();
     }

@@ -24,11 +24,8 @@ const listenInParallel: unique symbol = Symbol.for(
 // but begin() still passes a query tag at runtime.
 type QueueSql = Sql<Record<never, never>>;
 
-interface Claim {
-  id: string;
-  message: unknown;
-  ordering_key: string | null;
-}
+// postgres.js types positional results as arrays without fixed lengths.
+type Claim = [id: string, message: unknown, orderingKey: string | null];
 
 class QueueTimeoutError extends Error {}
 
@@ -364,7 +361,7 @@ export class PostgresMessageQueue implements MessageQueue {
   ): Promise<void> {
     while (!signal?.aborted) {
       const token = crypto.randomUUID();
-      const [unordered] = await this.#sql<Claim[]>`
+      const [unordered] = await this.#sql`
         WITH candidate AS (
           SELECT id
           FROM ${this.#sql(this.#tableName)}
@@ -381,7 +378,7 @@ export class PostgresMessageQueue implements MessageQueue {
         FROM candidate
         WHERE queue.id = candidate.id
         RETURNING queue.id, queue.message, queue.ordering_key
-      `;
+      `.values() as unknown as Claim[];
       const claim = unordered ??
         await this.#claimOrdered(relation, token, signal);
       if (claim == null) return;
@@ -396,7 +393,7 @@ export class PostgresMessageQueue implements MessageQueue {
   ): Promise<Claim | undefined> {
     const tried: string[] = [];
     while (!signal?.aborted) {
-      const [candidate] = await this.#sql<{ ordering_key: string }[]>`
+      const [[key] = []] = await this.#sql<{ ordering_key: string }[]>`
         SELECT ordering_key
         FROM ${this.#sql(this.#tableName)}
         WHERE ordering_key IS NOT NULL
@@ -409,21 +406,20 @@ export class PostgresMessageQueue implements MessageQueue {
       }
         ORDER BY created, id
         LIMIT 1
-      `;
-      if (candidate == null) return;
-      const key = candidate.ordering_key;
+      `.values();
+      if (key == null) return;
       const claim = await this.#sql.begin(
         "isolation level read committed",
         async (connection) => {
           const tx = connection as unknown as QueueSql;
-          const [lock] = await tx<{ acquired: boolean }[]>`
+          const [[acquired]] = await tx<{ acquired: boolean }[]>`
           SELECT pg_try_advisory_xact_lock(hashtext(${relation}), hashtext(${key}))
             AS acquired
-        `;
-          if (!lock.acquired) return;
+        `.values();
+          if (!acquired) return;
           // The statement after acquiring the key lock sees claims and renewals
           // committed by the preceding holder of that lock.
-          const [row] = await tx<Claim[]>`
+          const [row] = await tx`
           WITH candidate AS (
             SELECT id
             FROM ${tx(this.#tableName)}
@@ -445,7 +441,7 @@ export class PostgresMessageQueue implements MessageQueue {
           FROM candidate
           WHERE queue.id = candidate.id
           RETURNING queue.id, queue.message, queue.ordering_key
-        `;
+        `.values() as unknown as Claim[];
           return row;
         },
       );
@@ -461,6 +457,7 @@ export class PostgresMessageQueue implements MessageQueue {
     handler: (message: unknown) => void | Promise<void>,
     signal?: AbortSignal,
   ): Promise<void> {
+    const [id, message, orderingKey] = claim;
     let renewal: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
     let lost = false;
@@ -470,18 +467,18 @@ export class PostgresMessageQueue implements MessageQueue {
           const count = await this.#sql.begin(async (connection) => {
             const tx = connection as unknown as QueueSql;
             if (finished) return 0;
-            if (claim.ordering_key != null) {
+            if (orderingKey != null) {
               await tx`SET LOCAL lock_timeout = '1s'`;
               await tx`
                 SELECT pg_advisory_xact_lock(
-                  hashtext(${relation}), hashtext(${claim.ordering_key})
+                  hashtext(${relation}), hashtext(${orderingKey})
                 )
               `;
             }
             if (finished) return 0;
             const { count } = await this.#changeLease(
               tx,
-              claim,
+              id,
               token,
               "renew",
             );
@@ -507,20 +504,22 @@ export class PostgresMessageQueue implements MessageQueue {
     try {
       if (!signal?.aborted) {
         const started = performance.now();
-        const [lease] = await this.#sql<{ remaining_ms: number }[]>`
+        const [[remainingMs = 0] = []] = await this.#sql<
+          { remaining_ms: number }[]
+        >`
           SELECT EXTRACT(EPOCH FROM (lease_until - clock_timestamp()))::float8
                  * 1000 AS remaining_ms
           FROM ${this.#sql(this.#tableName)}
-          WHERE id = ${claim.id} AND lease_token = ${token}
-        `;
+          WHERE id = ${id} AND lease_token = ${token}
+        `.values();
         if (
           !signal?.aborted &&
-          (lease?.remaining_ms ?? 0) - (performance.now() - started) >
+          remainingMs - (performance.now() - started) >
             LEASE_RENEWAL_MS
         ) {
           scheduleRenewal();
           completion = "defer";
-          pendingHandler = Promise.resolve(handler(claim.message));
+          pendingHandler = Promise.resolve(handler(message));
           await withTimeout(
             pendingHandler,
             this.#handlerTimeoutMs,
@@ -543,13 +542,13 @@ export class PostgresMessageQueue implements MessageQueue {
       clearTimeout(renewal);
       if (!lost) {
         const { deferredUntil } = await withTimeout(
-          this.#changeLease(this.#sql, claim, token, completion),
+          this.#changeLease(this.#sql, id, token, completion),
           LEASE_WRITE_TIMEOUT_MS,
           "Message lease completion",
         );
         if (deferredUntil != null) {
           void pendingHandler?.then(
-            () => this.#acknowledgeDeferred(claim.id, deferredUntil),
+            () => this.#acknowledgeDeferred(id, deferredUntil),
             () => {},
           ).catch((error) => {
             logger.warn(
@@ -586,7 +585,7 @@ export class PostgresMessageQueue implements MessageQueue {
 
   async #changeLease(
     sql: QueueSql,
-    claim: Claim,
+    id: string,
     token: string,
     operation: "renew" | "acknowledge" | "release" | "defer" | "defer-timeout",
   ): Promise<{ count: number; deferredUntil?: string }> {
@@ -596,7 +595,7 @@ export class PostgresMessageQueue implements MessageQueue {
     const owner = sql`
       WITH locked AS MATERIALIZED (
         SELECT id, lease_until FROM ${table}
-        WHERE id = ${claim.id} AND lease_token = ${token}
+        WHERE id = ${id} AND lease_token = ${token}
         FOR UPDATE
       )
     `;
@@ -634,13 +633,8 @@ export class PostgresMessageQueue implements MessageQueue {
       ${
       operation === "defer-timeout" ? sql`RETURNING lease_until::text` : sql``
     }
-    `;
-    return {
-      count: result.count,
-      deferredUntil: operation === "defer-timeout"
-        ? result[0]?.lease_until ?? undefined
-        : undefined,
-    };
+    `.values();
+    return { count: result.count, deferredUntil: result[0]?.[0] ?? undefined };
   }
 
   /**
@@ -737,18 +731,15 @@ export class PostgresMessageQueue implements MessageQueue {
   }
 
   #ensureLeaseSchema(): Promise<string> {
-    return (this.#leaseSchema ??= this.#prepareLeaseSchema().catch((error) => {
+    return (this.#leaseSchema ??= this.#prepareLeaseSchema().finally(() => {
       this.#leaseSchema = undefined;
-      throw error;
     }));
   }
 
   async #prepareLeaseSchema(): Promise<string> {
-    // Match postgres.js identifier interpolation, including qualified names
-    // and case-sensitive identifiers, when resolving the same table by OID.
-    const qualified = '"' + this.#tableName.replaceAll('"', '""')
-      .replaceAll(".", '"."') +
-      '"';
+    // The table's composite type resolves even when the table is empty.
+    // Interpolation applies the driver's identifier transform.  Parse this
+    // query afresh so a prepared plan cannot retain the old type after a drop.
     const inspect = () =>
       this.#sql<{
         relation: string;
@@ -767,19 +758,20 @@ export class PostgresMessageQueue implements MessageQueue {
         ('lease_token', 'uuid'::regtype),
         ('lease_until', 'timestamp with time zone'::regtype)
       ) AS expected(name, type)
-      CROSS JOIN pg_catalog.pg_class AS relation
+      JOIN pg_catalog.pg_type AS row_type
+        ON row_type.oid = pg_catalog.pg_typeof(NULL::${
+        this.#sql(this.#tableName)
+      })
+      JOIN pg_catalog.pg_class AS relation ON relation.oid = row_type.typrelid
       LEFT JOIN pg_catalog.pg_attribute AS attribute
         ON attribute.attrelid = relation.oid AND attribute.attname = expected.name
         AND attribute.attnum > 0 AND NOT attribute.attisdropped
-      WHERE relation.oid = ${qualified}::regclass
       ORDER BY expected.name
-    `;
+    `.simple().values();
     let columns = await inspect();
     if (
-      !this.#skipDdl && columns.some((column) => column.issue === "missing") &&
-      columns.every((column) =>
-        column.issue == null || column.issue === "missing"
-      )
+      !this.#skipDdl && columns.some(([, , issue]) => issue === "missing") &&
+      columns.every(([, , issue]) => issue == null || issue === "missing")
     ) {
       await this.#sql.begin(async (connection) => {
         const tx = connection as unknown as QueueSql;
@@ -793,8 +785,8 @@ export class PostgresMessageQueue implements MessageQueue {
       columns = await inspect();
     }
 
-    const problems = columns.filter((column) => column.issue != null)
-      .map((column) => `${column.name}: ${column.issue}`);
+    const problems = columns.filter(([, , issue]) => issue != null)
+      .map(([, name, issue]) => `${name}: ${issue}`);
     if (problems.length > 0) {
       logger.warn(
         "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected lease columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid) and lease_until (timestamp with time zone), both without defaults or generation expressions.",
@@ -813,7 +805,13 @@ export class PostgresMessageQueue implements MessageQueue {
         }).`,
       );
     }
-    return columns[0].relation;
+    const relation = columns[0]?.[0];
+    if (relation == null) {
+      throw new Error(
+        `Could not resolve PostgreSQL queue table ${this.#tableName}.`,
+      );
+    }
+    return relation;
   }
 
   #warnDdlPermission(): void {
