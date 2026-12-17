@@ -1926,13 +1926,13 @@ nodeTest(
         )
       `;
       await mq.enqueue("queued");
+      const signal = AbortSignal.timeout(5000);
+      const unexpectedDelivery = () => {
+        throw new Error("unexpected delivery");
+      };
       const outcomes = await Promise.allSettled([
-        mq.listen(() => {
-          throw new Error("unexpected delivery");
-        }),
-        mq.listen(() => {
-          throw new Error("unexpected delivery");
-        }),
+        mq.listen(unexpectedDelivery, { signal }),
+        mq.listen(unexpectedDelivery, { signal }),
       ]);
       deepStrictEqual(outcomes.map(({ status }) => status), [
         "rejected",
