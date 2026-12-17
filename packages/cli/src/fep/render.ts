@@ -1,13 +1,16 @@
+import chalk from "chalk";
 import { Buffer } from "node:buffer";
 import process from "node:process";
 import { stripVTControlCharacters } from "node:util";
 import type { FepMatch } from "./documents.ts";
 import { formatObject } from "../utils.ts";
+import { fepId, fepUrl } from "./paths.ts";
 
 export interface Display {
   readonly tty: boolean;
   readonly colors: boolean;
   readonly width?: number;
+  readonly hyperlinks?: boolean;
 }
 
 export function terminalDisplay(): Display {
@@ -29,33 +32,232 @@ function safeText(text: string): string {
   }).join("");
 }
 
+const oscLink = "\x1b]8;;";
+const oscEnd = "\x07";
+const oscLinkPattern = oscLink.replace("]", "\\]");
+const oscTarget = new RegExp(
+  `${oscLinkPattern}(?:(\\d+)${oscEnd}|url-(\\d+)${oscEnd}(x*))`,
+  "g",
+);
+
+function hyperlinkTarget(href: string, id: string): string | undefined {
+  if (safeText(href) !== href || /[\t\n]/.test(href)) return undefined;
+  if (!/^(?:https?:)?\/\//i.test(href)) {
+    const target = href.startsWith("#") ? id : fepId(href, id);
+    if (target == null) return undefined;
+    href = fepUrl(target) + (/[?#].*$/.exec(href)?.[0] ?? "");
+  }
+  try {
+    const url = new URL(href, fepUrl(id));
+    if (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      url.username === "" &&
+      url.password === ""
+    )
+      return url.href;
+  } catch {
+    // Invalid destinations still have a readable fallback.
+  }
+}
+
 export async function renderFepMarkdown(
   body: string,
+  id: string,
   display: Display,
+  {
+    format = "auto",
+    expandLinks = false,
+  }: {
+    format?: "auto" | "unwrapped" | number;
+    expandLinks?: boolean;
+  } = {},
 ): Promise<string> {
-  const [{ Marked }, { markedTerminal }] = await Promise.all([
+  const [
+    { Marked },
+    { markedTerminal },
+    { decodeHTMLStrict },
+    { createSupportsHyperlinks },
+    { default: stringWidth },
+    { default: wrapAnsi },
+  ] = await Promise.all([
     import("marked"),
     import("marked-terminal"),
+    import("entities"),
+    import("supports-hyperlinks"),
+    import("string-width"),
+    import("wrap-ansi"),
   ]);
-  const parser = new Marked(
-    markedTerminal({
-      width: display.width != null && display.width > 0 ? display.width : 80,
-      reflowText: true,
-    }),
-  );
-  // Always show the address as text. OSC hyperlinks can hide the address and
-  // make opening a link dependent on the terminal's hyperlink support.
+  const hyperlinks =
+    display.tty &&
+    display.colors &&
+    (display.hyperlinks ?? createSupportsHyperlinks(process.stdout));
+  const width =
+    typeof format === "number"
+      ? format
+      : display.width != null && display.width > 0
+        ? display.width
+        : 80;
+  const targets: string[] = [];
+  const tab = 4; // marked-terminal's indentation for quotes.
+  const nestedListPadding = "  ";
+  let indent = 0;
+  function indented(columns: number, render: () => string): string {
+    indent += columns;
+    try {
+      return render();
+    } finally {
+      indent -= columns;
+    }
+  }
+  function wrapProse(text: string, prefix = ""): string {
+    return text
+      .split("\r")
+      .map((line, index) => {
+        const paragraph =
+          (index === 0 ? prefix : "") + line.replaceAll("\n", " ");
+        return format === "unwrapped"
+          ? paragraph
+          : wrapAnsi(paragraph, Math.max(1, width - indent));
+      })
+      .join("\n");
+  }
+  const terminal = markedTerminal({
+    paragraph: wrapProse,
+    showSectionPrefix: false,
+  });
+  const parser = new Marked(terminal);
+  const sectionHeadings = new WeakSet();
   parser.use({
+    hooks: {
+      processAllTokens(tokens) {
+        let firstBlock = true;
+        for (const token of tokens) {
+          if (token.type === "space") continue;
+          if (token.type === "heading" && !firstBlock)
+            sectionHeadings.add(token);
+          firstBlock = false;
+        }
+        return tokens;
+      },
+    },
     renderer: {
+      br: () => "\r",
+      blockquote(token) {
+        return indented(tab, () =>
+          terminal.renderer.blockquote.call(this, token),
+        );
+      },
+      heading(token) {
+        const { depth } = token;
+        const text = terminal.renderer.heading.call(this, token).trimEnd();
+        const title = wrapProse(text, depth > 2 ? "#".repeat(depth) + " " : "");
+        const separator = sectionHeadings.has(token) ? "\n" : "";
+        if (depth > 2) return separator + title + "\n\n";
+        const columns = title
+          .split("\n")
+          .reduce((longest, line) => Math.max(longest, stringWidth(line)), 1);
+        return (
+          separator +
+          title +
+          "\n" +
+          (depth === 1 ? "=" : "-").repeat(columns) +
+          "\n\n"
+        );
+      },
+      list(token) {
+        const start = typeof token.start === "number" ? token.start : 1;
+        const markerWidth = token.ordered
+          ? String(start + token.items.length - 1).length + 2
+          : 2;
+        const items = token.items.map((item, index) => {
+          const marker = token.ordered
+            ? `${start + index}.`.padEnd(markerWidth)
+            : "• ";
+          const checkbox = item.task ? (item.checked ? "[X] " : "[ ] ") : "";
+          const prefix = marker + checkbox;
+          // Tight items use text blocks for prose. Render them as paragraphs
+          // so links and wrapping work just as they do outside lists.
+          const blocks = item.tokens.filter((block) => block.type !== "space");
+          const content = indented(prefix.length, () =>
+            blocks
+              .map((block) => {
+                const paragraph =
+                  block.type === "text" && block.tokens != null
+                    ? { ...block, type: "paragraph" }
+                    : block;
+                const render = () =>
+                  this.parser.parse([paragraph]).replace(/\n+$/, "");
+                return block.type === "list"
+                  ? indented(nestedListPadding.length, render).replace(
+                      /^.+/gm,
+                      (line) => nestedListPadding + line,
+                    )
+                  : render();
+              })
+              .filter((text) => text.length > 0)
+              .join(token.loose ? "\n\n" : "\n"),
+          );
+          const continuation = " ".repeat(prefix.length);
+          const [first, ...rest] = (
+            blocks[0]?.type === "list" ? "\n" + content : content
+          ).split("\n");
+          return [
+            first === "" ? prefix.trimEnd() : prefix + first,
+            ...rest.map((line) => (line === "" ? line : continuation + line)),
+          ].join("\n");
+        });
+        return items.join(token.loose ? "\n\n" : "\n") + "\n\n";
+      },
       link(token) {
         const label = this.parser.parseInline(token.tokens);
-        const href = safeText(token.href);
-        return label === href ? label : `${label} (${href})`;
+        const href = decodeHTMLStrict(token.href);
+        const target = hyperlinks ? hyperlinkTarget(href, id) : undefined;
+        if (target == null) {
+          const address = safeText(token.href).replace(/[\t\n]/g, "");
+          return address === "" || label === address
+            ? label
+            : `${label} (${address})`;
+        }
+        // The renderer transforms inline text. Keep destinations out of
+        // those transforms while wrap-ansi lays out the visible labels.
+        const index = targets.push(target) - 1;
+        const start = oscLink + index + oscEnd;
+        const end = oscLink + oscEnd;
+        const link = (label || href)
+          .split("\r")
+          .map((line) => start + chalk.blue.underline(line) + end)
+          .join("\r");
+        if (!expandLinks) return link;
+        // A single, URL-width word keeps wrapping accurate and stays intact
+        // until the address can be inserted after the renderer's transforms.
+        return (
+          link +
+          ` (${oscLink}url-${index}${oscEnd}${"x".repeat(stringWidth(target))}${end})`
+        );
       },
     },
   });
   const rendered = await parser.parse(safeText(body.replace(/\r\n/g, "\n")));
-  return display.colors ? rendered : stripVTControlCharacters(rendered);
+  if (!display.colors) return stripVTControlCharacters(rendered);
+  return hyperlinks
+    ? rendered.replace(
+        oscTarget,
+        (
+          _,
+          index: string | undefined,
+          expanded: string | undefined,
+          mask: string | undefined,
+        ) => {
+          const target = targets[Number(index ?? expanded)];
+          return (
+            oscLink +
+            target +
+            oscEnd +
+            (mask ? chalk.blue.underline(target) : "")
+          );
+        },
+      )
+    : rendered;
 }
 
 export function renderFepMatches(

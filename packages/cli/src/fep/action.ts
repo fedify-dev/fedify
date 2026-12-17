@@ -43,11 +43,13 @@ export async function runFep(
             `FEP-${options.id} was not found in the local snapshot.`,
           );
         await writeFepOutput(
-          options.raw || !display.tty
+          options.format === "raw" || !display.tty
             ? original
             : await renderFepMarkdown(
                 fepBody(original.toString("utf8")),
+                options.id,
                 display,
+                { format: options.format, expandLinks: options.expandLinks },
               ),
         );
         return;

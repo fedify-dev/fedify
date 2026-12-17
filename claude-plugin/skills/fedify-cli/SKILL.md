@@ -92,6 +92,10 @@ fedify fep cited-by 171b --offline
 fedify fep context 22cd
 ~~~~
 
+For interactive reading, `fedify fep show` wraps Markdown to the terminal
+width.  Set `--word-wrap=80` for a fixed width or use `--no-word-wrap`.
+Use `--expand-links` to display the URLs of clickable terminal links.
+
 Use `fedify fep refresh` to update the cache.  If the installed CLI lacks
 `fep`, use the FEP MCP server when available.  The separate `fep` skill
 describes direct repository retrieval when neither tool is available.

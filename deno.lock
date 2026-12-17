@@ -138,6 +138,7 @@
     "npm:devalue@^5.8.1": "5.8.1",
     "npm:elysia@^1.3.8": "1.4.29_typescript@6.0.3",
     "npm:enquirer@^2.4.1": "2.4.1",
+    "npm:entities@^7.0.1": "7.0.1",
     "npm:es-toolkit@^1.46.1": "1.46.1",
     "npm:esbuild-wasm@~0.25.11": "0.25.12",
     "npm:esbuild@0.25.7": "0.25.7",
@@ -186,7 +187,9 @@
     "npm:shiki@^1.6.4": "1.29.2",
     "npm:smol-toml@^1.6.1": "1.6.1",
     "npm:srvx@~0.8.7": "0.8.16",
+    "npm:string-width@^8.2.2": "8.3.0",
     "npm:structured-field-values@^2.0.4": "2.0.4",
+    "npm:supports-hyperlinks@^4.5.0": "4.6.0",
     "npm:temporal-polyfill@^1.0.1": "1.0.1",
     "npm:tsdown@0.22": "0.22.0_tsx@4.21.0_typescript@6.0.3",
     "npm:tsx@^4.21.0": "4.21.0",
@@ -200,6 +203,7 @@
     "npm:vitest@3.2": "3.2.4_@types+node@24.12.2_yaml@2.9.0",
     "npm:wrangler@^4.17.0": "4.35.0_@cloudflare+workers-types@4.20260511.1",
     "npm:wrangler@^4.21.1": "4.35.0_@cloudflare+workers-types@4.20260511.1",
+    "npm:wrap-ansi@10": "10.0.2",
     "npm:yaml@^2.9.0": "2.9.0",
     "npm:yauzl@^3.4.0": "3.4.0"
   },
@@ -10608,6 +10612,9 @@
     "has-flag@4.0.0": {
       "integrity": "sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ=="
     },
+    "has-flag@5.0.1": {
+      "integrity": "sha512-CsNUt5x9LUdx6hnk/E2SZLsDyvfqANZSUq4+D3D8RzDJ2M+HDTIkF60ibS1vHaK55vzgiZw1bEPFG9yH7l33wA=="
+    },
     "has-property-descriptors@1.0.2": {
       "integrity": "sha512-55JNKuIW+vq4Ke1BjOTjM2YctQIvCT7GFzHwmfZPGo5wnrgkid0YQtnAleFSqumZm4az3n2BS+erby5ipJdgrg==",
       "dependencies": [
@@ -12204,7 +12211,7 @@
         "cli-table3",
         "marked",
         "node-emoji",
-        "supports-hyperlinks"
+        "supports-hyperlinks@3.2.0"
       ]
     },
     "marked@15.0.12": {
@@ -15140,6 +15147,13 @@
         "strip-ansi@7.2.0"
       ]
     },
+    "string-width@8.3.0": {
+      "integrity": "sha512-ZbmZM0JCihQN91dWnxoipT2KOEyHqEyfRXUyjuRhW8b/xnqPDoq4gWEVApTVa9db2wN8mmoikgFBbjh71+cGeQ==",
+      "dependencies": [
+        "get-east-asian-width",
+        "strip-ansi@7.2.0"
+      ]
+    },
     "string.prototype.trim@1.2.11": {
       "integrity": "sha512-PwvK7BU+CMTJGYQCTZb5RWXIML92lftJLhQz1tBzgKiqGxJaMlBAa48POXaNAC2s4y8jr3EFqrkF9+44neS46w==",
       "dependencies": [
@@ -15321,6 +15335,13 @@
       "dependencies": [
         "has-flag@4.0.0",
         "supports-color@7.2.0"
+      ]
+    },
+    "supports-hyperlinks@4.6.0": {
+      "integrity": "sha512-FL/q/YePS4tFFTNiBOR+zPk2ZrKheqNtmTJ/9OUZ4e1wKHJofDbGQSmSsxS0XNnabSkqexryCaXGvEKz1vf9UQ==",
+      "dependencies": [
+        "has-flag@5.0.1",
+        "supports-color@10.2.2"
       ]
     },
     "supports-preserve-symlinks-flag@1.0.0": {
@@ -16652,6 +16673,13 @@
       ],
       "bin": true
     },
+    "wrap-ansi@10.0.2": {
+      "integrity": "sha512-6OLRNZqRntVGBm26ghZ5eZhCuWWyOkRCSn8XsOIuq5stpCE/tjLbdozd93naILZig0lmD8ANfRwnhn0DLeXGlg==",
+      "dependencies": [
+        "ansi-styles@6.2.3",
+        "string-width@8.3.0"
+      ]
+    },
     "wrap-ansi@6.2.0": {
       "integrity": "sha512-r6lPcBGxZXlIcymEu7InxDMhdW0KDxpLgoFLcguasxCaJ/SOIZwINatK9KY/tf+ZrlywOKU0UDj3ATXUBfxJXA==",
       "dependencies": [
@@ -16968,6 +16996,7 @@
       "npm:chalk@^5.6.2",
       "npm:cross-spawn@^7.0.6",
       "npm:elysia@^1.3.8",
+      "npm:entities@^7.0.1",
       "npm:es-toolkit@^1.46.1",
       "npm:h3@^1.15.0",
       "npm:ioredis@^5.8.2",
@@ -16978,9 +17007,12 @@
       "npm:postgres@^3.4.7",
       "npm:preact@10.19.6",
       "npm:reflect-metadata@~0.2.2",
+      "npm:string-width@^8.2.2",
+      "npm:supports-hyperlinks@^4.5.0",
       "npm:temporal-polyfill@^1.0.1",
       "npm:tsdown@0.22",
       "npm:typescript@^6.0.3",
+      "npm:wrap-ansi@10",
       "npm:yaml@^2.9.0"
     ],
     "members": {
@@ -17091,6 +17123,7 @@
             "npm:cli-highlight@^2.1.11",
             "npm:cli-table3@~0.6.5",
             "npm:enquirer@^2.4.1",
+            "npm:entities@^7.0.1",
             "npm:hono@^4.8.3",
             "npm:icojs@~0.19.5",
             "npm:inquirer-toggle@^1.0.1",
@@ -17100,7 +17133,10 @@
             "npm:pngjs@7",
             "npm:shiki@^1.6.4",
             "npm:smol-toml@^1.6.1",
+            "npm:string-width@^8.2.2",
+            "npm:supports-hyperlinks@^4.5.0",
             "npm:valibot@^1.4.0",
+            "npm:wrap-ansi@10",
             "npm:yaml@^2.9.0"
           ]
         }

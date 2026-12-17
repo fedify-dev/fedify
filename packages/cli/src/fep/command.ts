@@ -5,6 +5,7 @@ import {
   constant,
   flag,
   type InferValue,
+  integer,
   map,
   merge,
   message,
@@ -60,12 +61,33 @@ const statusOption = optional(
     },
   ),
 );
+const showFormat = withDefault(
+  or(
+    map(
+      flag("--raw", {
+        description: message`Print the original Markdown bytes.`,
+      }),
+      () => "raw" as const,
+    ),
+    map(
+      flag("--no-word-wrap", {
+        description: message`Disable word wrap on a terminal.`,
+      }),
+      () => "unwrapped" as const,
+    ),
+    option("--word-wrap", integer({ min: 1, metavar: "COLUMNS" }), {
+      description: message`Wrap terminal prose to this many columns.`,
+    }),
+  ),
+  "auto" as const,
+);
 const show = object({
   action: constant("show"),
   id: argument(id),
   cache: readOptions,
-  raw: option("--raw", {
-    description: message`Print the original Markdown bytes.`,
+  format: showFormat,
+  expandLinks: option("--expand-links", {
+    description: message`Show clickable URLs next to terminal link labels.`,
   }),
 });
 const list = object({

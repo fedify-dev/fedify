@@ -358,7 +358,8 @@ esac
 test("FEP action exit statuses and stdout support scripts", async () => {
   const home = await mkdtemp(join(tmpdir(), "fedify-fep-cli-test-"));
   try {
-    const original = "# FEP-22cd: Example\r\n";
+    const original =
+      "# FEP-22cd: Example\r\n\r\n[Example](https://example.org/)\r\n";
     const files = new Map([
       ["fep/22cd/fep-22cd.md", Buffer.from(original)],
       ["fep/171b/fep-171b.md", Buffer.from("# FEP-171b: Broken context\n")],
@@ -399,6 +400,11 @@ test("FEP action exit statuses and stdout support scripts", async () => {
     const cached = cli("show", "22cd", "--offline");
     equal(cached.status, 0, cached.stderr);
     equal(cached.stdout, original);
+    for (const flags of [["--expand-links"], ["--raw", "--expand-links"]]) {
+      const result = cli("show", "22cd", "--offline", ...flags);
+      equal(result.status, 0, result.stderr);
+      equal(result.stdout, original);
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

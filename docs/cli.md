@@ -411,6 +411,7 @@ Read and search the [Fediverse Enhancement Proposals]
 
 ~~~~ sh
 fedify fep show 22cd
+fedify fep show 22cd --word-wrap=80
 fedify fep FEP-22CD
 fedify fep w3id.org/fep/22cd
 fedify fep list --status final
@@ -441,13 +442,29 @@ file, each result is one tab-separated line with four fields in this order:
 ID, status, title, and canonical `https://w3id.org/fep/<id>` URL. An empty
 result set produces no output and exits successfully.
 
-When stdout is a terminal, `show` renders Markdown and `context` formats
-and highlights JSON. Set `NO_COLOR` to a non-empty value to disable color
-and terminal control sequences while retaining formatting. Redirect
-either command to receive the file's original bytes from the local
-snapshot. `show --raw` does the same even on a terminal. A FEP with no
-attached JSON-LD context exits with status 1. Use `context --allow-missing`
-to make that case succeed with no output. An unknown FEP or a malformed
+When stdout is a terminal, `show` renders Markdown with underlined
+level-one and level-two headings and two blank lines between sections.
+Unordered lists use `•`, and ordered list text aligns across digit counts.
+Nested lists are indented beyond the parent item's text.
+It wraps prose at the terminal width
+or at 80 columns when the width is unavailable.  Use `--word-wrap=80` to
+set a width or `--no-word-wrap` to turn wrapping off.  Choose at most one
+of `--raw`, `--word-wrap`, and `--no-word-wrap`.
+
+On terminals that support OSC 8, web links use clickable labels and
+relative links to other FEPs open their canonical URLs.  Use `--expand-links`
+to show the destination in parentheses after the label.  Both are clickable.
+Terminals without OSC 8 and those using `NO_COLOR` already show destinations
+as text.  Set `FORCE_HYPERLINK` to `1` or `0` to override hyperlink detection.
+Set `NO_COLOR` to a non-empty value to disable color and terminal control
+sequences while retaining formatting.
+
+On a terminal, `context` formats and highlights JSON.  Redirect either
+`show` or `context` to receive the file's original bytes from the local
+snapshot.  `show --raw` does the same even on a terminal, including when
+`--expand-links` is present.  A FEP with no
+attached JSON-LD context exits with status 1.  Use `context --allow-missing`
+to make that case succeed with no output.  An unknown FEP or a malformed
 context still reports an error.
 
 [Fediverse Enhancement Proposals]: https://w3id.org/fep/
