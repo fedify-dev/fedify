@@ -251,8 +251,10 @@ esac
     const script = `
       import assert from "node:assert/strict";
       import { Buffer } from "node:buffer";
-      import { readFile, writeFile } from "node:fs/promises";
+      import { spawn, spawnSync } from "node:child_process";
+      import { readFile, rm, writeFile } from "node:fs/promises";
       import process from "node:process";
+      import { setTimeout } from "node:timers/promises";
       import { downloadFepFiles } from "${source}";
       const path = ${JSON.stringify(proposalPath)};
       const archive = Buffer.from(${JSON.stringify(zipDocument().toString("base64"))}, "base64");
@@ -272,11 +274,78 @@ esac
         await writeFile(git + ".fail", "");
         await assert.rejects(downloadFepFiles(noFallback), /Git clone failed: fixture Git failure/);
         await writeFile(git + ".stall", "");
+        const marker = git + ".helper";
+        async function assertHelperStopped(helper, operation) {
+          let active = true;
+          try {
+            const deadline = performance.now() + 2000;
+            while (active && performance.now() < deadline) {
+              const result = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(helper)], { encoding: "utf8" });
+              assert.ifError(result.error);
+              assert(result.status === 0 || result.status === 1, result.stderr);
+              const state = result.stdout.trim();
+              active = state !== "" && !state.startsWith("Z");
+              if (active) await setTimeout(50);
+            }
+            assert(!active, "Git's helper survived " + operation);
+          } finally {
+            if (active) {
+              try { process.kill(helper, "SIGKILL"); }
+              catch (error) { if (error.code !== "ESRCH") throw error; }
+            }
+          }
+        }
         const started = performance.now();
         await assert.rejects(downloadFepFiles(noFallback, AbortSignal.timeout(750)), /Git was interrupted/);
+        await assertHelperStopped(Number(await readFile(marker, "utf8")), "the timeout");
         assert(performance.now() - started < 5000, "Git helper pipes delayed cancellation");
-        const helper = Number(await readFile(git + ".helper", "utf8"));
-        process.kill(helper, "SIGKILL");
+
+        const evalArgs = ${JSON.stringify(deno ? ["eval", "--cached-only"] : ["--input-type=module", "--eval"])};
+        const refresh = ${JSON.stringify(
+          `import { downloadFepFiles } from "${source}"; await downloadFepFiles().catch(() => {});`,
+        )};
+        const cleanupHandler = ${JSON.stringify(
+          'import process from "node:process"; process.once("SIGINT", () => setTimeout(() => process.exit(42), 20));',
+        )};
+        const immediateExit = ${JSON.stringify(
+          'import process from "node:process"; process.once("SIGINT", () => process.exit(42));',
+        )};
+        for (const [signal, exitCode, setup] of [
+          ["SIGHUP", 129],
+          ["SIGINT", 130],
+          ["SIGTERM", 143],
+          ["SIGINT", 42, cleanupHandler],
+          ["SIGINT", 42, immediateExit],
+        ]) {
+          await rm(marker);
+          const cli = spawn(process.execPath, [...evalArgs, (setup ?? "") + refresh], { stdio: "ignore" });
+          const exited = new Promise((resolve) => {
+            cli.once("error", (error) => resolve({ error }));
+            cli.once("close", (code, signal) => resolve({ code, signal }));
+          });
+          try {
+            let helper = 0;
+            const deadline = performance.now() + 5000;
+            while (helper === 0 && performance.now() < deadline) {
+              helper = Number(await readFile(marker, "utf8").catch((error) => {
+                if (error.code !== "ENOENT") throw error;
+                return "";
+              }));
+              if (helper === 0) await setTimeout(50);
+            }
+            assert(helper > 0, "The Git helper did not start");
+            assert(cli.kill(signal), "The CLI exited before it could receive the signal");
+            const result = await Promise.race([
+              exited,
+              setTimeout(5000, undefined, { ref: false }).then(() => assert.fail("The CLI did not exit")),
+            ]);
+            assert.ifError(result.error);
+            await assertHelperStopped(helper, signal);
+            assert(result.code === exitCode || (setup == null && result.signal === signal), JSON.stringify(result));
+          } finally {
+            cli.kill("SIGKILL");
+          }
+        }
       }
     `;
     const result = evaluateCli(script, home);

@@ -1,6 +1,11 @@
 import crc32 from "crc-32";
 import { Buffer } from "node:buffer";
-import { spawn } from "node:child_process";
+import {
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  spawn,
+  spawnSync,
+} from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +27,37 @@ const maxArchiveSize = 32 * 1024 * 1024;
 
 class GitUnavailable extends Error {}
 
+function killGit(child: ChildProcess): void {
+  if (child.pid == null) return;
+  if (process.platform === "win32") {
+    if (child.exitCode != null || child.signalCode != null) return;
+    const taskkill = join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "taskkill.exe",
+    );
+    const result = spawnSync(
+      taskkill,
+      ["/f", "/t", "/pid", String(child.pid)],
+      {
+        killSignal: "SIGKILL",
+        stdio: "ignore",
+        timeout: 2000,
+        windowsHide: true,
+      },
+    );
+    if (result.status === 0) return;
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      // Fall back to killing Git itself if the process group is gone.
+    }
+  }
+  child.kill("SIGKILL");
+}
+
 function git(
   args: readonly string[],
   cwd: string,
@@ -34,39 +70,18 @@ function git(
     Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
   );
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      "git",
-      [
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "protocol.https.allow=always",
-        "-c",
-        "http.lowSpeedLimit=1",
-        "-c",
-        "http.lowSpeedTime=30",
-        ...args,
-      ],
-      {
-        cwd,
-        env: {
-          ...env,
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: devNull,
-          GIT_TERMINAL_PROMPT: "0",
-        },
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    const processGroup = process.platform !== "win32";
     const output: Buffer[] = [];
     let size = 0;
     let errorOutput = "";
     let failure: Error | undefined;
+    let stopping = false;
+    let child: ChildProcessWithoutNullStreams;
     function stop(error: Error) {
+      if (stopping) return;
+      stopping = true;
       failure ??= error;
-      child.kill("SIGKILL");
-      // Git's HTTPS helper can keep the pipes open after Git exits.
+      killGit(child);
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
@@ -77,7 +92,68 @@ function git(
           cause: signal.reason,
         }),
       );
+    const signalHandlers = processGroup
+      ? (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((signal) => {
+          // A caller's one-shot listener may already have run on delivery.
+          const callerHandlesSignal = process.listenerCount(signal) > 0;
+          return [
+            signal,
+            () => {
+              abort();
+              if (!callerHandlesSignal && process.listenerCount(signal) === 0) {
+                process.kill(process.pid, signal);
+              }
+            },
+          ] as const;
+        })
+      : [];
 
+    const onExit = () => {
+      if (child != null && !stopping) killGit(child);
+    };
+    function removeSignalHandlers() {
+      process.removeListener("exit", onExit);
+      for (const [signal, handler] of signalHandlers) {
+        process.removeListener(signal, handler);
+      }
+    }
+    // Register before Git can start an HTTPS helper in its own process group.
+    for (const [signal, handler] of signalHandlers) {
+      process.once(signal, handler);
+    }
+    // Another signal listener may exit before our signal callback runs.
+    if (processGroup) process.once("exit", onExit);
+    try {
+      child = spawn(
+        "git",
+        [
+          "-c",
+          "protocol.allow=never",
+          "-c",
+          "protocol.https.allow=always",
+          "-c",
+          "http.lowSpeedLimit=1",
+          "-c",
+          "http.lowSpeedTime=30",
+          ...args,
+        ],
+        {
+          cwd,
+          env: {
+            ...env,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: devNull,
+            GIT_TERMINAL_PROMPT: "0",
+          },
+          detached: processGroup,
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+    } catch (error) {
+      removeSignalHandlers();
+      throw error;
+    }
     child.once("error", (error: NodeJS.ErrnoException) => {
       failure ??=
         error.code === "ENOENT" && args[0] === "clone"
@@ -104,6 +180,7 @@ function git(
     });
     child.once("close", (code) => {
       signal.removeEventListener("abort", abort);
+      removeSignalHandlers();
       if (failure != null) reject(failure);
       else if (code !== 0) {
         reject(
