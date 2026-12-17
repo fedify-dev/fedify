@@ -24,6 +24,7 @@ import { curry } from "es-toolkit";
 import {
   type DoubleKnockOpenHop,
   doubleKnockScoped,
+  type HttpMessageSignaturesSpec,
   type HttpMessageSignaturesSpecDeterminer,
 } from "../sig/http.ts";
 import { validateCryptoKey } from "../sig/key.ts";
@@ -32,8 +33,52 @@ const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
 const pendingSpecWrites = new WeakMap<
   HttpMessageSignaturesSpecDeterminer,
-  Map<string, Promise<void>>
+  Map<string, { next?: HttpMessageSignaturesSpec }>
 >();
+
+async function rememberAuthenticatedSpec(
+  determiner: HttpMessageSignaturesSpecDeterminer,
+  origin: string,
+  spec: HttpMessageSignaturesSpec,
+): Promise<void> {
+  const writes = pendingSpecWrites.get(determiner) ??
+    new Map<string, { next?: HttpMessageSignaturesSpec }>();
+  pendingSpecWrites.set(determiner, writes);
+  const active = writes.get(origin);
+  if (active != null) {
+    active.next = spec;
+    return;
+  }
+
+  const state: { next?: HttpMessageSignaturesSpec } = {};
+  writes.set(origin, state);
+  try {
+    await determiner.rememberSpec(origin, spec);
+  } finally {
+    // The caller owns only its first write.  Later loads can finish while
+    // storage is pending, and their latest preference is persisted in order.
+    void flush();
+  }
+
+  async function flush(): Promise<void> {
+    try {
+      while (state.next != null) {
+        const next = state.next;
+        delete state.next;
+        try {
+          await determiner.rememberSpec(origin, next);
+        } catch (error) {
+          logger.debug(
+            "Failed to save the HTTP signature preference for {origin}: {error}",
+            { origin, error },
+          );
+        }
+      }
+    } finally {
+      writes.delete(origin);
+    }
+  }
+}
 
 /**
  * Options for {@link getAuthenticatedDocumentLoader}.
@@ -48,7 +93,8 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * It is used for double-knocking
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
    * Authenticated loaders sharing a determiner serialize preference writes
-   * for each origin.  Waiting for a write counts toward the loader deadline.
+   * for each origin.  While a write is pending, later loads return without
+   * waiting for storage and defer the most recently learned preference.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -125,10 +171,6 @@ export function createAuthenticatedDocumentLoader(
 ): DocumentLoader {
   validateCryptoKey(identity.privateKey);
   const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
-  const writes = specDeterminer == null
-    ? new Map<string, Promise<void>>()
-    : pendingSpecWrites.get(specDeterminer) ?? new Map<string, Promise<void>>();
-  if (specDeterminer != null) pendingSpecWrites.set(specDeterminer, writes);
   async function load(
     url: string,
     options?: DocumentLoaderOptions,
@@ -170,26 +212,16 @@ export function createAuthenticatedDocumentLoader(
               signal,
             );
           },
-          async rememberSpec(origin, spec) {
-            const wait = (write: Promise<void>) =>
-              signal == null
-                ? write
-                : raceWithDocumentLoaderAbort(write, signal);
-            let pending: Promise<void> | undefined;
-            while ((pending = writes.get(origin)) != null) {
-              await wait(pending);
-            }
+          rememberSpec(origin, spec) {
             signal?.throwIfAborted();
-            // Keep the write registered until the storage operation settles,
-            // even if this caller stops waiting for it.
-            const write = Promise.resolve().then(() =>
-              specDeterminer.rememberSpec(origin, spec)
+            const write = rememberAuthenticatedSpec(
+              specDeterminer,
+              origin,
+              spec,
             );
-            const clear = () => {
-              writes.delete(origin);
-            };
-            writes.set(origin, write.then(clear, clear));
-            await wait(write);
+            return signal == null
+              ? write
+              : raceWithDocumentLoaderAbort(write, signal);
           },
         },
         log: curry(logRequest)(logger),
