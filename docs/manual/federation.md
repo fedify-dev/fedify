@@ -266,6 +266,23 @@ the same as the `documentLoaderFactory`, but their purposes are different
 (see also [*Document loader vs. context loader*
 section](./context.md#document-loader-vs-context-loader)).
 
+### `documentLoaderTimeout`
+
+*This option is available since Fedify 2.0.37.*
+
+The built-in document, context, and authenticated document loaders wait up to
+10 seconds per call.  Set this option to a `Temporal.Duration` or a
+duration-like object such as `{ seconds: 20 }` to change their deadline.  Set
+it to `null` to disable the deadline.  An explicit `timeout` in milliseconds
+passed to a built-in loader factory takes precedence, including `null`.
+Custom factories manage their own timeouts.
+
+A key lookup that times out follows the same signature verification failure
+path as other failed key lookups.  The default KV key cache remembers that
+failure for five minutes.  See
+[Document loader timeout](./context.md#document-loader-timeout) for the scope
+of the deadline.
+
 ### `allowPrivateAddress`
 
 *This API is available since Fedify 0.15.0.*

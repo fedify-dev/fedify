@@ -1,10 +1,12 @@
 import { test } from "@fedify/fixture";
 import { CryptographicKey, Multikey } from "@fedify/vocab";
+import { FetchError } from "@fedify/vocab-runtime";
 import { assert } from "@std/assert/assert";
 import { assertEquals } from "@std/assert/assert-equals";
 import { assertInstanceOf } from "@std/assert/assert-instance-of";
+import { fetchKey } from "../sig/key.ts";
 import { KvKeyCache } from "./keycache.ts";
-import { MemoryKvStore } from "./kv.ts";
+import { type KvKey, type KvStoreSetOptions, MemoryKvStore } from "./kv.ts";
 
 test("KvKeyCache.set()", async () => {
   const kv = new MemoryKvStore();
@@ -105,4 +107,35 @@ test("KvKeyCache.get() ignores entries from an earlier generation", async () => 
     await cache.get(new URL("https://example.com/key2")),
     undefined,
   );
+});
+
+test("KvKeyCache preserves the negative TTL for a document loader timeout", async () => {
+  const url = new URL("https://example.com/slow-key");
+  let ttl: KvStoreSetOptions["ttl"];
+  class RecordingKvStore extends MemoryKvStore {
+    override set(key: KvKey, value: unknown, options?: KvStoreSetOptions) {
+      ttl = options?.ttl;
+      return super.set(key, value, options);
+    }
+  }
+  const kv = new RecordingKvStore();
+  let fetches = 0;
+  const documentLoader = () => {
+    fetches++;
+    const error = new FetchError(url, "Timed out after 10 ms");
+    error.cause = new DOMException("Timed out", "TimeoutError");
+    return Promise.reject(error);
+  };
+  const first = await fetchKey(url, CryptographicKey, {
+    documentLoader,
+    keyCache: new KvKeyCache(kv, ["pk"]),
+  });
+  assertEquals(first, { key: null, cached: false });
+  assertEquals(Temporal.Duration.from(ttl!).total("minutes"), 5);
+  const second = await fetchKey(url, CryptographicKey, {
+    documentLoader,
+    keyCache: new KvKeyCache(kv, ["pk"]),
+  });
+  assertEquals(second, { key: null, cached: true });
+  assertEquals(fetches, 1);
 });

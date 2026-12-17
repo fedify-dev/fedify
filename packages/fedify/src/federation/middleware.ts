@@ -17,7 +17,10 @@ import {
   traverseCollection,
 } from "@fedify/vocab";
 import type { CryptoKeyLike, CryptoKeyPairLike } from "@fedify/vocab-runtime";
-import { asCryptoKey } from "@fedify/vocab-runtime/internal";
+import {
+  asCryptoKey,
+  resolveDocumentLoaderTimeout,
+} from "@fedify/vocab-runtime/internal";
 import type {
   AuthenticatedDocumentLoaderFactory,
   DocumentLoader,
@@ -452,7 +455,12 @@ export class FederationImpl<TContextData>
         );
       }
     }
-    const { allowPrivateAddress, userAgent } = options;
+    const { allowPrivateAddress, userAgent, documentLoaderTimeout } = options;
+    const loaderTimeout = resolveDocumentLoaderTimeout(
+      documentLoaderTimeout == null
+        ? documentLoaderTimeout
+        : Temporal.Duration.from(documentLoaderTimeout).total("milliseconds"),
+    );
     this.allowPrivateAddress = allowPrivateAddress ?? false;
     this.documentLoaderFactory = options.documentLoaderFactory ??
       ((opts) => {
@@ -461,6 +469,7 @@ export class FederationImpl<TContextData>
             allowPrivateAddress: opts?.allowPrivateAddress ??
               allowPrivateAddress,
             userAgent: opts?.userAgent ?? userAgent,
+            timeout: opts?.timeout === undefined ? loaderTimeout : opts.timeout,
           }),
           kv: options.kv,
           prefix: this.kvPrefixes.remoteDocument,
@@ -470,10 +479,11 @@ export class FederationImpl<TContextData>
       this.documentLoaderFactory;
     this.authenticatedDocumentLoaderFactory =
       options.authenticatedDocumentLoaderFactory ??
-        ((identity) =>
+        ((identity, opts) =>
           getAuthenticatedDocumentLoader(identity, {
             allowPrivateAddress,
             userAgent,
+            timeout: opts?.timeout === undefined ? loaderTimeout : opts.timeout,
             specDeterminer: new KvSpecDeterminer(
               this.kv,
               this.kvPrefixes.httpMessageSignaturesSpec,

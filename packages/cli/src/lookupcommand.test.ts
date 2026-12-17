@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { test as testWithTimeout } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Keep Deno's dependency cache separate from each child's isolated CLI cache.
@@ -115,7 +116,7 @@ async function withServer(
         const timer = setTimeout(() => {
           timers.delete(timer);
           resolve();
-        }, 1500);
+        }, path === "/slow-past-default" ? 11_000 : 1500);
         timers.set(timer, resolve);
         res.once("close", () => {
           clearTimeout(timer);
@@ -304,6 +305,23 @@ for (
       equal(result.stderr.includes("--authorized-fetch"), false);
     }));
 }
+
+testWithTimeout(
+  "lookup command defaults to ten seconds and honors a longer override",
+  { timeout: 60_000 },
+  () =>
+    withServer(async (origin) => {
+      const url = `${origin}/slow-past-default`;
+      const [withDefault, withOverride] = await Promise.all([
+        runLookup([url]),
+        runLookup(["--timeout", "20", url]),
+      ]);
+      equal(withDefault.code, 1, withDefault.stderr);
+      match(withDefault.stderr, /Request timed out after 10 seconds/);
+      equal(withOverride.code, 0, withOverride.stderr);
+      match(withOverride.stdout, /Successful lookup/);
+    }),
+);
 
 test("lookup command retains batch results when another lookup times out", () =>
   withServer(async (origin) => {

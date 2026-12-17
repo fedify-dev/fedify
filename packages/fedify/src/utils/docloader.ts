@@ -14,6 +14,9 @@ import {
   openDirectFetch,
   openPublicFetch,
   type PublicFetchSession,
+  raceWithDocumentLoaderAbort,
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
 } from "@fedify/vocab-runtime/internal";
 import { getLogger } from "@logtape/logtape";
 import type { TracerProvider } from "@opentelemetry/api";
@@ -63,6 +66,7 @@ export interface GetAuthenticatedDocumentLoaderOptions
  * @param options The options for the document loader.
  * @returns The authenticated document loader.
  * @throws {TypeError} If the key is invalid or unsupported.
+ * @throws {RangeError} If the timeout is outside the supported timer range.
  * @since 0.4.0
  */
 export function getAuthenticatedDocumentLoader(
@@ -109,18 +113,20 @@ type LoadResult =
  */
 export function createAuthenticatedDocumentLoader(
   identity: { keyId: URL; privateKey: CryptoKeyLike },
-  { allowPrivateAddress, userAgent, specDeterminer, tracerProvider }:
+  { allowPrivateAddress, userAgent, specDeterminer, tracerProvider, timeout }:
     GetAuthenticatedDocumentLoaderOptions = {},
   deps: AuthenticatedDocumentLoaderDependencies = {},
 ): DocumentLoader {
   validateCryptoKey(identity.privateKey);
+  const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
   async function load(
     url: string,
     options?: DocumentLoaderOptions,
     redirected = 0,
     visited = new Set<string>(),
   ): Promise<RemoteDocument> {
-    options?.signal?.throwIfAborted();
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     let currentUrl = new URL(url).href;
     validateUrl(currentUrl);
     visited.add(currentUrl);
@@ -145,10 +151,27 @@ export function createAuthenticatedDocumentLoader(
       originalRequest,
       identity,
       {
-        specDeterminer,
+        specDeterminer: signal == null || specDeterminer == null
+          ? specDeterminer
+          : {
+            determineSpec(origin) {
+              signal.throwIfAborted();
+              return raceWithDocumentLoaderAbort(
+                Promise.resolve(specDeterminer.determineSpec(origin)),
+                signal,
+              );
+            },
+            rememberSpec(origin, spec) {
+              signal.throwIfAborted();
+              return raceWithDocumentLoaderAbort(
+                Promise.resolve(specDeterminer.rememberSpec(origin, spec)),
+                signal,
+              );
+            },
+          },
         log: curry(logRequest)(logger),
         tracerProvider,
-        signal: options?.signal,
+        signal,
         validateRedirect: (nextUrl) => {
           follow(nextUrl);
           // Addresses are validated when the next hop is opened:
@@ -157,7 +180,7 @@ export function createAuthenticatedDocumentLoader(
           currentUrl = nextUrl;
         },
       },
-      (hopUrl) => openHop(hopUrl, options?.signal),
+      (hopUrl) => openHop(hopUrl, signal),
       async (response) => {
         let alternateUrl: string | undefined;
         const document = await getRemoteDocument(
@@ -167,6 +190,7 @@ export function createAuthenticatedDocumentLoader(
             alternateUrl = url;
             return Promise.resolve(ALTERNATE_PLACEHOLDER);
           },
+          signal,
         );
         if (alternateUrl == null) return { document };
         // A Link header alternate leaves the body unread.  getRemoteDocument()
@@ -184,6 +208,7 @@ export function createAuthenticatedDocumentLoader(
         return { alternateUrl };
       },
     );
+    signal?.throwIfAborted();
     if ("document" in result) return result.document;
     // The alternate document is loaded after the current hop is closed:
     follow(result.alternateUrl);
@@ -205,7 +230,14 @@ export function createAuthenticatedDocumentLoader(
     signal?: AbortSignal,
   ): Promise<PublicFetchSession> {
     try {
-      return await openUnvalidatedHop(url, signal);
+      signal?.throwIfAborted();
+      const session = await openUnvalidatedHop(url, signal);
+      if (signal == null) return session;
+      if (signal.aborted) {
+        await session.close();
+        signal.throwIfAborted();
+      }
+      return closeSessionOnAbort(session, signal);
     } catch (error) {
       if (error instanceof UrlError) {
         if (error.reason === "dns") {
@@ -230,5 +262,39 @@ export function createAuthenticatedDocumentLoader(
       throw new UrlError("URLs with credentials are not allowed");
     }
   }
-  return (url, options) => load(url, options);
+  return withDocumentLoaderTimeout(
+    (url, options) => load(url, options),
+    resolvedTimeout,
+  );
+}
+
+/** Closes an authenticated hop even if signing has not finished yet. */
+function closeSessionOnAbort(
+  session: PublicFetchSession,
+  signal: AbortSignal,
+): PublicFetchSession {
+  let closing: Promise<void> | undefined;
+  function close(): Promise<void> {
+    signal.removeEventListener("abort", onAbort);
+    return closing ??= session.close();
+  }
+  function onAbort(): void {
+    close().catch((error) => {
+      logger.debug("Failed to close the session for {url}: {error}", {
+        url: session.url.href,
+        error,
+      });
+    });
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return {
+    get url() {
+      return session.url;
+    },
+    async fetch(input, init) {
+      signal.throwIfAborted();
+      return await session.fetch(input, init);
+    },
+    close,
+  };
 }

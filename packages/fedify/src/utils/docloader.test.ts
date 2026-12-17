@@ -8,7 +8,7 @@ import {
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { assertEquals, assertRejects } from "@std/assert";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects } from "node:assert/strict";
+import { deepStrictEqual, ok, rejects, throws } from "node:assert/strict";
 import { verifyRequest } from "../sig/http.ts";
 import { rsaPrivateKey2 } from "../testing/keys.ts";
 import {
@@ -38,6 +38,62 @@ function publicPolicyHop(
 }
 
 const publicLookup = () => Promise.resolve([{ address: "8.8.8.8", family: 4 }]);
+
+test("getAuthenticatedDocumentLoader() validates timeouts", () => {
+  for (const timeout of [0, -1, NaN, Infinity, 2_147_483_648]) {
+    throws(
+      () => getAuthenticatedDocumentLoader(identity, { timeout }),
+      RangeError,
+    );
+  }
+});
+
+test("getAuthenticatedDocumentLoader() closes a hop during signature spec selection", async () => {
+  const url = "https://example.com/deadline";
+  const { promise: selecting, resolve: select } = Promise.withResolvers<void>();
+  const { promise: pending, resolve: resume } = Promise.withResolvers<
+    "rfc9421"
+  >();
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>();
+  let fetches = 0;
+  const loader = createAuthenticatedDocumentLoader(identity, {
+    timeout: 100,
+    specDeterminer: {
+      determineSpec() {
+        select();
+        return pending;
+      },
+      rememberSpec() {},
+    },
+  }, {
+    openHop: () =>
+      Promise.resolve({
+        url: new URL(url),
+        fetch() {
+          fetches++;
+          return Promise.resolve(Response.json({}));
+        },
+        close() {
+          close();
+          return Promise.resolve();
+        },
+      }),
+  });
+  const loading = loader(url);
+  try {
+    await selecting;
+    await rejects(
+      loading,
+      (error) =>
+        error instanceof FetchError && error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+    await closed;
+  } finally {
+    resume("rfc9421");
+  }
+  deepStrictEqual(fetches, 0);
+});
 
 test("getAuthenticatedDocumentLoader()", async (t) => {
   fetchMock.spyGlobal();

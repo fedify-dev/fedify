@@ -1,6 +1,6 @@
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects } from "node:assert";
+import { deepStrictEqual, ok, rejects, throws } from "node:assert";
 import type { LookupAddress } from "node:dns";
 import { test } from "@fedify/fixture";
 import { createServer } from "node:http";
@@ -44,6 +44,146 @@ function openUnpinnedHop(url: string): Promise<PublicFetchSession> {
     lookup: lookupTestAddresses,
   });
 }
+
+test("getDocumentLoader() defaults to a deadline while opening a hop", async () => {
+  const url = "https://example.com/deadline";
+  const { promise, resolve } = Promise.withResolvers<PublicFetchSession>();
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>();
+  const loader = createDocumentLoader({}, { openHop: () => promise });
+  const setTimer = globalThis.setTimeout;
+  let delay: number | undefined;
+  let expire: (() => void) | undefined;
+  let loading: Promise<RemoteDocument>;
+  let fetched = false;
+  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    delay = ms;
+    expire = callback;
+    return setTimer(callback, ms);
+  }) as typeof setTimeout;
+  try {
+    loading = loader(url);
+  } finally {
+    globalThis.setTimeout = setTimer;
+  }
+  try {
+    deepStrictEqual(delay, 10_000);
+    ok(expire != null);
+    expire();
+    await rejects(
+      loading,
+      (error) =>
+        error instanceof FetchError && error.url.href === url &&
+        error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+  } finally {
+    resolve({
+      url: new URL(url),
+      fetch: () => {
+        fetched = true;
+        return Promise.resolve(Response.json({}));
+      },
+      close: () => {
+        close();
+        return Promise.resolve();
+      },
+    });
+    await loading.catch(() => {});
+  }
+  await closed;
+  deepStrictEqual(fetched, false);
+});
+
+test("getDocumentLoader() validates the timer range", () => {
+  for (const timeout of [0, -1, NaN, Infinity, 2_147_483_648]) {
+    throws(() => getDocumentLoader({ timeout }), RangeError);
+  }
+  getDocumentLoader({ timeout: null });
+  getDocumentLoader({ timeout: 0.01 });
+});
+
+test("getDocumentLoader() cancels a pending body read after a redirect", async () => {
+  const url = "https://example.com/deadline";
+  const target = url + "/next";
+  const { promise: reading, resolve: startReading } = Promise.withResolvers<
+    void
+  >();
+  const { promise: cancelled, resolve: cancel } = Promise.withResolvers<void>();
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>();
+  const stream = new ReadableStream<Uint8Array>({
+    pull() {
+      startReading();
+    },
+    cancel() {
+      cancel();
+    },
+  }, { highWaterMark: 0 });
+  const hops: string[] = [];
+  const loader = createDocumentLoader({ timeout: 7.5 }, {
+    openHop(hop) {
+      hops.push(hop);
+      return Promise.resolve({
+        url: new URL(hop),
+        fetch: () =>
+          Promise.resolve(
+            hop === url ? Response.redirect(target) : new Response(stream),
+          ),
+        close: () => {
+          if (hop === target) close();
+          return Promise.resolve();
+        },
+      });
+    },
+  });
+
+  const setTimer = globalThis.setTimeout;
+  let expire: (() => void) | undefined;
+  let scheduled: number | undefined;
+  let loading: Promise<RemoteDocument>;
+  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    expire = callback;
+    scheduled = ms;
+    return setTimer(callback, 30_000);
+  }) as typeof setTimeout;
+  try {
+    loading = loader(url);
+  } finally {
+    globalThis.setTimeout = setTimer;
+  }
+  await reading;
+  try {
+    deepStrictEqual(scheduled, 8);
+    ok(expire != null);
+    expire();
+    await rejects(
+      loading,
+      (error) =>
+        error instanceof FetchError && error.url.href === url &&
+        error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+    await cancelled;
+    await closed;
+    deepStrictEqual(hops, [url, target]);
+    deepStrictEqual(stream.locked, false);
+  } finally {
+    expire?.();
+    await loading.catch(() => {});
+  }
+});
+
+test("getDocumentLoader() preserves a caller's abort reason while opening a hop", async () => {
+  const reason = new Error("Caller cancelled");
+  const caller = new AbortController();
+  const loader = createDocumentLoader({ timeout: 1000 }, {
+    openHop: () => new Promise(() => {}),
+  });
+  const pending = loader("https://example.com/abort", {
+    signal: caller.signal,
+  });
+  caller.abort(reason);
+  await rejects(pending, (error) => error === reason);
+});
 
 test("new FetchError()", () => {
   const e = new FetchError("https://example.com/", "An error message.");

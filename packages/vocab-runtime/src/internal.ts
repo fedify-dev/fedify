@@ -27,3 +27,10 @@ export function markOmittedAssertionMethod(actor: object): void {
 export function hasOmittedAssertionMethod(actor: object): boolean {
   return Object.hasOwn(actor, omittedAssertionMethod);
 }
+export {
+  DEFAULT_DOCUMENT_LOADER_TIMEOUT,
+  MAX_DOCUMENT_LOADER_TIMEOUT,
+  raceWithDocumentLoaderAbort,
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
+} from "./docloader-timeout.ts";
