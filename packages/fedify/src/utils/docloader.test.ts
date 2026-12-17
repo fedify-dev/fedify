@@ -101,13 +101,11 @@ test("authenticated loader retries return while a preference write is pending", 
   const release = Promise.withResolvers<void>();
   const savedLatest = Promise.withResolvers<void>();
   const writes: string[] = [];
+  const attempts: boolean[] = [];
   let remembered: string | undefined;
-  let determinations = 0;
   const specDeterminer = {
     determineSpec() {
-      return ++determinations <= 2
-        ? "rfc9421" as const
-        : "draft-cavage-http-signatures-12" as const;
+      return "rfc9421" as const;
     },
     async rememberSpec(_origin: string, spec: string) {
       writes.push(spec);
@@ -123,7 +121,15 @@ test("authenticated loader retries return while a preference write is pending", 
     openHop: () =>
       Promise.resolve({
         url: new URL(url),
-        fetch: () => Promise.resolve(Response.json({})),
+        fetch(request: Request) {
+          const modern = request.headers.has("Signature-Input");
+          attempts.push(modern);
+          return Promise.resolve(
+            attempts.length > 1 && modern
+              ? new Response(null, { status: 401 })
+              : Response.json({}),
+          );
+        },
         close: () => Promise.resolve(),
       }),
   };
@@ -147,6 +153,8 @@ test("authenticated loader retries return while a preference write is pending", 
     const signal = AbortSignal.timeout(1000);
     deepStrictEqual((await retry(url, { signal })).document, {});
     deepStrictEqual((await retry(url, { signal })).document, {});
+    // The third load starts with the learned spec while storage is still held.
+    deepStrictEqual(attempts, [true, true, false, false]);
     deepStrictEqual(writes, ["rfc9421"]);
     release.resolve();
     await savedLatest.promise;

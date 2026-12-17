@@ -31,9 +31,12 @@ import { validateCryptoKey } from "../sig/key.ts";
 
 const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
+interface PendingSpecWrite {
+  latest?: { spec: HttpMessageSignaturesSpec };
+}
 const pendingSpecWrites = new WeakMap<
   HttpMessageSignaturesSpecDeterminer,
-  Map<string, { next?: HttpMessageSignaturesSpec }>
+  Map<string, PendingSpecWrite>
 >();
 
 async function rememberAuthenticatedSpec(
@@ -42,15 +45,15 @@ async function rememberAuthenticatedSpec(
   spec: HttpMessageSignaturesSpec,
 ): Promise<void> {
   const writes = pendingSpecWrites.get(determiner) ??
-    new Map<string, { next?: HttpMessageSignaturesSpec }>();
+    new Map<string, PendingSpecWrite>();
   pendingSpecWrites.set(determiner, writes);
   const active = writes.get(origin);
   if (active != null) {
-    active.next = spec;
+    active.latest = { spec };
     return;
   }
 
-  const state: { next?: HttpMessageSignaturesSpec } = {};
+  const state: PendingSpecWrite = {};
   writes.set(origin, state);
   try {
     await determiner.rememberSpec(origin, spec);
@@ -61,12 +64,12 @@ async function rememberAuthenticatedSpec(
   }
 
   async function flush(): Promise<void> {
+    let attempted: PendingSpecWrite["latest"];
     try {
-      while (state.next != null) {
-        const next = state.next;
-        delete state.next;
+      while (state.latest != null && state.latest !== attempted) {
+        attempted = state.latest;
         try {
-          await determiner.rememberSpec(origin, next);
+          await determiner.rememberSpec(origin, attempted.spec);
         } catch (error) {
           logger.debug(
             "Failed to save the HTTP signature preference for {origin}: {error}",
@@ -94,7 +97,7 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
    * Authenticated loaders sharing a determiner serialize preference writes
    * for each origin.  While a write is pending, later loads return without
-   * waiting for storage and defer the most recently learned preference.
+   * waiting for storage and reuse the most recently deferred preference.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -205,8 +208,11 @@ export function createAuthenticatedDocumentLoader(
       {
         specDeterminer: specDeterminer == null ? undefined : {
           determineSpec(origin) {
+            signal?.throwIfAborted();
+            const deferred = pendingSpecWrites.get(specDeterminer)?.get(origin)
+              ?.latest;
+            if (deferred != null) return deferred.spec;
             if (signal == null) return specDeterminer.determineSpec(origin);
-            signal.throwIfAborted();
             return raceWithDocumentLoaderAbort(
               Promise.resolve(specDeterminer.determineSpec(origin)),
               signal,
