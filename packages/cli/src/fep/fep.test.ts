@@ -29,6 +29,7 @@ const proposalPath = "fep/22cd/fep-22cd.md";
 const proposal = Buffer.from(
   "---\r\nstatus: DRAFT\r\n---\r\n# FEP-22cd: Attributing translations\r\n\r\n" +
     "[relative][ref] and [absolute](https://fediverse.codeberg.page/fep/fep/2931/#x). See FEP-171b.\r\n\r\n" +
+    "[Percent-encoded relative](../7aa9/fep%2d7aa9.md).\r\n\r\n" +
     "[ref]: ../171b/fep&#45;171b.md\r\n[unused]: https://w3id.org/fep/cccc\r\n\r\n" +
     "\x60\x60\x60md\r\n[code](https://w3id.org/fep/dddd)\r\n\x60\x60\x60\r\n",
 );
@@ -69,6 +70,15 @@ test("FEP document URLs normalize without following links", () => {
   ])
     equal(fepId(value), undefined, value);
   equal(fepId("../171b/fep-171b.md#terms", "22cd"), "171b");
+  equal(fepId("../171b/fep%2d171b.md#terms", "22cd"), "171b");
+  for (const value of [
+    "../171b/fep%252d171b.md",
+    "../171b/fep%zz171b.md",
+    "../171b%2ffep-171b.md",
+    "../171b%5cfep-171b.md",
+  ]) {
+    equal(fepId(value, "22cd"), undefined, value);
+  }
 });
 
 test("FEP metadata, search ranks, citations, and JSON-LD selection", () => {
@@ -91,6 +101,7 @@ test("FEP metadata, search ranks, citations, and JSON-LD selection", () => {
   const cited = docs.find((doc) => doc.id === "22cd")!;
   equal(cites(cited, "171b"), true);
   equal(cites(cited, "2931"), true);
+  equal(cites(cited, "7aa9"), true);
   equal(cites(cited, "cccc"), false);
   equal(cites(cited, "dddd"), false);
   deepStrictEqual(fepContext(fixture, "22cd")?.bytes, context);

@@ -65,7 +65,14 @@ export function fepId(input: string, relativeTo?: string): string | undefined {
         relativeTo != null &&
         !/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(input)
       ) {
-        id = documentPath.exec(path)?.[1];
+        let relativePath = path;
+        try {
+          // Keep encoded forward slashes from becoming path separators.
+          relativePath = decodeURI(path);
+        } catch {
+          // Match the original path if the escapes are malformed.
+        }
+        id = documentPath.exec(relativePath)?.[1];
       }
       break;
   }
