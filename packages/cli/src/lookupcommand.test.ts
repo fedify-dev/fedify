@@ -413,6 +413,21 @@ test(
 );
 
 test(
+  "lookup command exits after an ordinary failure with pending work",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const result = await runLookup(
+        [`${origin}/500`, `${origin}/success`],
+        "setInterval(() => {}, 1_000);",
+      );
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /HTTP 500/);
+      match(result.stdout, /Successful lookup/);
+    }),
+);
+
+test(
   "lookup command exits successfully after recovering a collection timeout",
   { ignore: "Bun" in globalThis || "Deno" in globalThis },
   async () => {

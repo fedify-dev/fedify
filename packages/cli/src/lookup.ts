@@ -439,7 +439,7 @@ export async function runLookup(
   } finally {
     await server?.close();
   }
-  if (outcome === "timeout" || loaderTimedOut) {
+  if (outcome !== "success" || loaderTimedOut) {
     // A timed-out native operation can still keep the event loop alive.
     // Drain any queued diagnostics and partial results before exiting.
     await Promise.all(
@@ -449,7 +449,6 @@ export async function runLookup(
     );
     process.exit(outcome === "success" ? 0 : 1);
   }
-  if (outcome === "failure") process.exitCode = 1;
 }
 
 type LookupOutcome = "success" | "failure" | "timeout";
