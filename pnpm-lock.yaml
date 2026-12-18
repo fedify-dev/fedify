@@ -240,21 +240,6 @@ catalogs:
     yaml:
       specifier: ^2.9.0
       version: 2.9.0
-    '@types/yauzl':
-      specifier: ^3.4.0
-      version: 3.4.0
-    crc-32:
-      specifier: ^1.2.2
-      version: 1.2.2
-    marked:
-      specifier: ^15.0.12
-      version: 15.0.12
-    marked-terminal:
-      specifier: ^7.3.1
-      version: 7.3.1
-    yauzl:
-      specifier: ^3.4.0
-      version: 3.4.0
 
 packageExtensionsChecksum: sha256-+GXXKYHbw1lzSnRWbon1vZFRiwVSM6KiTqdSTSnqmmU=
 
@@ -1225,16 +1210,16 @@ importers:
   packages/cli:
     dependencies:
       yauzl:
-        specifier: 'catalog:'
+        specifier: ^3.4.0
         version: 3.4.0
       marked-terminal:
-        specifier: 'catalog:'
+        specifier: ^7.3.1
         version: 7.3.1(marked@15.0.12)
       marked:
-        specifier: 'catalog:'
+        specifier: ^15.0.12
         version: 15.0.12
       crc-32:
-        specifier: 'catalog:'
+        specifier: ^1.2.2
         version: 1.2.2
       '@cfworker/json-schema':
         specifier: ^4.1.1
@@ -1379,7 +1364,7 @@ importers:
         version: 2.9.0
     devDependencies:
       '@types/yauzl':
-        specifier: 'catalog:'
+        specifier: ^3.4.0
         version: 3.4.0
       '@fedify/fixture':
         specifier: workspace:*

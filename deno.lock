@@ -17123,9 +17123,11 @@
             "npm:@poppanator/http-constants@^1.1.1",
             "npm:@resvg/resvg-wasm@^2.6.2",
             "npm:@types/pngjs@^6.0.5",
+            "npm:@types/yauzl@^3.4.0",
             "npm:chalk@^5.6.2",
             "npm:cli-highlight@^2.1.11",
             "npm:cli-table3@~0.6.5",
+            "npm:crc-32@^1.2.2",
             "npm:enquirer@^2.4.1",
             "npm:entities@^7.0.1",
             "npm:hono@^4.8.3",
@@ -17133,6 +17135,8 @@
             "npm:inquirer-toggle@^1.0.1",
             "npm:inquirer@^12.9.4",
             "npm:jimp@^1.6.1",
+            "npm:marked-terminal@^7.3.1",
+            "npm:marked@^15.0.12",
             "npm:ora@^8.2.0",
             "npm:pngjs@7",
             "npm:shiki@^1.6.4",
@@ -17141,7 +17145,8 @@
             "npm:supports-hyperlinks@^4.5.0",
             "npm:valibot@^1.4.0",
             "npm:wrap-ansi@10",
-            "npm:yaml@^2.9.0"
+            "npm:yaml@^2.9.0",
+            "npm:yauzl@^3.4.0"
           ]
         }
       },
