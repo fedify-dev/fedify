@@ -15,6 +15,8 @@ const INITIALIZE_BACKOFF_MS = 10;
 const LEASE_DURATION_MS = 60_000;
 const LEASE_RENEWAL_MS = 20_000;
 const LEASE_WRITE_TIMEOUT_MS = 5_000;
+const MAX_HANDLER_FAILURES = 10;
+const MAX_RETRY_DELAY_MS = 60_000;
 
 // Shared with ParallelMessageQueue without exposing a new public queue option.
 const listenInParallel: unique symbol = Symbol.for(
@@ -126,9 +128,10 @@ export interface PostgresMessageQueueOptions {
    * This skips only the table's schema DDL.  Driver-specific runtime setup,
    * such as detecting whether the driver serializes JSON parameters on its
    * own, still runs before the first message is enqueued.  When this option
-   * is enabled, add nullable `lease_token uuid` and
-   * `lease_until timestamp with time zone` columns without defaults or
-   * generation expressions before starting queue consumers.
+   * is enabled, add nullable `lease_token uuid`,
+   * `lease_until timestamp with time zone`, and `failed_attempts integer`
+   * columns without defaults or generation expressions before starting
+   * queue consumers.
    * @default `false`
    */
   readonly initialized?: boolean;
@@ -147,7 +150,7 @@ export interface PostgresMessageQueueOptions {
    * A timed-out handler can still acknowledge its job if it succeeds within
    * 60 seconds of deferral and before the listener stops accepting writes.
    * Once `listen()` returns, any pending timed-out handler leaves its job
-   * eligible for retry.
+   * eligible for retry if it has fewer than 10 recorded failures.
    * A timeout frees the worker slot while the original handler can still run.
    *
    * Use `{ seconds: 0 }` to disable the timeout (not recommended in production).
@@ -448,8 +451,9 @@ export class PostgresMessageQueue implements MessageQueue {
           FROM ${this.#sql(this.#tableName)}
           WHERE ordering_key IS NULL
             AND created + delay < statement_timestamp()
+            AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
             AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-          ORDER BY created, id
+          ORDER BY GREATEST(created + delay, lease_until), created, id
           LIMIT 1
           FOR UPDATE SKIP LOCKED
         )
@@ -489,13 +493,14 @@ export class PostgresMessageQueue implements MessageQueue {
         FROM ${this.#sql(this.#tableName)}
         WHERE ordering_key IS NOT NULL
           AND created + delay < statement_timestamp()
+          AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
           AND (lease_until IS NULL OR lease_until <= statement_timestamp())
           ${
         tried.length > 0
           ? this.#sql`AND ordering_key NOT IN ${this.#sql(tried)}`
           : this.#sql``
       }
-        ORDER BY created, id
+        ORDER BY GREATEST(created + delay, lease_until), created, id
         LIMIT 1
       `.values() as unknown as [string, number][];
       if (candidate == null) return;
@@ -518,6 +523,7 @@ export class PostgresMessageQueue implements MessageQueue {
             FROM ${tx(this.#tableName)}
             WHERE ordering_key = ${key}
               AND created + delay < statement_timestamp()
+              AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
               AND (lease_until IS NULL OR lease_until <= statement_timestamp())
               AND NOT EXISTS (
                 SELECT 1 FROM ${tx(this.#tableName)}
@@ -525,7 +531,7 @@ export class PostgresMessageQueue implements MessageQueue {
                   AND ordering_key = ${key} AND lease_token IS NOT NULL
                   AND lease_until > statement_timestamp()
               )
-            ORDER BY created, id
+            ORDER BY GREATEST(created + delay, lease_until), created, id
             LIMIT 1
             FOR UPDATE SKIP LOCKED
           )
@@ -651,6 +657,16 @@ export class PostgresMessageQueue implements MessageQueue {
           (tx) => this.#changeLease(tx, id, token, operation),
           operation === "defer-timeout" ? signal : undefined,
         );
+        if (result?.failedAttempts === MAX_HANDLER_FAILURES) {
+          logger.warn(
+            "PostgreSQL queue job {jobId} in {tableName} reached {failedAttempts} handler failures. The job remains stored and automatic retries have stopped. Investigate the earlier handler errors, then follow the Fedify changelog to reset this job's retry count after correcting the cause.",
+            {
+              jobId: id,
+              tableName: this.#tableName,
+              failedAttempts: result.failedAttempts,
+            },
+          );
+        }
         const deferredUntil = result?.deferredUntil;
         if (deferredUntil != null) {
           void pendingHandler?.then(
@@ -734,7 +750,9 @@ export class PostgresMessageQueue implements MessageQueue {
     id: string,
     token: string,
     operation: "renew" | "acknowledge" | "release" | "defer" | "defer-timeout",
-  ): Promise<{ count: number; deferredUntil?: string }> {
+  ): Promise<
+    { count: number; deferredUntil?: string; failedAttempts?: number }
+  > {
     // Lock the row before checking the wall clock.  A statement that waited
     // behind another worker must not act on a lease that expired while waiting.
     const table = sql(this.#tableName);
@@ -761,26 +779,43 @@ export class PostgresMessageQueue implements MessageQueue {
       `;
       return { count: result.count };
     }
-    const until = operation === "release" ? sql`NULL` : sql`
-      clock_timestamp() +
-        ${
-      operation === "renew" || operation === "defer-timeout"
-        ? LEASE_DURATION_MS
-        : Math.max(1000, this.#pollIntervalMs)
+    const deferring = operation === "defer" || operation === "defer-timeout";
+    const baseDelay = Math.max(1000, this.#pollIntervalMs);
+    let until = sql`clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'`;
+    if (operation === "release") until = sql`NULL`;
+    else if (operation === "defer") {
+      until = sql`clock_timestamp() + LEAST(
+        ${Math.max(MAX_RETRY_DELAY_MS, baseDelay)}::float8,
+        ${baseDelay}::float8 * power(2.0::float8, COALESCE(failed_attempts, 0))
+      ) * interval '1 ms'`;
     }
-        * interval '1 ms'
-    `;
-    const result = await sql<{ lease_until: string | null }[]>`
+    const result = await sql<
+      { lease_until: string | null; failed_attempts: number }[]
+    >`
       ${liveOwner}
       UPDATE ${table}
       SET lease_token = ${operation === "renew" ? token : null},
           lease_until = ${until}
-      WHERE id IN (SELECT id FROM live) AND lease_token = ${token}
-      ${
-      operation === "defer-timeout" ? sql`RETURNING lease_until::text` : sql``
+          ${
+      deferring
+        ? sql`, failed_attempts = COALESCE(failed_attempts, 0) + 1`
+        : sql``
     }
+      WHERE id IN (SELECT id FROM live) AND lease_token = ${token}
+      ${deferring ? sql`RETURNING lease_until::text, failed_attempts` : sql``}
     `.values();
-    return { count: result.count, deferredUntil: result[0]?.[0] ?? undefined };
+    const deferredUntil = result[0]?.[0];
+    const failedAttempts = result[0]?.[1];
+    return {
+      count: result.count,
+      deferredUntil: operation === "defer-timeout" &&
+          typeof deferredUntil === "string"
+        ? deferredUntil
+        : undefined,
+      failedAttempts: typeof failedAttempts === "number"
+        ? failedAttempts
+        : undefined,
+    };
   }
 
   /**
@@ -819,7 +854,8 @@ export class PostgresMessageQueue implements MessageQueue {
         created timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
         ordering_key text,
         lease_token uuid,
-        lease_until timestamp with time zone
+        lease_until timestamp with time zone,
+        failed_attempts integer
       );
     `;
         // Add ordering_key column if it doesn't exist (for existing tables)
@@ -908,7 +944,8 @@ export class PostgresMessageQueue implements MessageQueue {
         END AS issue
       FROM (VALUES
         ('lease_token', 'uuid'::regtype),
-        ('lease_until', 'timestamp with time zone'::regtype)
+        ('lease_until', 'timestamp with time zone'::regtype),
+        ('failed_attempts', 'integer'::regtype)
       ) AS expected(name, type)
       LEFT JOIN pg_catalog.pg_attribute AS attribute
         ON attribute.attrelid = ${relation}::oid
@@ -927,7 +964,8 @@ export class PostgresMessageQueue implements MessageQueue {
         await tx`
           ALTER TABLE ${tx(this.#tableName)}
             ADD COLUMN IF NOT EXISTS lease_token uuid,
-            ADD COLUMN IF NOT EXISTS lease_until timestamp with time zone
+            ADD COLUMN IF NOT EXISTS lease_until timestamp with time zone,
+            ADD COLUMN IF NOT EXISTS failed_attempts integer
         `;
       });
       columns = await inspect();
@@ -937,7 +975,7 @@ export class PostgresMessageQueue implements MessageQueue {
       .map((column) => `${column[0]}: ${column[1]}`);
     if (problems.length > 0) {
       logger.warn(
-        "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected lease columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid) and lease_until (timestamp with time zone), both without defaults or generation expressions.",
+        "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected queue columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid), lease_until (timestamp with time zone), and failed_attempts (integer), all without defaults or generation expressions.",
         {
           tableName: this.#tableName,
           columnProblems: problems.join(", "),

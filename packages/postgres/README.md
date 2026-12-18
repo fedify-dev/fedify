@@ -52,18 +52,21 @@ Upgrading PostgreSQL queues
 ---------------------------
 
 Stop all consumers sharing a queue table before upgrading.  Fedify adds the
-lease columns during automatic initialization.  For `initialized: true`,
-have the table owner add nullable `lease_token uuid` and
-`lease_until timestamp with time zone` columns without defaults before
-restarting the workers.  Workers need `SELECT` and `UPDATE` on the lease
-columns in addition to existing queue permissions.  Grant producer-only
-roles column-level `INSERT` on `message`, `delay`, and `ordering_key`.
+queue state columns during automatic initialization.  For `initialized: true`,
+have the table owner add nullable `lease_token uuid`,
+`lease_until timestamp with time zone`, and `failed_attempts integer`
+columns without defaults before restarting the workers.  Workers need
+`SELECT` and `UPDATE` on these columns in addition to existing queue
+permissions.  Grant producer-only roles column-level `INSERT` on `message`,
+`delay`, and `ordering_key`.
 
-For the migration SQL, verification steps, and rollback procedure, see
-the [Fedify changelog].  Upgrade *@fedify/fedify* and *@fedify/postgres*
-together when using `ParallelMessageQueue` and pass the
-`PostgresMessageQueue` directly to it.  Place custom decorators outside
-the resulting parallel queue.  If a decorator wraps a handler, have it
-return the handler's result.
+After ten recorded handler failures, Fedify retains the job and logs its ID
+and table name.  Automatic retries for that job stop.  The [Fedify changelog]
+includes migration SQL, verification steps, instructions for resuming a
+parked job, and a rollback procedure.  Upgrade *@fedify/fedify* and
+*@fedify/postgres* together when using `ParallelMessageQueue` and pass the
+`PostgresMessageQueue` directly to it.  Place custom decorators outside the
+resulting parallel queue.  If a decorator wraps a handler, have it return the
+handler's result.
 
 [Fedify changelog]: https://fedify.dev/changelog

@@ -10,7 +10,7 @@ links:
     idempotent handlers where repeated effects matter.  [[#1459], [#1487]]
 
     A timed-out handler can still acknowledge its job if it succeeds during
-    the 60-second wait before retry and the listener has not been aborted.
+    the 60-second grace period and the listener has not been aborted.
     Abort stops new late acknowledgments, including while `listen()` is
     still draining.  Shutdown waits for writes already in progress.  The
     server-side statement timeout limits execution on PostgreSQL, and
@@ -40,11 +40,39 @@ links:
     `postgres(url, { connection: { lock_timeout: 5000 } })` sets a five-second
     limit per lock acquisition.
 
-    A job whose error keeps escaping the queue handler remains in the queue
-    with its payload.  Monitor recurring handler failures.  The job can keep
-    retrying until the cause is corrected or an operator removes it.  Fedify
-    handles inbox listener errors through its inbox retry policy.  When that
-    policy gives up, the queue handler returns and the job is acknowledged.
+    Workers pick the earliest-ready job within each claim path.  The wait
+    after a handler error starts at the larger of one second and
+    `pollInterval`.  Each subsequent error doubles the delay up to 60
+    seconds, or keeps it at the initial delay if that already exceeds 60
+    seconds.  Handler timeouts retain the 60-second grace period described
+    above.
+
+    After ten recorded failures, including timeouts, the queue stops
+    claiming the job and logs a warning with its ID and table name.  The job
+    stays in the table with its payload.  Worker crashes and shutdowns that
+    leave an active lease to expire do not increment the failure count.
+    Fedify handles inbox listener errors through its inbox retry policy.
+    When that policy gives up, the queue handler returns and the job is
+    acknowledged.
+
+    Investigate the earlier handler errors before resuming a parked job.
+    After correcting the cause, run the following as the queue table owner
+    or a worker role with the required `SELECT` and `UPDATE` privileges.
+    Substitute the actual table and the job ID from the warning.  The
+    filter gives any detached handler its full grace period and limits
+    the update to the specified parked job.  A handler can still be running
+    after its grace period, so account for repeated side effects before
+    restarting the job.  Workers discover the reset job on their next poll.
+
+    ~~~~ sql
+    UPDATE "public"."fedify_message_v2"
+    SET failed_attempts = NULL, lease_until = NULL
+    WHERE id = '00000000-0000-0000-0000-000000000000'
+      AND failed_attempts >= 10
+      AND lease_token IS NULL
+      AND lease_until <= statement_timestamp();
+    ~~~~
+
     An enqueue that has stored a job succeeds even if its wake-up notification
     fails.  Workers discover the stored job by polling.
     PostgreSQL stores an unkeyed `enqueueMany()` batch in one transaction.
@@ -82,7 +110,8 @@ links:
     SET LOCAL lock_timeout = '5s';
     ALTER TABLE "public"."fedify_message_v2"
       ADD COLUMN IF NOT EXISTS "lease_token" uuid,
-      ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone;
+      ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone,
+      ADD COLUMN IF NOT EXISTS "failed_attempts" integer;
     COMMIT;
     ~~~~
 
@@ -99,12 +128,13 @@ links:
     FROM information_schema.columns
     WHERE table_schema = 'public'
       AND table_name = 'fedify_message_v2'
-      AND column_name IN ('lease_token', 'lease_until')
+      AND column_name IN ('failed_attempts', 'lease_token', 'lease_until')
     ORDER BY column_name;
     ~~~~
 
-    Expect two rows, with `uuid` and `timestamp with time zone` respectively,
-    `YES` for nullability, a `NULL` default, and `NEVER` for generation.
+    Expect three rows, with `integer`, `uuid`, and `timestamp with time zone`
+    respectively, `YES` for nullability, a `NULL` default, and `NEVER` for
+    generation.
     `IF NOT EXISTS` leaves existing definitions intact.  Have the table owner
     correct incompatible definitions before starting the consumers.
 
@@ -148,16 +178,16 @@ links:
     Substitute the actual role and table.
 
     ~~~~ sql
-    GRANT SELECT ("lease_token", "lease_until"),
-          UPDATE ("lease_token", "lease_until")
+    GRANT SELECT ("lease_token", "lease_until", "failed_attempts"),
+          UPDATE ("lease_token", "lease_until", "failed_attempts")
     ON TABLE "public"."fedify_message_v2" TO "queue_worker";
     ~~~~
 
     Preserve the worker's existing `SELECT`, `INSERT`, and `DELETE`
     permissions.  If a role only enqueues jobs, give it column-level
     `INSERT` on the enqueue columns.  Table-level `INSERT` also covers
-    the new lease columns.  Only workers should be able to write lease
-    state.  Use a dedicated, non-owner producer role and have the table
+    the new queue state columns.  Only workers should be able to write
+    queue state.  Use a dedicated, non-owner producer role and have the table
     owner apply the migration before the producer starts with
     `initialized: true`.
 
@@ -182,10 +212,11 @@ links:
                                 column_name, 'INSERT') AS can_insert,
            has_column_privilege('queue_producer', 'public.fedify_message_v2',
                                 column_name, 'UPDATE') AS can_update
-    FROM (VALUES ('lease_token'), ('lease_until')) AS lease_columns(column_name);
+    FROM (VALUES ('failed_attempts'), ('lease_token'), ('lease_until'))
+      AS state_columns(column_name);
     ~~~~
 
-    Expect `false` for both privileges on both columns.  If either
+    Expect `false` for both privileges on all three columns.  If either
     privilege remains, remove the grant that supplies it or use a producer
     role without that access.  Keep any worker role grants separate.
 
@@ -210,6 +241,6 @@ links:
     processing restrictions before passing payloads to handlers.
 
     To roll back, stop all upgraded consumers and leave the new columns in
-    place.  Older consumers ignore existing leases and can process those jobs
-    immediately, so a job can repeat earlier side effects.  The worker-crash
-    loss behavior returns with the older adapter.
+    place.  Older consumers ignore existing leases and failure counts and can
+    process those jobs immediately, so a job can repeat earlier side effects.
+    The worker-crash loss behavior returns with the older adapter.

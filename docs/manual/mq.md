@@ -225,16 +225,16 @@ PostgreSQL keeps a queued job until its handler succeeds.  If a worker
 stops while processing a job, another worker can pick it up after its lease
 expires.  A job can run more than once, for example if its handler produces
 side effects before the worker can acknowledge it.  Design handlers to
-tolerate repeated delivery.  After a timeout the queue waits 60 seconds
-before offering the job again.  A handler that succeeds during that delay
-can still acknowledge it before the listener is aborted.  Shutdown drains
-lease writes already in progress.  PostgreSQL's statement timeout limits
-execution on the server.  The listener still needs the connection to
-deliver the outcome or report a failure.  If shutdown skips a timed-out
-handler's deferral while it is waiting for a connection, the existing lease
-expires normally.  A handler that finishes after `listen()` returns leaves
-its job eligible for retry.  Once the queue defers a failed or timed-out job,
-other ready jobs with the same ordering key can run.
+tolerate repeated delivery.  After a timeout the queue waits 60 seconds before
+offering the job again if it has retries remaining.  A handler that succeeds
+during that delay can still acknowledge it before the listener is aborted.
+Shutdown drains lease writes already in progress.  PostgreSQL's statement
+timeout limits execution on the server.  The listener still needs the
+connection to deliver the outcome or report a failure.  If shutdown skips a
+timed-out handler's deferral while it is waiting for a connection, the existing
+lease expires normally.  A handler that finishes after `listen()` returns
+leaves its job stored and subject to the retry limit.  Once the queue defers a
+failed or timed-out job, other ready jobs with the same ordering key can run.
 
 Use a separate PostgreSQL connection pool for application handlers that can
 hold long-running transactions.  If a handler exhausts the queue's pool,
@@ -249,16 +249,23 @@ active listener can retry on the next poll.  This setting applies once
 PostgreSQL receives the query.  Allow separately for connection pool
 acquisition and network delays.
 
-If an error keeps escaping the queue handler, its job and payload stay in
-the queue and can be retried until the cause is corrected or an operator
-removes the job.  Fedify catches inbox listener errors and handles them
-through its inbox retry policy.  When that policy gives up, the queue
-handler returns and PostgreSQL acknowledges the job.  If a notification
-fails after an enqueue has stored the job, workers can still find it by
-polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch in one
-transaction.  Fedify fans out deliveries with ordering keys by enqueueing
-each destination separately.  If only some of those enqueues succeed,
-retrying the fanout can enqueue deliveries to those inboxes again.
+Workers choose the earliest-ready job within each claim path.  A handler
+error starts an exponential retry delay at the larger of one second and
+`pollInterval`.  The delay doubles up to 60 seconds, or stays at the initial
+delay if it already exceeds 60 seconds.  After ten recorded handler errors
+or timeouts, PostgreSQL keeps the job and payload in the table, stops retrying
+it, and logs the job ID and table name.  See the [changelog](../changelog.md)
+for the SQL to resume a parked job after correcting the cause.  A crash or
+shutdown that leaves a lease to expire does not count as a handler failure.
+Fedify catches inbox listener errors and handles them through its inbox
+retry policy.  When that policy gives up, the queue handler returns and
+PostgreSQL acknowledges the job.
+
+If a notification fails after an enqueue has stored the job, workers can
+still find it by polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch
+in one transaction.  Fedify fans out deliveries with ordering keys by
+enqueueing each destination separately.  If only some of those enqueues
+succeed, retrying the fanout can enqueue deliveries to those inboxes again.
 
 Fedify stores a retry job and acknowledges the original in separate
 operations.  If a connection drops after the retry job is stored but
@@ -286,7 +293,7 @@ notifications.
 #### Upgrading existing PostgreSQL queues
 
 Stop all consumers that share a queue table before upgrading.  By default,
-Fedify adds the lease columns during initialization.  Start one upgraded
+Fedify adds the queue state columns during initialization.  Start one upgraded
 process to complete the change, then start the remaining consumers.
 The first upgraded producer can also trigger initialization on enqueue.
 Automatic index creation can block writes, so pause producers during
@@ -303,27 +310,28 @@ and queue table.
 ~~~~ sql
 ALTER TABLE "public"."fedify_message_v2"
   ADD COLUMN IF NOT EXISTS "lease_token" uuid,
-  ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone;
+  ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone,
+  ADD COLUMN IF NOT EXISTS "failed_attempts" integer;
 ~~~~
 
-Both columns must allow `NULL` and have no defaults or generation expressions.
-For a dedicated producer role, grant `INSERT` only on `message`, `delay`,
-and `ordering_key`.  Table-level `INSERT` also allows the role to initialize
-the lease columns.  Verify that the producer has no effective `INSERT` or
-`UPDATE` on the lease columns, including grants through other roles or
-`PUBLIC`.  See the [changelog](../changelog.md) for the grant and verification
-SQL.
+All three columns must allow `NULL` and have no defaults or generation
+expressions.  For a dedicated producer role, grant `INSERT` only on `message`,
+`delay`, and `ordering_key`.  Table-level `INSERT` also allows the role to
+initialize the queue state columns.  Verify that the producer has no effective
+`INSERT` or `UPDATE` on the queue state columns, including grants through other
+roles or `PUBLIC`.  See the [changelog](../changelog.md) for the grant and
+verification SQL.
 
-The worker role needs `SELECT` and `UPDATE` privileges on the lease columns,
-in addition to its existing queue permissions.  With row-level security,
-check that each worker's `UPDATE` policy for claiming jobs covers the same
-jobs as its `DELETE` policy for acknowledging them.  Keep existing deletion
-restrictions and narrow the claim policy if needed.  A worker that can claim
-a job it cannot delete can run its handler and leave the job eligible for
-retry.  Workers sharing an ordering key also need visibility into all jobs
-with that key.  When worker roles must keep their jobs private from one
-another, give each visibility group its own queue table.  If you need to
-order work across those groups, coordinate that ordering in the application.
+The worker role needs `SELECT` and `UPDATE` privileges on the queue state
+columns, in addition to its existing queue permissions.  With row-level
+security, check that each worker's `UPDATE` policy for claiming jobs covers the
+same jobs as its `DELETE` policy for acknowledging them.  Keep existing
+deletion restrictions and narrow the claim policy if needed.  A worker that can
+claim a job it cannot delete can run its handler and leave the job eligible for
+retry.  Workers sharing an ordering key also need visibility into all jobs with
+that key.  When worker roles must keep their jobs private from one another,
+give each visibility group its own queue table.  If you need to order work
+across those groups, coordinate that ordering in the application.
 
 When restricting a worker's permissions after deployment, restrict its
 ability to claim jobs through `UPDATE` as well as its ability to acknowledge

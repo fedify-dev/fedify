@@ -24,7 +24,11 @@ import postgres from "postgres";
 const Temporal = globalThis.Temporal ?? temporal.Temporal;
 
 const dbUrl = process.env.POSTGRES_URL;
-const leaseColumns = [["lease_token", null]];
+const leaseColumns = [
+  ["failed_attempts", null],
+  ["lease_token", null],
+  ["lease_until", null],
+];
 const mockRelation = {
   describe: () => Promise.resolve({ columns: [{ table: 1 }] }),
 };
@@ -2266,13 +2270,14 @@ nodeTest(
       strictEqual(warnings[0].properties.initialized, true);
       strictEqual(
         warnings[0].properties.columnProblems,
-        "lease_token: missing, lease_until: missing",
+        "failed_attempts: missing, lease_token: missing, lease_until: missing",
       );
       strictEqual((await sql`SELECT message FROM ${sql(tableName)}`).length, 1);
 
       await sql`
         ALTER TABLE ${sql(tableName)}
-          ADD COLUMN lease_token uuid, ADD COLUMN lease_until timestamptz
+          ADD COLUMN lease_token uuid, ADD COLUMN lease_until timestamptz,
+          ADD COLUMN failed_attempts integer
       `;
       const controller = new AbortController();
       const handled: unknown[] = [];
@@ -2320,12 +2325,15 @@ for (const initialized of [undefined, false]) {
         } (message) VALUES ('"existing"')`;
         await mq.initialize();
         const rows = await sql`
-          SELECT message, lease_token, lease_until FROM ${sql(tableName)}
+          SELECT message, lease_token, lease_until, failed_attempts FROM ${
+          sql(tableName)
+        }
         `;
         deepStrictEqual([...rows], [{
           message: "existing",
           lease_token: null,
           lease_until: null,
+          failed_attempts: null,
         }]);
       } finally {
         await mq.drop();
@@ -2334,3 +2342,143 @@ for (const initialized of [undefined, false]) {
     },
   );
 }
+
+for (
+  const [previousKey, readyKey] of [
+    [undefined, undefined],
+    ["actor", "actor"],
+    ["first actor", "second actor"],
+  ]
+) {
+  nodeTest(
+    `PostgresMessageQueue claims the oldest ready job for keys ${previousKey}/${readyKey}`,
+    { skip: dbUrl == null },
+    async () => {
+      if (dbUrl == null) return;
+      const tableName = getRandomKey("message");
+      const sql = postgres(dbUrl);
+      const mq = new PostgresMessageQueue(sql, {
+        tableName,
+        channelName: tableName,
+      });
+      const controller = new AbortController();
+      const deliveries: unknown[] = [];
+      try {
+        await mq.enqueue("previous", { orderingKey: previousKey });
+        await mq.enqueue("ready", { orderingKey: readyKey });
+        await sql`
+          UPDATE ${sql(tableName)}
+          SET created = statement_timestamp() - interval '10 seconds',
+              lease_until = statement_timestamp() - interval '1 second'
+          WHERE message = '"previous"'
+        `;
+        await sql`
+          UPDATE ${sql(tableName)}
+          SET created = statement_timestamp() - interval '5 seconds'
+          WHERE message = '"ready"'
+        `;
+        await mq.listen((message) => {
+          deliveries.push(message);
+          controller.abort();
+        }, {
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(5000),
+          ]),
+        });
+        deepStrictEqual(deliveries, ["ready"]);
+      } finally {
+        await mq.drop();
+        await sql.end();
+      }
+    },
+  );
+}
+
+nodeTest(
+  "PostgresMessageQueue backs off and retains a job after ten recorded failures",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl);
+    const options = {
+      tableName,
+      channelName: tableName,
+      pollInterval: { seconds: 5 },
+    };
+    const mq = new PostgresMessageQueue(sql, options);
+    const run = async (handler: (message: unknown) => void) => {
+      const controller = new AbortController();
+      await new PostgresMessageQueue(sql, { ...options, initialized: true })
+        .listen((message) => {
+          controller.abort();
+          handler(message);
+        }, {
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(5000),
+          ]),
+        });
+    };
+    const deliveries: unknown[] = [];
+    const fail = (message: unknown) => {
+      deliveries.push(message);
+      throw new Error("simulated handler failure");
+    };
+    try {
+      await mq.enqueue("broken", { orderingKey: "actor" });
+      const expectDeferral = async (attempt: number, delayMs: number) => {
+        const [{ before }] = await sql<{ before: Date }[]>`
+          SELECT statement_timestamp() AS before
+        `;
+        await run(fail);
+        const [{ failed_attempts, lease_until, after }] = await sql<{
+          failed_attempts: number;
+          lease_until: Date;
+          after: Date;
+        }[]>`
+          SELECT failed_attempts, lease_until, statement_timestamp() AS after
+          FROM ${sql(tableName)}
+        `;
+        // postgres.js converts timestamps to JavaScript Date, truncating
+        // fractional milliseconds. Use the server clock for both bounds.
+        strictEqual(failed_attempts, attempt);
+        strictEqual(+lease_until >= +before + delayMs, true);
+        strictEqual(+lease_until <= +after + delayMs, true);
+        await sql`UPDATE ${
+          sql(tableName)
+        } SET lease_until = statement_timestamp()`;
+      };
+      await expectDeferral(1, 5000);
+      await expectDeferral(2, 10_000);
+      // Seed the ninth failure to exercise the cap without extra deliveries.
+      await sql`UPDATE ${sql(tableName)} SET failed_attempts = 8`;
+      await expectDeferral(9, 60_000);
+      await run(fail);
+      deepStrictEqual(deliveries, ["broken", "broken", "broken", "broken"]);
+      // A deadline in the past is insufficient to re-claim a parked job.
+      await sql`
+        UPDATE ${sql(tableName)}
+        SET lease_until = statement_timestamp() - interval '1 second'
+      `;
+      await mq.enqueue("new", { orderingKey: "actor" });
+      const successful: unknown[] = [];
+      await run((message) => {
+        successful.push(message);
+      });
+      deepStrictEqual(successful, ["new"]);
+      const rows = await sql`
+        SELECT message, failed_attempts, lease_token FROM ${sql(tableName)}
+      `;
+      deepStrictEqual([...rows], [{
+        message: "broken",
+        failed_attempts: 10,
+        lease_token: null,
+      }]);
+    } finally {
+      await mq.drop();
+      await sql.end();
+    }
+  },
+);
