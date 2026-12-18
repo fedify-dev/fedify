@@ -40,33 +40,40 @@ async function waitForHandler(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<void | typeof handlerAborted> {
+  const outcomes: Promise<void | typeof handlerAborted>[] = [pending];
+  const aborted = Promise.withResolvers<typeof handlerAborted>();
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    // A handler may request shutdown as its final action.  Let its result
+    // settle in the same turn before abandoning the lease.
+    abortTimer = setTimeout(() => aborted.resolve(handlerAborted), 0);
+  };
   if (signal != null) {
-    const aborted = Promise.withResolvers<typeof handlerAborted>();
-    const stop = () => aborted.resolve(handlerAborted);
     if (signal.aborted) stop();
     else signal.addEventListener("abort", stop, { once: true });
-    try {
-      return await Promise.race([pending, aborted.promise]);
-    } finally {
-      signal.removeEventListener("abort", stop);
-    }
+    outcomes.push(aborted.promise);
   }
-  if (timeoutMs <= 0) return pending;
-  let timer: ReturnType<typeof setTimeout>;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new QueueTimeoutError(
-            `Message handler timed out after ${timeoutMs}ms`,
-          ),
-        ),
-      timeoutMs,
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs > 0) {
+    outcomes.push(
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new QueueTimeoutError(
+              `Message handler timed out after ${timeoutMs}ms`,
+            ),
+          );
+        }, timeoutMs);
+      }),
     );
-  });
-  return Promise.race([pending, timeoutPromise]).finally(() =>
-    clearTimeout(timer!)
-  );
+  }
+  try {
+    return await Promise.race(outcomes);
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(abortTimer);
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 function isInitializationRaceError(error: unknown): boolean {
@@ -315,8 +322,7 @@ export class PostgresMessageQueue implements MessageQueue {
   ): Promise<void> {
     await this.initialize();
     const { signal } = options;
-    const abortHandlerWait = parallelWorkers != null &&
-      this.#handlerTimeoutMs <= 0;
+    const abortHandlerWait = parallelWorkers != null;
     if (signal?.aborted) return;
     const relation = await this.#ensureLeaseSchema();
     if (signal?.aborted) return;

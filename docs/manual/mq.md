@@ -754,11 +754,11 @@ handler is still running.  A subsequent handler can start in that slot, so
 the total number of running handlers can exceed the configured worker count.
 Set `handlerTimeout: { seconds: 0 }` if each slot must wait for its handler to
 settle while the parallel listener is active.  On abort, the parallel
-listener stops waiting for a pending handler with no timeout.  Its lease
-stays in place until it expires, at which point the job can run again.
+listener stops waiting for a pending handler regardless of its timeout.  Its
+lease stays in place until it expires, at which point the job can run again.
 The detached handler can still run, and its late result does not acknowledge
-the job.  A direct PostgreSQL listener with no timeout still waits for its
-handler to settle.
+the job.  On abort, a direct PostgreSQL listener waits for its handler to
+settle or reach its configured timeout.
 
 > [!NOTE]
 > The workers do not run in truly parallel, in the sense that they are not
