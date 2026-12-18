@@ -22,7 +22,12 @@ argument to `fedify fep show <fep> --raw`.  Use `fedify fep context <fep>`
 for the attached JSON-LD, or `fedify fep cited-by <fep>` to find citations.
 Use `--offline` when the lookup must use the local cache only.
 
-If the CLI or its `fep` command is unavailable, extract and lowercase the
+For a cache-only request, stop if `fedify fep` is unavailable or the
+offline lookup fails.  Report that the lookup could not be completed
+from the local cache.
+
+For a request that permits network access, use the following fallback if
+the CLI or its `fep` command is unavailable.  Extract and lowercase the
 four hexadecimal digits to get `$ID`.  If the identifier is invalid, ask
 the user for an FEP ID or document URL.
 
