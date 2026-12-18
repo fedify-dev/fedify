@@ -1920,11 +1920,15 @@ nodeTest(
   },
 );
 
-for (const transform of [undefined, postgres.camel]) {
+for (
+  const [label, transform] of [
+    ["default", undefined],
+    ["camel", postgres.camel],
+    ["copied rows", { row: { from: (row: object) => ({ ...row }) } }],
+  ] as const
+) {
   nodeTest(
-    `PostgresMessageQueue acknowledges a late success after another job with the same key runs (${
-      transform ? "camel" : "default"
-    })`,
+    `PostgresMessageQueue acknowledges a late success after another job with the same key runs (${label})`,
     { skip: dbUrl == null },
     async () => {
       if (dbUrl == null) return;

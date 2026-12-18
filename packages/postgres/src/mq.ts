@@ -25,7 +25,7 @@ const listenInParallel: unique symbol = Symbol.for(
 // but begin() still passes a query tag at runtime.
 type QueueSql = Sql<Record<never, never>>;
 
-// postgres.js types positional results as arrays without fixed lengths.
+// Read positional rows by index. A row transform can copy them into objects.
 type Claim = [id: string, message: unknown, orderingHash: number | null];
 
 class QueueTimeoutError extends Error {}
@@ -499,16 +499,17 @@ export class PostgresMessageQueue implements MessageQueue {
         LIMIT 1
       `.values() as unknown as [string, number][];
       if (candidate == null) return;
-      const [key, orderingHash] = candidate;
+      const key = candidate[0];
+      const orderingHash = candidate[1];
       const claim = await this.#sql.begin(
         "isolation level read committed",
         async (connection) => {
           const tx = connection as unknown as QueueSql;
-          const [[acquired]] = await tx<{ acquired: boolean }[]>`
+          const [lock] = await tx<{ acquired: boolean }[]>`
           SELECT pg_try_advisory_xact_lock(hashtext(${relation}), ${orderingHash}::integer)
             AS acquired
         `.values();
-          if (!acquired) return;
+          if (!lock?.[0]) return;
           // The statement after acquiring the key lock sees claims and renewals
           // committed by the preceding holder of that lock.
           const [row] = await tx`
@@ -552,7 +553,9 @@ export class PostgresMessageQueue implements MessageQueue {
     abortHandlerWait: boolean,
     signal?: AbortSignal,
   ): Promise<void> {
-    const [id, message, orderingHash] = claim;
+    const id = claim[0];
+    const message = claim[1];
+    const orderingHash = claim[2];
     let renewal: ReturnType<typeof setTimeout> | undefined;
     let renewing: Promise<void> | undefined;
     let finished = false;
@@ -599,7 +602,7 @@ export class PostgresMessageQueue implements MessageQueue {
     try {
       if (!signal?.aborted) {
         const started = performance.now();
-        const [[remainingMs = 0] = []] = await this.#sql<
+        const [remaining] = await this.#sql<
           { remaining_ms: number }[]
         >`
           SELECT EXTRACT(EPOCH FROM (lease_until - clock_timestamp()))::float8
@@ -607,6 +610,7 @@ export class PostgresMessageQueue implements MessageQueue {
           FROM ${this.#sql(this.#tableName)}
           WHERE id = ${id} AND lease_token = ${token}
         `.values();
+        const remainingMs = remaining?.[0] ?? 0;
         if (
           !signal?.aborted &&
           remainingMs - (performance.now() - started) >
@@ -914,8 +918,8 @@ export class PostgresMessageQueue implements MessageQueue {
     `.values();
     let columns = await inspect();
     if (
-      !this.#skipDdl && columns.some(([, issue]) => issue === "missing") &&
-      columns.every(([, issue]) => issue == null || issue === "missing")
+      !this.#skipDdl && columns.some((column) => column[1] === "missing") &&
+      columns.every((column) => column[1] == null || column[1] === "missing")
     ) {
       await this.#sql.begin(async (connection) => {
         const tx = connection as unknown as QueueSql;
@@ -929,8 +933,8 @@ export class PostgresMessageQueue implements MessageQueue {
       columns = await inspect();
     }
 
-    const problems = columns.filter(([, issue]) => issue != null)
-      .map(([name, issue]) => `${name}: ${issue}`);
+    const problems = columns.filter((column) => column[1] != null)
+      .map((column) => `${column[0]}: ${column[1]}`);
     if (problems.length > 0) {
       logger.warn(
         "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected lease columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid) and lease_until (timestamp with time zone), both without defaults or generation expressions.",
