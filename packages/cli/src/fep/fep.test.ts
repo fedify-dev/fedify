@@ -93,6 +93,24 @@ test("FEP metadata, search ranks, citations, and JSON-LD selection", () => {
   throws(() => fepContext(broken, "22cd"), /Invalid JSON-LD/);
 });
 
+test("FEP context validates the top-level value and array entries", () => {
+  const attachment = "fep/22cd/context.jsonld";
+  for (const value of [null, "./context", {}, [], [null, "./context", {}]]) {
+    const bytes = Buffer.from(JSON.stringify({ "@context": value }));
+    const files = new Map([[attachment, bytes]]);
+    deepStrictEqual(fepContext(files, "22cd"), {
+      bytes,
+      value: { "@context": value },
+    });
+  }
+  for (const value of [true, 1, [{}, false], [0], [[]]]) {
+    const files = new Map([
+      [attachment, Buffer.from(JSON.stringify({ "@context": value }))],
+    ]);
+    throws(() => fepContext(files, "22cd"), /Invalid JSON-LD context/);
+  }
+});
+
 test("FEP cache is offline and preserves raw bytes after refresh failures", async () => {
   const dir = await mkdtemp(join(tmpdir(), "fedify-fep-test-"));
   let requests = 0;
@@ -365,7 +383,7 @@ test("FEP action exit statuses and stdout support scripts", async () => {
     const files = new Map([
       ["fep/22cd/fep-22cd.md", Buffer.from(original)],
       ["fep/171b/fep-171b.md", Buffer.from("# FEP-171b: Broken context\n")],
-      ["fep/171b/context.jsonld", Buffer.from("{")],
+      ["fep/171b/context.jsonld", Buffer.from('{"@context":true}')],
     ]);
     await loadFepFiles(
       "refresh",

@@ -137,6 +137,14 @@ export function searchFep(
   );
 }
 
+function isContextEntry(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "object" && !Array.isArray(value))
+  );
+}
+
 export function fepContext(files: FepFiles, id: string) {
   for (const name of contextNames(id)) {
     const bytes = files.get(`fep/${id}/${name}`);
@@ -152,6 +160,14 @@ export function fepContext(files: FepFiles, id: string) {
         !Object.hasOwn(value, "@context")
       )
         throw new Error("Missing @context property.");
+      const context: unknown = (value as Record<string, unknown>)["@context"];
+      if (
+        !(Array.isArray(context)
+          ? context.every(isContextEntry)
+          : isContextEntry(context))
+      ) {
+        throw new Error("Invalid @context value.");
+      }
       return { bytes, value };
     } catch (error) {
       throw new Error(`Invalid JSON-LD context for FEP-${id}: ${name}`, {
