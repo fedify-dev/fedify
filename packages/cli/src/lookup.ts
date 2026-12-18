@@ -277,12 +277,14 @@ export async function writeObjectToStream(
       flag: outputFileState?.written ? "a" : "w",
     });
     if (outputFileState != null) outputFileState.written = true;
-  } else process.stdout.write(content + "\n");
+    return;
+  }
+  process.stdout.write(content + "\n");
 
   if (object instanceof APObject) {
     imageUrls = await findAllImages(object);
   }
-  if (!outputPath && imageUrls.length > 0) {
+  if (imageUrls.length > 0) {
     await renderImages(imageUrls);
   }
 }
@@ -537,13 +539,20 @@ async function runLookupWithLoaders(
           if (!command.output && (totalItems > 0 || collectionItems > 0)) {
             print(message`${command.separator}`);
           }
-          await writeObjectToStream(
-            item,
-            command.output,
-            command.format,
-            contextLoader,
-            outputFileState,
-          );
+          try {
+            await writeObjectToStream(
+              item,
+              command.output,
+              command.format,
+              contextLoader,
+              outputFileState,
+            );
+          } catch (error) {
+            if (!command.suppressErrors || !isDocumentLoaderTimeout(error)) {
+              throw error;
+            }
+            collectionTimedOut = true;
+          }
           collectionItems++;
           totalItems++;
           diagnostics.clearFailures();

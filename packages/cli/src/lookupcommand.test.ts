@@ -161,6 +161,13 @@ async function withServer(
         id: url.href,
         ...(path === "/collection-render"
           ? { items: [{ type: "Note", icon: `${origin}/404` }] }
+          : path === "/collection-render-timeout"
+          ? {
+            orderedItems: [
+              { type: "Note", content: "First item", icon: `${origin}/icon` },
+              { type: "Note", content: "Second item" },
+            ],
+          }
           : {
             first: `${origin}/${
               path === "/collection403"
@@ -373,7 +380,7 @@ test("lookup command retains later results after an output context timeout", () 
   }));
 
 test("lookup command keeps all successful results in an output file", () =>
-  withServer(async (origin) => {
+  withServer(async (origin, requests) => {
     const directory = await mkdtemp(join(tmpdir(), "fedify-lookup-output-"));
     try {
       const output = join(directory, "objects.txt");
@@ -383,15 +390,17 @@ test("lookup command keeps all successful results in an output file", () =>
         output,
         "-T",
         "0.5",
-        `${origin}/first-object`,
+        `${origin}/output-context-timeout`,
         `${origin}/slow`,
         `${origin}/second-object`,
       ]);
       equal(result.code, 1, result.stderr);
       match(result.stderr, /Request timed out/);
       const content = await readFile(output, "utf8");
-      match(content, /\/first-object[\s\S]*\/second-object/);
+      match(content, /Note with a remote icon[\s\S]*\/second-object/);
       equal(content.includes("Previous invocation"), false);
+      equal(requests.includes("/icon"), false);
+      equal(result.stderr.match(/Request timed out after/g)?.length, 1);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -469,6 +478,23 @@ test(
     match(result.stderr, /Successfully fetched all items/);
   },
 );
+
+for (const suppress of [false, true]) {
+  test(`lookup command handles an item output timeout (suppress: ${suppress})`, () =>
+    withServer(async (origin) => {
+      const result = await runLookup([
+        "-t",
+        ...(suppress ? ["-S"] : []),
+        "-T",
+        "0.5",
+        `${origin}/collection-render-timeout`,
+      ]);
+      equal(result.code, 1, result.stderr);
+      match(result.stdout, /First item/);
+      equal(result.stdout.includes("Second item"), suppress);
+      match(result.stderr, /Request timed out after 0.5 seconds/);
+    }));
+}
 
 test("lookup command reports a suppressed page timeout with partial output", () =>
   withServer(async (origin) => {
