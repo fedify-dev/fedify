@@ -227,6 +227,12 @@ To be released.
     affected columns, and next steps when a schema mismatch blocks consumer
     startup.  Apply the schema changes and restart the workers.
 
+    When restricting a worker after deployment, narrow or revoke the
+    claim-side `UPDATE` permission or policy as well as the acknowledgment
+    `DELETE` permission or policy.  Revoking `DELETE` alone can leave the
+    worker able to dispatch handlers.  Enforce any separate application-level
+    processing restrictions before passing payloads to handlers.
+
     To roll back, stop all upgraded consumers and leave the new columns in
     place.  Older consumers ignore existing leases and can process those jobs
     immediately, so a job can repeat earlier side effects.  The worker-crash

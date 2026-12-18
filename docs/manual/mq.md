@@ -316,6 +316,13 @@ retry.  Workers sharing an ordering key also need visibility into all jobs
 with that key.  When worker roles must keep their jobs private from one
 another, give each visibility group its own queue table.  If you need to
 order work across those groups, coordinate that ordering in the application.
+
+When restricting a worker's permissions after deployment, restrict its
+ability to claim jobs through `UPDATE` as well as its ability to acknowledge
+them through `DELETE`.  Revoking `DELETE` alone can leave the worker able to
+dispatch handlers.  Applications with independent processing restrictions
+should enforce them before passing the payload to the handler.
+
 When a manually managed table is missing the columns or has incompatible
 definitions, the listener logs a warning with the table name and how to fix
 it.  Apply the migration and restart the workers.  See the
