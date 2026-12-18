@@ -12,7 +12,10 @@ import {
   getDocumentLoader,
   UrlError,
 } from "@fedify/vocab-runtime";
-import { asCryptoKey } from "@fedify/vocab-runtime/internal";
+import {
+  asCryptoKey,
+  hasOmittedAssertionMethod,
+} from "@fedify/vocab-runtime/internal";
 import { getLogger } from "@logtape/logtape";
 import {
   SpanKind,
@@ -624,8 +627,8 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
     }
     ownerDocument = object;
     // Treat malformed remote actor keys as missing keys.
-    // @ts-ignore: cls is either CryptographicKey or Multikey
-    const keys = cls === CryptographicKey
+    const usesPublicKey = (cls as unknown) === CryptographicKey;
+    const keys = usesPublicKey
       ? object.getPublicKeys({
         documentLoader,
         contextLoader,
@@ -658,7 +661,12 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
       );
     }
     const keyIdUrl = new URL(keyId);
-    if (key == null && keyIdUrl.hash === "" && length === 1) {
+    // Omitting an unsupported assertion method must not make a mixed set
+    // qualify for the legacy single-key fallback.
+    if (
+      key == null && keyIdUrl.hash === "" && length === 1 &&
+      (usesPublicKey || !hasOmittedAssertionMethod(object))
+    ) {
       key = lastKey;
     }
     if (key == null) {
