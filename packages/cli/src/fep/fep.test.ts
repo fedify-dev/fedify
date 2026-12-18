@@ -63,6 +63,8 @@ test("FEP document URLs normalize without following links", () => {
     "https://w3id.org/fep/22cd/context.jsonld",
     "https://codeberg.org/fediverse/fep/raw/branch/main/fep/22cd/fep-171b.md",
     "https://example.org@w3id.org/fep/22cd",
+    "https://:password@w3id.org/fep/22cd",
+    "https://w3id.org:8443/fep/22cd",
     "../22cd/fep-22cd.md",
   ])
     equal(fepId(value), undefined, value);

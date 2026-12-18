@@ -192,6 +192,21 @@ test("FEP Markdown can show the clickable URL next to its clickable label", asyn
   }
 });
 
+test("FEP hyperlinks allow explicit ports and exclude credentials", async () => {
+  const rendered = await renderFepMarkdown(
+    "[Port](https://example.org:8443/page) " +
+      "[Credentials](https://:password@example.org/page)",
+    "22cd",
+    { tty: true, colors: true, hyperlinks: true },
+  );
+  equal(rendered.includes("\x1b]8;;https://example.org:8443/page\x07"), true);
+  equal(rendered.includes("\x1b]8;;https://:password@example.org/page"), false);
+  match(
+    stripVTControlCharacters(rendered),
+    /Credentials \(https:\/\/:password@example.org\/page\)/,
+  );
+});
+
 test("FEP display keeps formatting and link destinations without terminal escapes", async () => {
   const plainTerminal = { tty: true, colors: false, width: 0 };
   const markdown = await renderFepMarkdown(

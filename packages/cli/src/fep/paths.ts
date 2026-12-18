@@ -23,20 +23,24 @@ function readUrl(input: string, relativeTo?: string): URL | undefined {
   }
 }
 
+/** Tests whether a URL uses HTTP(S) and has no embedded credentials. */
+export function isHttpUrlWithoutCredentials(url: URL): boolean {
+  return (
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    url.username === "" &&
+    url.password === ""
+  );
+}
+
 export function fepId(input: string, relativeTo?: string): string | undefined {
   if (relativeTo == null) {
     const bare = idPattern.exec(input);
     if (bare != null) return bare[1].toLowerCase();
   }
   const url = readUrl(input, relativeTo);
-  if (
-    url == null ||
-    (url.protocol !== "https:" && url.protocol !== "http:") ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.port !== ""
-  )
+  if (url == null || !isHttpUrlWithoutCredentials(url) || url.port !== "") {
     return undefined;
+  }
   const path = url.pathname;
   let id: string | undefined;
   switch (url.hostname) {

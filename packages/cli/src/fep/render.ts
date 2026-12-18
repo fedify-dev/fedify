@@ -4,7 +4,7 @@ import process from "node:process";
 import { stripVTControlCharacters } from "node:util";
 import type { FepMatch } from "./documents.ts";
 import { formatObject } from "../utils.ts";
-import { fepId, fepUrl } from "./paths.ts";
+import { fepId, fepUrl, isHttpUrlWithoutCredentials } from "./paths.ts";
 
 export interface Display {
   readonly tty: boolean;
@@ -66,12 +66,7 @@ function hyperlinkTarget(href: string, id: string): string | undefined {
   }
   try {
     const url = new URL(href, fepUrl(id));
-    if (
-      (url.protocol === "https:" || url.protocol === "http:") &&
-      url.username === "" &&
-      url.password === ""
-    )
-      return url.href;
+    if (isHttpUrlWithoutCredentials(url)) return url.href;
   } catch {
     // Invalid destinations still have a readable fallback.
   }
