@@ -302,14 +302,19 @@ esac
       const response = new Response(new ReadableStream({
         start(controller) { controller.error(readFailure); },
       }));
-      const getReader = response.body.getReader.bind(response.body);
-      response.body.getReader = () => {
-        const reader = getReader();
-        reader.cancel = () => Promise.reject(new Error("archive cancellation failed"));
-        return reader;
-      };
       await assert.rejects(downloadFepFiles(async () => response), (error) => error === readFailure);
       assert.equal(response.body.locked, false);
+      let cancelled = false;
+      const oversized = new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(32 * 1024 * 1024 + 1)); },
+        cancel() {
+          cancelled = true;
+          throw new Error("archive cancellation failed");
+        },
+      }));
+      await assert.rejects(downloadFepFiles(async () => oversized), /FEP archive is too large/);
+      assert.equal(cancelled, true);
+      assert.equal(oversized.body.locked, false);
       if (process.platform !== "win32") {
         const git = ${JSON.stringify(join(home, "git"))};
         await writeFile(git, ${JSON.stringify(git)}, { mode: 0o700 });

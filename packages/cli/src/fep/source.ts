@@ -415,27 +415,18 @@ async function fromArchive(
       `Could not download the FEP archive (HTTP ${response.status}).`,
     );
   }
-  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    for (;;) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- Stream chunks are read in order.
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
+    for await (const chunk of response.body.values({ preventCancel: true })) {
+      size += chunk.length;
       if (size > maxArchiveSize)
         throw new Error("The FEP archive is too large.");
-      chunks.push(value);
+      chunks.push(chunk);
     }
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // An errored stream may also reject cancellation. Keep the read error.
-    } finally {
-      reader.releaseLock();
-    }
+    // Handle cancellation explicitly after the iterator releases its lock.
+    await response.body.cancel().catch(() => undefined);
   }
   return await readFepArchive(Buffer.concat(chunks, size), signal);
 }
