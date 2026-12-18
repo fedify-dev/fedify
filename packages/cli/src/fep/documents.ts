@@ -3,6 +3,7 @@ import { Marked, type Token } from "marked";
 import { isMap, parseDocument } from "yaml";
 import { contextNames, fepId, fepUrl } from "./paths.ts";
 import type { FepFiles } from "./snapshot.ts";
+import { isRecord } from "./validation.ts";
 
 export const statuses = ["draft", "final", "withdrawn"] as const;
 export type FepStatus = (typeof statuses)[number];
@@ -72,7 +73,7 @@ export function readDocuments(files: FepFiles): FepDocument[] {
       body,
     });
   }
-  return docs.sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
+  return docs.toSorted((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
 }
 
 export function cites(doc: FepDocument, id: string): boolean {
@@ -132,17 +133,13 @@ export function searchFep(
         : undefined;
     matches.push({ doc, rank, snippet });
   }
-  return matches.sort(
+  return matches.toSorted(
     (a, b) => a.rank - b.rank || a.doc.id.localeCompare(b.doc.id),
   );
 }
 
 function isContextEntry(value: unknown): boolean {
-  return (
-    value === null ||
-    typeof value === "string" ||
-    (typeof value === "object" && !Array.isArray(value))
-  );
+  return value === null || typeof value === "string" || isRecord(value);
 }
 
 export function fepContext(files: FepFiles, id: string) {
@@ -153,14 +150,10 @@ export function fepContext(files: FepFiles, id: string) {
       const value: unknown = JSON.parse(
         bytes.toString("utf8").replace(/^\uFEFF/, ""),
       );
-      if (
-        value == null ||
-        typeof value !== "object" ||
-        Array.isArray(value) ||
-        !Object.hasOwn(value, "@context")
-      )
+      if (!isRecord(value) || !Object.hasOwn(value, "@context")) {
         throw new Error("Missing @context property.");
-      const context: unknown = (value as Record<string, unknown>)["@context"];
+      }
+      const context = value["@context"];
       if (
         !(Array.isArray(context)
           ? context.every(isContextEntry)

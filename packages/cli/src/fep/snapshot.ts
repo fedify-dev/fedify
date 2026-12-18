@@ -5,6 +5,7 @@ import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getCacheDir } from "../cache.ts";
 import { isFepPath } from "./paths.ts";
+import { isRecord } from "./validation.ts";
 
 export type FepFiles = ReadonlyMap<string, Buffer>;
 export type CachePolicy = "default" | "offline" | "refresh";
@@ -17,10 +18,6 @@ const logger = getLogger(["fedify", "cli", "fep"]);
 
 function hash(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function validateFiles(files: FepFiles): void {
