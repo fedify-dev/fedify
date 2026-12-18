@@ -151,9 +151,13 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
     if (isFunctionLikeNode(node)) {
       if (node.type === "FunctionDeclaration")
         bind(scope, asNode(get(node, "id")), node);
+      const name =
+        node.type === "FunctionExpression" ? asNode(get(node, "id")) : null;
+      if (name != null) {
+        scope = makeScope(scope);
+        bind(scope, name, node);
+      }
       const parameters = makeScope(scope);
-      if (node.type === "FunctionExpression")
-        bind(parameters, asNode(get(node, "id")), node);
       for (const param of node.params) bind(parameters, asNode(param));
       visit(node.params, parameters);
       // Defaults have no access to declarations in the body.

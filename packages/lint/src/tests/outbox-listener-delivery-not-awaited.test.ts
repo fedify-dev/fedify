@@ -118,6 +118,11 @@ for (const [label, body, dropped] of [
     false,
   ],
   [
+    "local var shadows function expression name",
+    `const invoke = function run() { var run = () => ${arrayHelperDelivery}; run(); }; invoke();`,
+    true,
+  ],
+  [
     "constructor parameter property",
     `const run = () => [${arrayHelperDelivery}]; await Promise.all(run()); class Runner { constructor(private run: () => void = () => {}) { run(); } } new Runner();`,
     false,
