@@ -48,10 +48,14 @@ export function withDocumentLoaderTimeout(
   load: DocumentLoader,
   timeout: number | null,
 ): DocumentLoader {
-  if (timeout === null) return load;
   return async (url, options) => {
     const callerSignal = options?.signal;
     callerSignal?.throwIfAborted();
+    if (timeout === null) {
+      return callerSignal == null
+        ? load(url, options)
+        : raceWithDocumentLoaderAbort(load(url, options), callerSignal);
+    }
     const controller = new AbortController();
     const timeoutReason = new DOMException(
       `The document loader timed out after ${timeout} ms.`,

@@ -172,18 +172,20 @@ test("getDocumentLoader() cancels a pending body read after a redirect", async (
   }
 });
 
-test("getDocumentLoader() preserves a caller's abort reason while opening a hop", async () => {
-  const reason = new Error("Caller cancelled");
-  const caller = new AbortController();
-  const loader = createDocumentLoader({ timeout: 1000 }, {
-    openHop: () => new Promise(() => {}),
+for (const timeout of [1000, null]) {
+  test(`getDocumentLoader() honors caller abort while opening a hop (timeout: ${timeout})`, async () => {
+    const reason = new Error("Caller cancelled");
+    const caller = new AbortController();
+    const loader = createDocumentLoader({ timeout }, {
+      openHop: () => new Promise(() => {}),
+    });
+    const pending = loader("https://example.com/abort", {
+      signal: caller.signal,
+    });
+    caller.abort(reason);
+    await rejects(pending, (error) => error === reason);
   });
-  const pending = loader("https://example.com/abort", {
-    signal: caller.signal,
-  });
-  caller.abort(reason);
-  await rejects(pending, (error) => error === reason);
-});
+}
 
 test("new FetchError()", () => {
   const e = new FetchError("https://example.com/", "An error message.");
