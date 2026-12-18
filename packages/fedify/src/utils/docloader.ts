@@ -28,6 +28,7 @@ import {
   type HttpMessageSignaturesSpecDeterminer,
 } from "../sig/http.ts";
 import { validateCryptoKey } from "../sig/key.ts";
+import { readAdvisory } from "./advisory-read.ts";
 
 const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
@@ -96,8 +97,8 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * It is used for double-knocking
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
    * Authenticated loaders sharing a determiner serialize preference writes
-   * for each origin.  While a write is pending, later loads return without
-   * waiting for storage and reuse the most recently deferred preference.
+   * for each origin.  While a write is pending, later loads give the persisted
+   * preference a short time to load and can fall back to a deferred one.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -211,12 +212,21 @@ export function createAuthenticatedDocumentLoader(
             signal?.throwIfAborted();
             const deferred = pendingSpecWrites.get(specDeterminer)?.get(origin)
               ?.latest;
-            if (deferred != null) return deferred.spec;
-            if (signal == null) return specDeterminer.determineSpec(origin);
-            return raceWithDocumentLoaderAbort(
-              Promise.resolve(specDeterminer.determineSpec(origin)),
-              signal,
-            );
+            const read = deferred == null
+              ? Promise.resolve(specDeterminer.determineSpec(origin))
+              : readAdvisory(
+                () => Promise.resolve(specDeterminer.determineSpec(origin)),
+                resolvedTimeout == null ? undefined : resolvedTimeout / 10,
+              ).then((stored) => stored ?? deferred.spec, (error) => {
+                logger.debug(
+                  "Failed to read the HTTP signature preference for {origin}: {error}",
+                  { origin, error },
+                );
+                return deferred.spec;
+              });
+            return signal == null
+              ? read
+              : raceWithDocumentLoaderAbort(read, signal);
           },
           rememberSpec(origin, spec) {
             signal?.throwIfAborted();

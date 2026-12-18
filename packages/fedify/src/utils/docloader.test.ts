@@ -100,12 +100,14 @@ test("authenticated loader retries return while a preference write is pending", 
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const savedLatest = Promise.withResolvers<void>();
+  const stalledRead = Promise.withResolvers<"rfc9421">();
   const writes: string[] = [];
   const attempts: boolean[] = [];
+  let stallRead = false;
   let remembered: string | undefined;
   const specDeterminer = {
     determineSpec() {
-      return "rfc9421" as const;
+      return stallRead ? stalledRead.promise : "rfc9421" as const;
     },
     async rememberSpec(_origin: string, spec: string) {
       writes.push(spec);
@@ -153,14 +155,18 @@ test("authenticated loader retries return while a preference write is pending", 
     const signal = AbortSignal.timeout(1000);
     deepStrictEqual((await retry(url, { signal })).document, {});
     deepStrictEqual((await retry(url, { signal })).document, {});
-    // The third load starts with the learned spec while storage is still held.
-    deepStrictEqual(attempts, [true, true, false, false]);
+    // The third load starts with the stored choice despite a deferred value.
+    deepStrictEqual(attempts, [true, true, false, true, false]);
+    stallRead = true;
+    deepStrictEqual((await retry(url, { signal })).document, {});
+    deepStrictEqual(attempts, [true, true, false, true, false, false]);
     deepStrictEqual(writes, ["rfc9421"]);
     release.resolve();
     await savedLatest.promise;
     deepStrictEqual(writes, ["rfc9421", "draft-cavage-http-signatures-12"]);
     deepStrictEqual(remembered, "draft-cavage-http-signatures-12");
   } finally {
+    stalledRead.resolve("rfc9421");
     release.resolve();
   }
 });
