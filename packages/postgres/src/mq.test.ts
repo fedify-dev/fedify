@@ -2395,6 +2395,128 @@ for (
   );
 }
 
+for (const orderingKey of [undefined, "actor"]) {
+  nodeTest(
+    `PostgresMessageQueue retains a failed ${
+      orderingKey ? "ordered" : "unordered"
+    } job until it succeeds`,
+    { skip: dbUrl == null },
+    async () => {
+      if (dbUrl == null) return;
+      const tableName = getRandomKey("message");
+      const sql = postgres(dbUrl);
+      const options = { tableName, channelName: tableName };
+      const mq = new PostgresMessageQueue(sql, options);
+      const run = async (
+        handler: (message: unknown) => void | Promise<void>,
+      ) => {
+        const controller = new AbortController();
+        await new PostgresMessageQueue(sql, { ...options, initialized: true })
+          .listen((message) => {
+            controller.abort();
+            return handler(message);
+          }, {
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(5000),
+            ]),
+          });
+      };
+      try {
+        await mq.enqueue("retry me", { orderingKey });
+        await run((message) => {
+          strictEqual(message, "retry me");
+          const error = new Error("simulated handler failure");
+          if (orderingKey != null) return Promise.reject(error);
+          throw error;
+        });
+        const retained = await sql`
+          SELECT message, failed_attempts, lease_token,
+                 lease_until > statement_timestamp() AS deferred
+          FROM ${sql(tableName)}
+        `;
+        deepStrictEqual([...retained], [{
+          message: "retry me",
+          failed_attempts: 1,
+          lease_token: null,
+          deferred: true,
+        }]);
+
+        await sql`UPDATE ${
+          sql(tableName)
+        } SET lease_until = statement_timestamp()`;
+        const successful: unknown[] = [];
+        await run((message) => {
+          successful.push(message);
+        });
+        deepStrictEqual(successful, ["retry me"]);
+        strictEqual((await sql`SELECT id FROM ${sql(tableName)}`).length, 0);
+      } finally {
+        await mq.drop();
+        await sql.end();
+      }
+    },
+  );
+}
+
+nodeTest(
+  "PostgresMessageQueue lets another worker run a different key while a lease is live",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl, { max: 4 });
+    const options = { tableName, channelName: tableName };
+    const owner = new PostgresMessageQueue(sql, options);
+    const competitor = new PostgresMessageQueue(sql, {
+      ...options,
+      initialized: true,
+    });
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+    const entered = Promise.withResolvers<unknown>();
+    const release = Promise.withResolvers<void>();
+    let listening: Promise<void> | undefined;
+    try {
+      await owner.enqueue("held", { orderingKey: "same" });
+      listening = owner.listen((message) => {
+        entered.resolve(message);
+        return release.promise;
+      }, { signal });
+      const first = await Promise.race([entered.promise, listening]);
+      strictEqual(first, "held");
+      await owner.enqueue("waiting", { orderingKey: "same" });
+      await owner.enqueue("independent", { orderingKey: "different" });
+      // Make the blocked job the first candidate even on coarse clocks.
+      await sql`
+        UPDATE ${sql(tableName)} SET created = created - interval '1 second'
+        WHERE message = '"waiting"'
+      `;
+
+      const delivered: unknown[] = [];
+      const stop = new AbortController();
+      await competitor.listen((message) => {
+        delivered.push(message);
+        stop.abort();
+      }, { signal: AbortSignal.any([signal, stop.signal]) });
+      deepStrictEqual(delivered, ["independent"]);
+      const [blocked] = await sql`
+        SELECT lease_token FROM ${sql(tableName)} WHERE message = '"waiting"'
+      `;
+      strictEqual(blocked?.lease_token, null);
+    } finally {
+      controller.abort();
+      release.resolve();
+      await Promise.allSettled([listening]);
+      await owner.drop();
+      await sql.end();
+    }
+  },
+);
+
 nodeTest(
   "PostgresMessageQueue backs off and retains a job after ten recorded failures",
   { skip: dbUrl == null },
