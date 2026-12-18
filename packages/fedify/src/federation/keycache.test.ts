@@ -17,7 +17,7 @@ test("KvKeyCache.set()", async () => {
     new CryptographicKey({ id: new URL("https://example.com/key") }),
   );
   assertEquals(
-    await kv.get(["pk", "4", "https://example.com/key"]),
+    await kv.get(["pk", "3", "https://example.com/key"]),
     {
       "@context": "https://w3id.org/security/v1",
       id: "https://example.com/key",
@@ -30,7 +30,7 @@ test("KvKeyCache.set()", async () => {
     new Multikey({ id: new URL("https://example.com/key2") }),
   );
   assertEquals(
-    await kv.get(["pk", "4", "https://example.com/key2"]),
+    await kv.get(["pk", "3", "https://example.com/key2"]),
     {
       "@context": "https://w3id.org/security/multikey/v1",
       id: "https://example.com/key2",
@@ -41,7 +41,7 @@ test("KvKeyCache.set()", async () => {
   await cache.set(new URL("https://example.com/null"), null);
   assert(cache.nullKeys.has("https://example.com/null"));
   assertEquals(
-    await kv.get(["pk", "4", "https://example.com/null"]),
+    await kv.get(["pk", "3", "https://example.com/null"]),
     { _fedify: "key-unavailable" },
   );
 });
@@ -50,7 +50,7 @@ test("KvKeyCache.get()", async () => {
   const kv = new MemoryKvStore();
   const cache = new KvKeyCache(kv, ["pk"]);
 
-  await kv.set(["pk", "4", "https://example.com/key"], {
+  await kv.set(["pk", "3", "https://example.com/key"], {
     "@context": "https://w3id.org/security/v1",
     id: "https://example.com/key",
     type: "CryptographicKey",
@@ -59,7 +59,7 @@ test("KvKeyCache.get()", async () => {
   assertInstanceOf(cryptoKey, CryptographicKey);
   assertEquals(cryptoKey?.id?.href, "https://example.com/key");
 
-  await kv.set(["pk", "4", "https://example.com/key2"], {
+  await kv.set(["pk", "3", "https://example.com/key2"], {
     "@context": "https://w3id.org/security/multikey/v1",
     id: "https://example.com/key2",
     type: "Multikey",
@@ -72,7 +72,7 @@ test("KvKeyCache.get()", async () => {
   assertEquals(await cache.get(new URL("https://example.com/null")), null);
 
   await kv.set(
-    ["pk", "4", "https://example.com/null2"],
+    ["pk", "3", "https://example.com/null2"],
     { _fedify: "key-unavailable" },
   );
   const cache2 = new KvKeyCache(kv, ["pk"]);
@@ -107,16 +107,6 @@ test("KvKeyCache.get() ignores entries from an earlier generation", async () => 
     await cache.get(new URL("https://example.com/key2")),
     undefined,
   );
-
-  const keyId = new URL("https://example.com/key3");
-  const oldEntry: KvKey = ["pk", "3", keyId.href];
-  await kv.set(oldEntry, { _fedify: "key-unavailable" });
-  assertEquals(await cache.get(keyId), undefined);
-
-  await kv.delete(oldEntry);
-  await cache.setUnavailableIfAbsent(keyId);
-  assertEquals(await cache.get(keyId), null);
-  assertEquals(await kv.get(oldEntry), undefined);
 });
 
 function documentLoaderTimeout(url: URL): FetchError {
@@ -131,8 +121,9 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
     .epochMilliseconds;
   let ttl: KvStoreSetOptions["ttl"];
   let written: unknown;
+  const write = Promise.withResolvers<void>();
   class RecordingKvStore extends MemoryKvStore {
-    override cas(
+    override async cas(
       key: KvKey,
       expected: unknown,
       value: unknown,
@@ -140,7 +131,9 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
     ) {
       ttl = options?.ttl;
       written = value;
-      return super.cas(key, expected, value, options);
+      const inserted = await super.cas(key, expected, value, options);
+      write.resolve();
+      return inserted;
     }
   }
   const kv = new RecordingKvStore();
@@ -154,13 +147,13 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
     keyCache: new KvKeyCache(kv, ["pk"]),
   });
   assertEquals(first, { key: null, cached: false });
+  await write.promise;
   assertEquals(Temporal.Duration.from(ttl!).total("minutes"), 5);
   const latestExpiry = Temporal.Now.instant().add({ minutes: 5 })
     .epochMilliseconds;
   assert(
-    typeof written === "object" && written != null && "expiresAt" in written &&
-      typeof written.expiresAt === "number" &&
-      written.expiresAt >= earliestExpiry && written.expiresAt <= latestExpiry,
+    typeof written === "number" &&
+      written >= earliestExpiry && written <= latestExpiry,
   );
   const second = await fetchKey(url, CryptographicKey, {
     documentLoader,
@@ -174,7 +167,7 @@ test("KvKeyCache ignores a late timeout write after its deadline", async () => {
   const kv = new MemoryKvStore();
   const cache = new KvKeyCache(kv, ["pk"]);
   const keyId = new URL("https://example.com/key");
-  const entryKey: KvKey = ["pk", "4", keyId.href];
+  const entryKey: KvKey = ["pk", "3", keyId.href];
   const now = Temporal.Now.instant();
   const storeOptions = { ttl: Temporal.Duration.from({ minutes: 5 }) };
   await cache.set(keyId, null);
@@ -182,12 +175,10 @@ test("KvKeyCache ignores a late timeout write after its deadline", async () => {
   await cache.setUnavailableIfAbsent(keyId);
   assertEquals(await cache.get(keyId), null);
 
-  const lateEntry = {
-    _fedify: "key-unavailable",
-    expiresAt: now.subtract({ seconds: 1 }).epochMilliseconds,
-  };
-  await kv.set(entryKey, lateEntry, storeOptions);
-  assertEquals(await kv.get(entryKey), lateEntry);
+  const timeoutKey: KvKey = [...entryKey, "timeout"];
+  const lateEntry = now.subtract({ seconds: 1 }).epochMilliseconds;
+  await kv.set(timeoutKey, lateEntry, storeOptions);
+  assertEquals(await kv.get(timeoutKey), lateEntry);
   assertEquals(await cache.get(keyId), undefined);
   const lookup = await fetchKey(keyId, CryptographicKey, {
     documentLoader: mockDocumentLoader,
@@ -196,6 +187,33 @@ test("KvKeyCache ignores a late timeout write after its deadline", async () => {
   });
   assert(!lookup.cached);
   assertEquals(lookup.key?.ownerId, new URL("https://example.com/person"));
+});
+
+test("KvKeyCache shares key updates with readers that ignore timeout records", async () => {
+  const kv = new MemoryKvStore();
+  const cache = new KvKeyCache(kv, ["pk"]);
+  const keyId = new URL("https://example.com/key");
+  const sharedKey: KvKey = ["pk", "3", keyId.href];
+  const key = new CryptographicKey({
+    id: keyId,
+    owner: new URL("https://example.com/person"),
+  });
+  const serialized = await key.toJsonLd();
+
+  await cache.setUnavailableIfAbsent(keyId);
+  assertEquals(await cache.get(keyId), null);
+  assertEquals(await kv.get(sharedKey), undefined);
+
+  // A reader and writer from before timeout caching use only the shared slot.
+  await kv.set(sharedKey, serialized);
+  const cached = await cache.get(keyId);
+  assertInstanceOf(cached, CryptographicKey);
+  assertEquals(cached.id, keyId);
+  assertEquals(cached.ownerId, key.ownerId);
+
+  const replacement = new Multikey({ id: keyId, controller: key.ownerId });
+  await cache.set(keyId, replacement);
+  assertEquals(await kv.get(sharedKey), await replacement.toJsonLd());
 });
 
 test("KvKeyCache preserves a verified key when another lookup times out", async () => {
