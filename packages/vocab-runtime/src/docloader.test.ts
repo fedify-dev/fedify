@@ -185,6 +185,25 @@ for (const timeout of [1000, null]) {
     caller.abort(reason);
     await rejects(pending, (error) => error === reason);
   });
+  test(
+    `getDocumentLoader() handles an abort event with stopped propagation (timeout: ${timeout})`,
+    { ignore: typeof AbortSignal.any !== "function" },
+    async () => {
+      const reason = new Error("Caller cancelled");
+      const caller = new AbortController();
+      caller.signal.addEventListener("abort", (event) => {
+        event.stopImmediatePropagation();
+      });
+      const loader = createDocumentLoader({ timeout }, {
+        openHop: () => new Promise(() => {}),
+      });
+      const pending = loader("https://example.com/abort", {
+        signal: caller.signal,
+      });
+      caller.abort(reason);
+      await rejects(pending, (error) => error === reason);
+    },
+  );
 }
 
 test("new FetchError()", () => {

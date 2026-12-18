@@ -52,9 +52,14 @@ export function withDocumentLoaderTimeout(
     const callerSignal = options?.signal;
     callerSignal?.throwIfAborted();
     if (timeout === null) {
-      return callerSignal == null
-        ? load(url, options)
-        : raceWithDocumentLoaderAbort(load(url, options), callerSignal);
+      if (callerSignal == null) return load(url, options);
+      const signal = typeof AbortSignal.any === "function"
+        ? AbortSignal.any([callerSignal])
+        : callerSignal;
+      return raceWithDocumentLoaderAbort(
+        load(url, { ...options, signal }),
+        signal,
+      );
     }
     const controller = new AbortController();
     const timeoutReason = new DOMException(
@@ -62,12 +67,20 @@ export function withDocumentLoaderTimeout(
       "TimeoutError",
     );
     const timer = setTimeout(() => controller.abort(timeoutReason), timeout);
+    // A dependent signal observes cancellation independently of event listeners
+    // on the caller's signal.  Older runtimes use explicit forwarding.
+    const signal = callerSignal != null && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([callerSignal, controller.signal])
+      : controller.signal;
+    const forwardedCaller = signal === controller.signal
+      ? callerSignal
+      : undefined;
     const onCallerAbort = () => controller.abort(callerSignal?.reason);
-    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    forwardedCaller?.addEventListener("abort", onCallerAbort, { once: true });
     try {
       return await raceWithDocumentLoaderAbort(
-        load(url, { ...options, signal: controller.signal }),
-        controller.signal,
+        load(url, { ...options, signal }),
+        signal,
       );
     } catch (error) {
       if (error !== timeoutReason) throw error;
@@ -80,7 +93,7 @@ export function withDocumentLoaderTimeout(
       throw failure;
     } finally {
       clearTimeout(timer);
-      callerSignal?.removeEventListener("abort", onCallerAbort);
+      forwardedCaller?.removeEventListener("abort", onCallerAbort);
     }
   };
 }
