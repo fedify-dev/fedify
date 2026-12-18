@@ -1,5 +1,6 @@
 import { CryptographicKey, Multikey } from "@fedify/vocab";
 import type { DocumentLoader } from "@fedify/vocab-runtime";
+import { getLogger } from "@logtape/logtape";
 import type { KeyCache } from "../sig/key.ts";
 import type { KvKey, KvStore } from "./kv.ts";
 
@@ -57,17 +58,31 @@ export class KvKeyCache implements KeyCache {
     keyId: URL,
   ): Promise<CryptographicKey | Multikey | null | undefined> {
     if (this.nullKeys.has(keyId.href)) return null;
-    const serialized = await this.kv.get(this.#entryKey(keyId));
-    if (serialized == null) {
-      if (this.kv.cas == null) return undefined;
-      const expiresAt = await this.kv.get(this.#timeoutKey(keyId));
-      // A detached write can reach the store after this entry expires.
-      if (
-        typeof expiresAt === "number" &&
-        Temporal.Now.instant().epochMilliseconds < expiresAt
-      ) return null;
-      return undefined;
+    const entryKey = this.#entryKey(keyId);
+    let serialized = await this.kv.get(entryKey);
+    if (serialized == null && this.kv.cas != null) {
+      try {
+        const expiresAt = await this.kv.get(this.#timeoutKey(keyId));
+        // A detached write can reach the store after this entry expires.
+        if (
+          typeof expiresAt === "number" &&
+          Temporal.Now.instant().epochMilliseconds < expiresAt
+        ) {
+          // A verified key may have arrived while reading the timeout slot.
+          serialized = await this.kv.get(entryKey);
+          if (
+            serialized == null &&
+            Temporal.Now.instant().epochMilliseconds < expiresAt
+          ) return null;
+        }
+      } catch (error) {
+        getLogger(["fedify", "sig", "key"]).warn(
+          "Failed to read the key lookup timeout for {keyId}: {error}",
+          { keyId: keyId.href, error },
+        );
+      }
     }
+    if (serialized == null) return undefined;
     if (isNullKeyCacheValue(serialized)) {
       this.nullKeys.add(keyId.href);
       return null;
@@ -78,7 +93,7 @@ export class KvKeyCache implements KeyCache {
       try {
         return await Multikey.fromJsonLd(serialized, this.options);
       } catch {
-        await this.kv.delete(this.#entryKey(keyId));
+        await this.kv.delete(entryKey);
         return undefined;
       }
     }

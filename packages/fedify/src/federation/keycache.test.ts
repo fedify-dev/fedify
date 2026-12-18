@@ -216,6 +216,61 @@ test("KvKeyCache shares key updates with readers that ignore timeout records", a
   assertEquals(await kv.get(sharedKey), await replacement.toJsonLd());
 });
 
+test("KvKeyCache rechecks the shared key after reading a live timeout", async () => {
+  const keyId = new URL("https://example.com/key");
+  const timeoutRead = Promise.withResolvers<void>();
+  const resumeRead = Promise.withResolvers<void>();
+  class PausedKvStore extends MemoryKvStore {
+    override async get<T>(key: KvKey): Promise<T | undefined> {
+      if (key.at(-1) === "timeout") {
+        timeoutRead.resolve();
+        await resumeRead.promise;
+      }
+      return await super.get<T>(key);
+    }
+  }
+  const kv = new PausedKvStore();
+  const cache = new KvKeyCache(kv, ["pk"]);
+  await cache.setUnavailableIfAbsent(keyId);
+  const pending = cache.get(keyId);
+  await timeoutRead.promise;
+  try {
+    await new KvKeyCache(kv, ["pk"]).set(
+      keyId,
+      new CryptographicKey({ id: keyId }),
+    );
+  } finally {
+    resumeRead.resolve();
+  }
+  assertEquals((await pending)?.id, keyId);
+});
+
+test("KvKeyCache falls back to fetching when an optional timeout read fails", async () => {
+  const keyId = new URL("https://example.com/key");
+  // After the initial shared-slot miss, the marker read and recheck are optional.
+  for (const failingRead of [2, 3]) {
+    let reads = 0;
+    class FailingKvStore extends MemoryKvStore {
+      override async get<T>(key: KvKey): Promise<T | undefined> {
+        if (++reads === failingRead) throw new Error("Cache read failed");
+        return await super.get<T>(key);
+      }
+    }
+    const kv = new FailingKvStore();
+    await kv.set(
+      ["pk", "3", keyId.href, "timeout"],
+      Temporal.Now.instant().add({ minutes: 5 }).epochMilliseconds,
+    );
+    const lookup = await fetchKey(keyId, CryptographicKey, {
+      documentLoader: mockDocumentLoader,
+      contextLoader: mockDocumentLoader,
+      keyCache: new KvKeyCache(kv, ["pk"]),
+    });
+    assert(!lookup.cached);
+    assertEquals(lookup.key?.id, keyId);
+  }
+});
+
 test("KvKeyCache preserves a verified key when another lookup times out", async () => {
   const kv = new MemoryKvStore();
   const actorId = new URL("https://example.com/person");
