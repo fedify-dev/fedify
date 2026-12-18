@@ -2,6 +2,7 @@ import { CryptographicKey, Multikey } from "@fedify/vocab";
 import type { DocumentLoader } from "@fedify/vocab-runtime";
 import { getLogger } from "@logtape/logtape";
 import type { KeyCache } from "../sig/key.ts";
+import { readAdvisory } from "../utils/advisory-read.ts";
 import type { KvKey, KvStore } from "./kv.ts";
 
 const NULL_KEY_CACHE_VALUE = { _fedify: "key-unavailable" };
@@ -62,19 +63,22 @@ export class KvKeyCache implements KeyCache {
     let serialized = await this.kv.get(entryKey);
     if (serialized == null && this.kv.cas != null) {
       try {
-        const expiresAt = await this.kv.get(this.#timeoutKey(keyId));
-        // A detached write can reach the store after this entry expires.
-        if (
-          typeof expiresAt === "number" &&
-          Temporal.Now.instant().epochMilliseconds < expiresAt
-        ) {
-          // A verified key may have arrived while reading the timeout slot.
-          serialized = await this.kv.get(entryKey);
+        serialized = await readAdvisory(async (signal) => {
+          const expiresAt = await this.kv.get(this.#timeoutKey(keyId));
+          // A detached write can reach the store after this entry expires.
           if (
-            serialized == null &&
-            Temporal.Now.instant().epochMilliseconds < expiresAt
-          ) return null;
-        }
+            typeof expiresAt !== "number" ||
+            Temporal.Now.instant().epochMilliseconds >= expiresAt
+          ) return undefined;
+          signal.throwIfAborted();
+          // A verified key may have arrived while reading the timeout slot.
+          const shared = await this.kv.get(entryKey);
+          return shared ??
+            (Temporal.Now.instant().epochMilliseconds < expiresAt
+              ? null
+              : undefined);
+        });
+        if (serialized === null) return null;
       } catch (error) {
         getLogger(["fedify", "sig", "key"]).warn(
           "Failed to read the key lookup timeout for {keyId}: {error}",

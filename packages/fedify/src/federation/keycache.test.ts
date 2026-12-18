@@ -231,14 +231,12 @@ test("KvKeyCache rechecks the shared key after reading a live timeout", async ()
   }
   const kv = new PausedKvStore();
   const cache = new KvKeyCache(kv, ["pk"]);
+  const key = await new CryptographicKey({ id: keyId }).toJsonLd();
   await cache.setUnavailableIfAbsent(keyId);
   const pending = cache.get(keyId);
   await timeoutRead.promise;
   try {
-    await new KvKeyCache(kv, ["pk"]).set(
-      keyId,
-      new CryptographicKey({ id: keyId }),
-    );
+    await kv.set(["pk", "3", keyId.href], key);
   } finally {
     resumeRead.resolve();
   }
@@ -268,6 +266,44 @@ test("KvKeyCache falls back to fetching when an optional timeout read fails", as
     });
     assert(!lookup.cached);
     assertEquals(lookup.key?.id, keyId);
+  }
+});
+
+test("KvKeyCache falls back to fetching when an optional timeout read stalls", async () => {
+  const keyId = new URL("https://example.com/key");
+  for (const stalledRead of [2, 3]) {
+    let reads = 0;
+    const resume = Promise.withResolvers<undefined>();
+    class StalledKvStore extends MemoryKvStore {
+      override get<T>(key: KvKey): Promise<T | undefined> {
+        return ++reads === stalledRead ? resume.promise : super.get<T>(key);
+      }
+    }
+    const kv = new StalledKvStore();
+    await kv.set(
+      ["pk", "3", keyId.href, "timeout"],
+      Temporal.Now.instant().add({ minutes: 5 }).epochMilliseconds,
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const lookup = await Promise.race([
+        fetchKey(keyId, CryptographicKey, {
+          documentLoader: mockDocumentLoader,
+          contextLoader: mockDocumentLoader,
+          keyCache: new KvKeyCache(kv, ["pk"]),
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Key fetch stalled")),
+            1000,
+          );
+        }),
+      ]);
+      assertEquals(lookup.key?.id, keyId);
+    } finally {
+      clearTimeout(timer);
+      resume.resolve(undefined);
+    }
   }
 });
 
