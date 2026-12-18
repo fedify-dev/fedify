@@ -185,6 +185,29 @@ test("KvKeyCache preserves a verified key when another lookup times out", async 
   assertEquals(cached.key?.ownerId, actorId);
 });
 
+test("fetchKey returns before writing a timeout to the cache", async () => {
+  const url = new URL("https://example.com/slow-key");
+  const started = Promise.withResolvers<void>();
+  const write = Promise.withResolvers<void>();
+  try {
+    const result = await fetchKey(url, CryptographicKey, {
+      documentLoader: () => Promise.reject(documentLoaderTimeout(url)),
+      keyCache: {
+        get: () => Promise.resolve(undefined),
+        set: () => Promise.resolve(),
+        setUnavailableIfAbsent: () => {
+          started.resolve();
+          return write.promise;
+        },
+      },
+    });
+    assertEquals(result, { key: null, cached: false });
+    await started.promise;
+  } finally {
+    write.reject(new Error("Cache write failed"));
+  }
+});
+
 test("KvKeyCache skips caching timeouts when the store lacks CAS", async () => {
   const store = new MemoryKvStore();
   const kv = {

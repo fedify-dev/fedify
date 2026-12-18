@@ -565,10 +565,24 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
   const contextLoader = trackTimeout(
     options.contextLoader ?? getDocumentLoader(),
   );
-  const cacheFailure = () =>
-    timedOut
-      ? keyCache?.setUnavailableIfAbsent?.(cacheKey)
-      : keyCache?.set(cacheKey, null);
+  async function cacheFailure(): Promise<void> {
+    if (!timedOut) {
+      await keyCache?.set(cacheKey, null);
+      return;
+    }
+    // The verification result is already known when a load times out.
+    void Promise.resolve().then(() =>
+      keyCache?.setUnavailableIfAbsent?.(cacheKey)
+    ).catch((error) => {
+      logger.warn(
+        "Failed to cache the key lookup timeout for {keyId}: {error}",
+        {
+          keyId,
+          error,
+        },
+      );
+    });
+  }
   let document: unknown;
   // The URL the document actually came from, which may differ from the
   // requested one after redirects.  It is the host that served those bytes,
@@ -795,6 +809,7 @@ export interface KeyCache {
    * Optionally records a timed-out lookup as unavailable.  Implementations
    * must insert the negative entry atomically only if the key has no entry,
    * and must give the negative entry a short, finite lifetime.
+   * Fedify can return the lookup result before this operation settles.
    * @param keyId The key ID.
    * @since 2.0.37
    */
