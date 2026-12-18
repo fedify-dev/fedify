@@ -7,7 +7,14 @@ import {
 } from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -127,6 +134,13 @@ test("FEP cache is offline and preserves raw bytes after refresh failures", asyn
       proposal,
     );
     equal(requests, 1);
+    deepStrictEqual(await readdir(dir), ["snapshot.json"]);
+    const blocked = join(dir, "blocked");
+    await mkdir(join(blocked, "snapshot.json"), { recursive: true });
+    await rejects(
+      loadFepFiles("refresh", () => Promise.resolve(fixture), blocked),
+    );
+    deepStrictEqual(await readdir(blocked), ["snapshot.json"]);
     await rejects(
       loadFepFiles("refresh", () => Promise.reject(new Error("failed")), dir),
       /failed/,
@@ -218,6 +232,7 @@ function evaluateCli(script: string, home: string) {
         ...process.env,
         ...(denoDir == null ? {} : { DENO_DIR: denoDir }),
         PATH: home,
+        TMPDIR: home,
         XDG_CACHE_HOME: home,
         LOCALAPPDATA: home,
         NO_COLOR: "1",
@@ -242,6 +257,7 @@ case "$1" in
   clone)
     if [ -f "$0.stall" ]; then
       /bin/sleep 8 &
+      printf '%s\n' "$PWD" > "$0.clone-dir"
       printf '%s\n' "$!" > "$0.helper"
       wait
     fi
@@ -271,7 +287,7 @@ esac
       import assert from "node:assert/strict";
       import { Buffer } from "node:buffer";
       import { spawn, spawnSync } from "node:child_process";
-      import { readFile, rm, writeFile } from "node:fs/promises";
+      import { access, readFile, rm, writeFile } from "node:fs/promises";
       import process from "node:process";
       import { setTimeout } from "node:timers/promises";
       import { downloadFepFiles } from "${source}";
@@ -282,6 +298,18 @@ esac
         return Promise.resolve(new Response(archive));
       });
       assert.deepEqual(zip.get(path), Buffer.from("123456789"));
+      const readFailure = new Error("archive read failed");
+      const response = new Response(new ReadableStream({
+        start(controller) { controller.error(readFailure); },
+      }));
+      const getReader = response.body.getReader.bind(response.body);
+      response.body.getReader = () => {
+        const reader = getReader();
+        reader.cancel = () => Promise.reject(new Error("archive cancellation failed"));
+        return reader;
+      };
+      await assert.rejects(downloadFepFiles(async () => response), (error) => error === readFailure);
+      assert.equal(response.body.locked, false);
       if (process.platform !== "win32") {
         const git = ${JSON.stringify(join(home, "git"))};
         await writeFile(git, ${JSON.stringify(git)}, { mode: 0o700 });
@@ -321,7 +349,7 @@ esac
 
         const evalArgs = ${JSON.stringify(deno ? ["eval", "--cached-only"] : ["--input-type=module", "--eval"])};
         const refresh = ${JSON.stringify(
-          `import { downloadFepFiles } from "${source}"; await downloadFepFiles().catch(() => {});`,
+          `import { downloadFepFiles } from "${source}"; const refreshing = downloadFepFiles().catch(() => {});`,
         )};
         const cleanupHandler = ${JSON.stringify(
           'import process from "node:process"; process.once("SIGINT", () => setTimeout(() => process.exit(42), 20));',
@@ -329,15 +357,34 @@ esac
         const immediateExit = ${JSON.stringify(
           'import process from "node:process"; process.once("SIGINT", () => process.exit(42));',
         )};
-        for (const [signal, exitCode, setup] of [
+        const lateHandler = ${JSON.stringify(
+          'import process from "node:process"; process.once("SIGINT", () => setTimeout(() => process.exit(42), 500));',
+        )};
+        const handlerDuringCleanup = ${JSON.stringify(
+          `import process from "node:process";
+          const installExitHandler = (name) => {
+            if (name !== "SIGINT") return;
+            process.removeListener("removeListener", installExitHandler);
+            process.once("SIGINT", () => process.exit(42));
+          };
+          process.on("removeListener", installExitHandler);
+          setTimeout(() => process.exit(99), 1000);`,
+        )};
+        for (const [signal, exitCode, setup, afterStart] of [
           ["SIGHUP", 129],
           ["SIGINT", 130],
           ["SIGTERM", 143],
           ["SIGINT", 42, cleanupHandler],
           ["SIGINT", 42, immediateExit],
+          ["SIGINT", 42, undefined, lateHandler],
+          ["SIGINT", 42, undefined, lateHandler.replace("process.once", "process.prependOnceListener")],
+          // Bun does not emit the removeListener meta-event for signals.
+          ...(process.versions.bun == null ? [["SIGINT", 42, undefined, handlerDuringCleanup]] : []),
         ]) {
           await rm(marker);
-          const cli = spawn(process.execPath, [...evalArgs, (setup ?? "") + refresh], { stdio: "ignore" });
+          const program = (setup ?? "") + refresh + (afterStart ?? "") + "await refreshing;";
+          const cli = spawn(process.execPath, [...evalArgs, program], { stdio: "ignore" });
+          const standalone = setup == null && afterStart == null;
           const exited = new Promise((resolve) => {
             cli.once("error", (error) => resolve({ error }));
             cli.once("close", (code, signal) => resolve({ code, signal }));
@@ -360,7 +407,11 @@ esac
             ]);
             assert.ifError(result.error);
             await assertHelperStopped(helper, signal);
-            assert(result.code === exitCode || (setup == null && result.signal === signal), JSON.stringify(result));
+            assert(result.code === exitCode || (standalone && result.signal === signal), JSON.stringify(result));
+            if (standalone) {
+              const cloneDir = (await readFile(git + ".clone-dir", "utf8")).trim();
+              await assert.rejects(access(cloneDir), { code: "ENOENT" });
+            }
           } finally {
             cli.kill("SIGKILL");
           }

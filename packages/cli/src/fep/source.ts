@@ -92,35 +92,9 @@ function git(
           cause: signal.reason,
         }),
       );
-    const signalHandlers = processGroup
-      ? (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((signal) => {
-          // A caller's one-shot listener may already have run on delivery.
-          const callerHandlesSignal = process.listenerCount(signal) > 0;
-          return [
-            signal,
-            () => {
-              abort();
-              if (!callerHandlesSignal && process.listenerCount(signal) === 0) {
-                process.kill(process.pid, signal);
-              }
-            },
-          ] as const;
-        })
-      : [];
-
     const onExit = () => {
       if (child != null && !stopping) killGit(child);
     };
-    function removeSignalHandlers() {
-      process.removeListener("exit", onExit);
-      for (const [signal, handler] of signalHandlers) {
-        process.removeListener(signal, handler);
-      }
-    }
-    // Register before Git can start an HTTPS helper in its own process group.
-    for (const [signal, handler] of signalHandlers) {
-      process.once(signal, handler);
-    }
     // Another signal listener may exit before our signal callback runs.
     if (processGroup) process.once("exit", onExit);
     try {
@@ -151,7 +125,7 @@ function git(
         },
       );
     } catch (error) {
-      removeSignalHandlers();
+      process.removeListener("exit", onExit);
       throw error;
     }
     child.once("error", (error: NodeJS.ErrnoException) => {
@@ -180,7 +154,7 @@ function git(
     });
     child.once("close", (code) => {
       signal.removeEventListener("abort", abort);
-      removeSignalHandlers();
+      process.removeListener("exit", onExit);
       if (failure != null) reject(failure);
       else if (code !== 0) {
         reject(
@@ -194,6 +168,75 @@ function git(
 }
 
 async function fromGit(signal: AbortSignal): Promise<FepFiles> {
+  signal.throwIfAborted();
+  const interruption = new AbortController();
+  const gitSignal = AbortSignal.any([signal, interruption.signal]);
+  let reRaise: NodeJS.Signals | undefined;
+  const signals =
+    process.platform === "win32"
+      ? []
+      : (["SIGHUP", "SIGINT", "SIGTERM"] as const);
+  const recentlyRemoved = new Set<string | symbol>();
+  const rememberRemoval = (name: string | symbol) => {
+    if (!signals.some((signal) => signal === name)) return;
+    // A one-shot listener can remove itself and run before ours on delivery.
+    recentlyRemoved.add(name);
+    queueMicrotask(() => recentlyRemoved.delete(name));
+  };
+  const handlers = signals.map(
+    (name) =>
+      [
+        name,
+        () => {
+          if (process.listenerCount(name) === 1 && !recentlyRemoved.has(name)) {
+            reRaise ??= name;
+          }
+          interruption.abort(new Error(`FEP refresh interrupted by ${name}.`));
+        },
+      ] as const,
+  );
+  const keepFirst = (name: string | symbol, listener: unknown) => {
+    const entry = handlers.find(([signal]) => signal === name);
+    if (entry == null || listener === entry[1]) return;
+    const [signal, handler] = entry;
+    // Run before other handlers so one-shot listeners still count on delivery.
+    // newListener fires before the caller's listener has been inserted.
+    queueMicrotask(() => {
+      const current = process.listeners(signal);
+      if (current[0] === handler || !current.includes(handler)) return;
+      process.removeListener(signal, handler);
+      process.prependListener(signal, handler);
+    });
+  };
+  // Bun does not emit removeListener for signals, so run before one-shot callers.
+  const keepFirstOnDelivery = process.versions.bun != null;
+  for (const [name, handler] of handlers) {
+    if (keepFirstOnDelivery) process.prependListener(name, handler);
+    else process.on(name, handler);
+  }
+  if (handlers.length > 0) {
+    if (keepFirstOnDelivery) process.on("newListener", keepFirst);
+    else process.on("removeListener", rememberRemoval);
+  }
+  try {
+    const files = await readGitFiles(gitSignal);
+    gitSignal.throwIfAborted();
+    return files;
+  } catch (error) {
+    if (error instanceof GitUnavailable) gitSignal.throwIfAborted();
+    throw error;
+  } finally {
+    process.removeListener("newListener", keepFirst);
+    process.removeListener("removeListener", rememberRemoval);
+    for (const [name, handler] of handlers)
+      process.removeListener(name, handler);
+    if (reRaise != null) {
+      process.kill(process.pid, reRaise);
+    }
+  }
+}
+
+async function readGitFiles(signal: AbortSignal): Promise<FepFiles> {
   const dir = await mkdtemp(join(tmpdir(), "fedify-fep-"));
   try {
     await git(
@@ -367,7 +410,7 @@ async function fromArchive(
 ): Promise<FepFiles> {
   const response = await fetchArchive(archiveUrl, { signal });
   if (!response.ok || response.body == null) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(
       `Could not download the FEP archive (HTTP ${response.status}).`,
     );
@@ -386,8 +429,13 @@ async function fromArchive(
       chunks.push(value);
     }
   } finally {
-    await reader.cancel();
-    reader.releaseLock();
+    try {
+      await reader.cancel();
+    } catch {
+      // An errored stream may also reject cancellation. Keep the read error.
+    } finally {
+      reader.releaseLock();
+    }
   }
   return await readFepArchive(Buffer.concat(chunks, size), signal);
 }
@@ -396,12 +444,15 @@ export async function downloadFepFiles(
   fetchArchive: typeof fetch = fetch,
   signal: AbortSignal = AbortSignal.timeout(60_000),
 ): Promise<FepFiles> {
+  let files: FepFiles;
   try {
-    const result = await fromGit(signal);
-    validateFiles(result);
-    return result;
+    files = await fromGit(signal);
+    validateFiles(files);
   } catch (error) {
     if (!(error instanceof GitUnavailable)) throw error;
-    return await fromArchive(signal, fetchArchive);
+    signal.throwIfAborted();
+    files = await fromArchive(signal, fetchArchive);
   }
+  signal.throwIfAborted();
+  return files;
 }

@@ -1,6 +1,7 @@
+import { getLogger } from "@logtape/logtape";
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getCacheDir } from "../cache.ts";
 import { isFepPath } from "./paths.ts";
@@ -12,6 +13,7 @@ export const maxFileSize = 4 * 1024 * 1024;
 export const maxPayloadSize = 32 * 1024 * 1024;
 export const maxEntries = 2048;
 const maxSnapshotSize = 48 * 1024 * 1024;
+const logger = getLogger(["fedify", "cli", "fep"]);
 
 function hash(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -121,13 +123,24 @@ export async function loadFepFiles(
     ),
   });
   await mkdir(dir, { recursive: true });
-  const staging = await mkdtemp(join(dir, ".refresh-"));
+  const staging = join(dir, `.refresh-${randomUUID()}`);
+  const staged = await open(staging, "wx", 0o600);
   try {
-    const staged = join(staging, "snapshot.json");
-    await writeFile(staged, snapshot, { mode: 0o600 });
-    await rename(staged, path);
-  } finally {
-    await rm(staging, { recursive: true, force: true });
+    try {
+      await staged.writeFile(snapshot);
+    } finally {
+      await staged.close();
+    }
+    // A successful rename consumes the staging file.
+    await rename(staging, path);
+  } catch (error) {
+    await rm(staging, { force: true }).catch((cleanupError) => {
+      logger.warn("Could not remove FEP staging file {path}: {error}", {
+        path: staging,
+        error: cleanupError,
+      });
+    });
+    throw error;
   }
   return files;
 }
