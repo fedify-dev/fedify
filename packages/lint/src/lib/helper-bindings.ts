@@ -4,12 +4,13 @@ import type { Node } from "./types.ts";
 
 interface Binding {
   definitions: number;
-  completionDefinitions: number;
   fn: FunctionLikeNode | null;
+  // Undefined means only TypeScript signatures have been seen. Null means a
+  // runtime declaration can supply an unknown value.
+  initializers: FunctionLikeNode[] | null | undefined;
   written: boolean;
   replacements: FunctionLikeNode[];
   unknownWrite: boolean;
-  uninitialized: boolean;
 }
 
 interface Scope {
@@ -38,6 +39,17 @@ function unwrap(node: Node): Node {
     node = inner;
   }
   return node;
+}
+
+function literalFunctionAlternatives(value: Node): FunctionLikeNode[] | null {
+  value = unwrap(value);
+  if (isFunctionLikeNode(value)) return [value];
+  if (value.type !== "ConditionalExpression") return null;
+  const consequent = literalFunctionAlternatives(value.consequent);
+  const alternate = literalFunctionAlternatives(value.alternate);
+  return consequent == null || alternate == null
+    ? null
+    : [...consequent, ...alternate];
 }
 
 /** Visits bound names, not property keys or member-assignment receivers. */
@@ -106,31 +118,38 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
   const bind = (
     scope: Scope,
     pattern: Node | null,
-    fn: FunctionLikeNode | null = null,
-    uninitialized = false,
-    kind: "value" | "bare-var" | "signature" = "value",
+    value: Node | null = null,
+    kind: "value" | "uninitialized" | "signature" = "value",
   ): void => {
     if (pattern == null) return;
+    const initializer =
+      pattern.type === "Identifier" && value != null ? unwrap(value) : null;
+    const fn =
+      initializer != null && isFunctionLikeNode(initializer)
+        ? initializer
+        : null;
+    let candidates: Binding["initializers"];
+    if (kind === "uninitialized") candidates = [];
+    else if (kind === "value")
+      candidates =
+        initializer == null ? null : literalFunctionAlternatives(initializer);
     boundNames(pattern, (name) => {
       const previous = scope.bindings.get(name);
       if (previous != null) {
         previous.definitions++;
-        if (kind === "value") {
-          if (previous.completionDefinitions === 0) {
-            previous.fn = fn;
-            previous.uninitialized = uninitialized;
-          }
-          previous.completionDefinitions++;
-        }
+        if (candidates === undefined) return;
+        if (previous.initializers === undefined || candidates === null)
+          previous.initializers = candidates;
+        else if (previous.initializers !== null)
+          previous.initializers.push(...candidates);
       } else
         scope.bindings.set(name, {
           definitions: 1,
-          completionDefinitions: kind === "value" ? 1 : 0,
           fn,
+          initializers: candidates,
           written: false,
           replacements: [],
           unknownWrite: false,
-          uninitialized,
         });
     });
   };
@@ -214,7 +233,6 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
       for (const item of get(node, "declarations") as Node[]) {
         const pattern = asNode(get(item, "id"));
         const value = asNode(get(item, "init"));
-        const fn = value == null ? null : unwrap(value);
         if (variable && pattern != null)
           boundNames(pattern, (name) => {
             const parameter = target.parameters?.get(name);
@@ -224,11 +242,10 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
         bind(
           target,
           pattern,
-          pattern?.type === "Identifier" && fn != null && isFunctionLikeNode(fn)
-            ? fn
-            : null,
-          pattern?.type === "Identifier" && value == null && !iteration,
-          variable && value == null && !iteration ? "bare-var" : "value",
+          value,
+          pattern?.type === "Identifier" && value == null && !iteration
+            ? "uninitialized"
+            : "value",
         );
       }
     }
@@ -243,7 +260,6 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
         scope,
         asNode(get(node, "id")),
         null,
-        false,
         node.type === "TSDeclareFunction" ? "signature" : "value",
       );
     // Deno's AST exposes fields through enumerable prototype accessors.
@@ -299,12 +315,8 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
       const binding = lookup(scopes.get(reference), reference.name);
       // Preserve legacy may-carry-completion evidence for known literal
       // alternatives. Never use this union to certify an array return shape.
-      return binding != null &&
-        (binding.completionDefinitions === 1 ||
-          (binding.completionDefinitions === 0 && binding.uninitialized)) &&
-        (binding.fn != null || binding.uninitialized) &&
-        !binding.unknownWrite
-        ? [...(binding.fn == null ? [] : [binding.fn]), ...binding.replacements]
+      return binding?.initializers != null && !binding.unknownWrite
+        ? [...binding.initializers, ...binding.replacements]
         : [];
     },
   };

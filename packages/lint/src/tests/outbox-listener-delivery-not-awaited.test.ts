@@ -113,6 +113,16 @@ for (const [label, body, dropped] of [
     false,
   ],
   [
+    "both var initializers return completion",
+    `var run = () => ${arrayHelperDelivery}; var run = () => ${arrayHelperDelivery}; run();`,
+    true,
+  ],
+  [
+    "both var initializers return arrays",
+    `var run = () => [${arrayHelperDelivery}]; var run = () => [${arrayHelperDelivery}]; await run();`,
+    false,
+  ],
+  [
     "parameter var incoming value",
     `async function invoke(run) { await run(); var run = () => [${arrayHelperDelivery}]; await Promise.all(run()); } await invoke(() => {});`,
     false,
@@ -150,6 +160,42 @@ for (const [label, body, dropped] of [
 import { Activity } from "@fedify/vocab";
 federation.setOutboxListeners("/users/{identifier}/outbox")
   .on(Activity, async (ctx, activity) => { ${body} });
+`,
+      rule,
+      ruleName,
+      ...(dropped ? { expectedError: "Delivery is not awaited" } : {}),
+    }),
+  );
+}
+
+const completionBranches = `flag ? () => ${arrayHelperDelivery} : () => ctx.forwardActivity(sender, inbox)`;
+for (const [label, initializer, consumer, dropped] of [
+  ["direct call", completionBranches, "run();", true],
+  ["callback", completionBranches, "inboxes.forEach(run);", true],
+  ["awaited call", completionBranches, "await run();", false],
+  [
+    "unknown branch",
+    `flag ? () => ${arrayHelperDelivery} : external`,
+    "run();",
+    false,
+  ],
+  [
+    "array branches",
+    `flag ? () => [${arrayHelperDelivery}] : () => [${arrayHelperDelivery}]`,
+    "await run();",
+    false,
+  ],
+] as const) {
+  test(
+    `${ruleName}: conditional helper completion: ${label}`,
+    lintTest({
+      code: `
+import { Activity } from "@fedify/vocab";
+federation.setOutboxListeners("/users/{identifier}/outbox")
+  .on(Activity, async (ctx, activity) => {
+    const run = ${initializer};
+    ${consumer}
+  });
 `,
       rule,
       ruleName,
