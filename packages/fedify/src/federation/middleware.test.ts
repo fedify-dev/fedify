@@ -2543,12 +2543,16 @@ function queueStartupWarnings(
 
 test("Federation.fetch() reports automatic queue startup failures", async (t) => {
   const listenError = new TypeError("simulated listen() failure");
+  let recovered = false;
+  let listenCalls = 0;
   const queue: MessageQueue = {
     enqueue() {
       return Promise.resolve();
     },
     listen() {
-      throw listenError;
+      listenCalls++;
+      if (!recovered) throw listenError;
+      return Promise.resolve();
     },
   };
   const capture = captureUnhandledRejections();
@@ -2599,6 +2603,9 @@ test("Federation.fetch() reports automatic queue startup failures", async (t) =>
         "the warning must be logged only once per federation instance",
       );
       assertEquals(capture.reasons, []);
+      recovered = true;
+      await federation.startQueue(undefined);
+      assertEquals(listenCalls, 2);
     });
 
     await t.step("asynchronous failure", async () => {
