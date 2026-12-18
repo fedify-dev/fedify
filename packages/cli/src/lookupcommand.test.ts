@@ -1,7 +1,7 @@
 import { test } from "@fedify/fixture";
 import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -370,6 +370,31 @@ test("lookup command retains later results after an output context timeout", () 
     match(result.stdout, /Note with a remote icon/);
     match(result.stdout, /Successful lookup/);
     match(result.stderr, /Request timed out after 0.5 seconds/);
+  }));
+
+test("lookup command keeps all successful results in an output file", () =>
+  withServer(async (origin) => {
+    const directory = await mkdtemp(join(tmpdir(), "fedify-lookup-output-"));
+    try {
+      const output = join(directory, "objects.txt");
+      await writeFile(output, "Previous invocation\n");
+      const result = await runLookup([
+        "--output",
+        output,
+        "-T",
+        "0.5",
+        `${origin}/first-object`,
+        `${origin}/slow`,
+        `${origin}/second-object`,
+      ]);
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /Request timed out/);
+      const content = await readFile(output, "utf8");
+      match(content, /\/first-object[\s\S]*\/second-object/);
+      equal(content.includes("Previous invocation"), false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }));
 
 test(

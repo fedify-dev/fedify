@@ -247,6 +247,7 @@ export async function writeObjectToStream(
   outputPath: string | undefined,
   format: string | undefined,
   contextLoader: DocumentLoader,
+  outputFileState?: { written: boolean },
 ): Promise<void> {
   let content;
   let json = true;
@@ -271,8 +272,12 @@ export async function writeObjectToStream(
   const enableColors = colorEnabled && outputPath === undefined;
   content = formatObject(content, enableColors, json);
 
-  if (outputPath) await writeFile(outputPath, content + "\n");
-  else process.stdout.write(content + "\n");
+  if (outputPath) {
+    await writeFile(outputPath, content + "\n", {
+      flag: outputFileState?.written ? "a" : "w",
+    });
+    if (outputFileState != null) outputFileState.written = true;
+  } else process.stdout.write(content + "\n");
 
   if (object instanceof APObject) {
     imageUrls = await findAllImages(object);
@@ -465,6 +470,7 @@ async function runLookupWithLoaders(
       : "object"
   }...`;
 
+  const outputFileState = { written: false };
   if (command.traverse) {
     let totalItems = 0;
     let traversalTimedOut = false;
@@ -537,6 +543,7 @@ async function runLookupWithLoaders(
             command.output,
             command.format,
             contextLoader,
+            outputFileState,
           );
           collectionItems++;
           totalItems++;
@@ -632,6 +639,7 @@ async function runLookupWithLoaders(
           command.output,
           command.format,
           contextLoader,
+          outputFileState,
         );
       } catch (error) {
         if (!isDocumentLoaderTimeout(error)) throw error;
