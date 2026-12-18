@@ -241,6 +241,14 @@ hold long-running transactions.  If a handler exhausts the queue's pool,
 a worker waiting for a connection to poll can delay listener shutdown,
 even after that handler times out.
 
+A table lock can also delay an in-flight claim during shutdown.  To limit
+lock waits on the server, set `lock_timeout` for the queue's connection pool,
+for example `postgres(url, { connection: { lock_timeout: 5000 } })` for a
+five-second limit per lock acquisition.  After a claim hits the limit, an
+active listener can retry on the next poll.  This setting applies once
+PostgreSQL receives the query.  Allow separately for connection pool
+acquisition and network delays.
+
 If an error keeps escaping the queue handler, its job and payload stay in
 the queue and can be retried until the cause is corrected or an operator
 removes the job.  Fedify catches inbox listener errors and handles them

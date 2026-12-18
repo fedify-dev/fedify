@@ -34,6 +34,12 @@ links:
     start processing the same key after the lease expires, even when the
     handler timeout is disabled.
 
+    Database maintenance can hold table locks that delay claims during
+    shutdown.  Set `lock_timeout` on the queue's connection pool to bound
+    each server-side lock wait.  For example,
+    `postgres(url, { connection: { lock_timeout: 5000 } })` sets a five-second
+    limit per lock acquisition.
+
     A job whose error keeps escaping the queue handler remains in the queue
     with its payload.  Monitor recurring handler failures.  The job can keep
     retrying until the cause is corrected or an operator removes it.  Fedify
