@@ -80,9 +80,9 @@ export interface MessageQueue {
    * Listens for messages in the queue.
    * @param handler The handler for messages in the queue.
    * @param options Additional options for listening to the message queue.
-   * @returns A promise that resolves when the listening is done.  It never
-   *          rejects, and is resolved when the signal is aborted.  If no
-   *          signal is provided, it never resolves.
+   * @returns A promise that resolves when the listener finishes shutting
+   *          down after its signal is aborted.  Queue implementations may
+   *          report startup failures by throwing or rejecting.
    */
   listen(
     handler: (message: any) => Promise<void> | void,

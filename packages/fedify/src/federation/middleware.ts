@@ -514,24 +514,26 @@ export class FederationImpl<TContextData>
    * Starts listening on a queue, converting a synchronous throw into
    * a rejected promise.
    *
-   * `MessageQueue.listen()` is documented to never reject, but some
-   * implementations (e.g., `WorkersMessageQueue`) throw synchronously.  Without
-   * this normalization, one such throw aborts {@link _startQueueInternal} while
+   * Implementations can fail during startup, including by throwing
+   * synchronously.  Without this normalization, one such throw aborts
+   * {@link _startQueueInternal} while
    * it is still collecting listener promises, so listeners started earlier are
    * never awaited and later queues are never started.
    */
-  #listenQueue(
+  async #listenQueue(
+    kind: keyof FederationQueueOptions,
     queue: MessageQueue,
     ctxData: TContextData,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     try {
-      return queue.listen(
+      await queue.listen(
         (msg) => this.processQueuedTask(ctxData, msg),
         { signal },
       );
     } catch (error) {
-      return Promise.reject(error);
+      this[`${kind}QueueStarted`] = false;
+      throw error;
     }
   }
 
@@ -554,7 +556,9 @@ export class FederationImpl<TContextData>
     ) {
       logger.debug("Starting an inbox task worker.");
       this.inboxQueueStarted = true;
-      promises.push(this.#listenQueue(this.inboxQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("inbox", this.inboxQueue, ctxData, signal),
+      );
     }
     if (
       this.outboxQueue != null &&
@@ -564,7 +568,9 @@ export class FederationImpl<TContextData>
     ) {
       logger.debug("Starting an outbox task worker.");
       this.outboxQueueStarted = true;
-      promises.push(this.#listenQueue(this.outboxQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("outbox", this.outboxQueue, ctxData, signal),
+      );
     }
     if (
       this.fanoutQueue != null &&
@@ -575,7 +581,9 @@ export class FederationImpl<TContextData>
     ) {
       logger.debug("Starting a fanout task worker.");
       this.fanoutQueueStarted = true;
-      promises.push(this.#listenQueue(this.fanoutQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("fanout", this.fanoutQueue, ctxData, signal),
+      );
     }
     await Promise.all(promises);
   }

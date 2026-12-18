@@ -2664,6 +2664,7 @@ test("Federation.fetch() reports automatic queue startup failures", async (t) =>
 
 test("Federation.startQueue() rejects when a queue cannot listen", async () => {
   const listenError = new TypeError("simulated listen() failure");
+  let listenCalls = 0;
   const federation = createFederation<void>({
     kv: new MemoryKvStore(),
     queue: {
@@ -2671,13 +2672,16 @@ test("Federation.startQueue() rejects when a queue cannot listen", async () => {
         return Promise.resolve();
       },
       listen() {
-        throw listenError;
+        if (++listenCalls === 1) throw listenError;
+        return Promise.resolve();
       },
     },
     manuallyStartQueue: true,
   });
   const error = await assertRejects(() => federation.startQueue(undefined));
   assertStrictEquals(error, listenError);
+  await federation.startQueue(undefined);
+  assertEquals(listenCalls, 2);
 });
 
 test("Federation.startQueue() keeps other queue workers running", async () => {
