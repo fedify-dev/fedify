@@ -26,10 +26,11 @@ For a cache-only request, stop if `fedify fep` is unavailable or the
 offline lookup fails.  Report that the lookup could not be completed
 from the local cache.
 
-For a request that permits network access, use the following fallback if
-the CLI or its `fep` command is unavailable.  Extract and lowercase the
-four hexadecimal digits to get `$ID`.  If the identifier is invalid, ask
-the user for an FEP ID or document URL.
+If network access is allowed and the local snapshot lacks the requested
+proposal, retry the command with `--refresh`.  If the CLI or its `fep` command
+is unavailable, or the proposal still cannot be retrieved, use the fallback
+below.  Extract and lowercase the four hexadecimal digits to get `$ID`.
+If the identifier is invalid, ask the user for an FEP ID or document URL.
 
 If the `fep` MCP server is available, use `mcp__fep__get_fep` with slug
 `$ID`.  Otherwise clone the proposals repository and read the file:

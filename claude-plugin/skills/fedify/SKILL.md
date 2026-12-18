@@ -675,9 +675,15 @@ prefer the installed CLI if it supports `fedify fep`.  Check
 Markdown.  The command accepts FEP IDs (for example `FEP-8fcf` or `FEP-1b12`)
 and recognized FEP document URLs.
 
-If the CLI or its FEP command is unavailable, use the [FEP MCP server] if
-available.  Otherwise clone the proposals repository and read the file at
-*fep/<id>/fep-<id>.md*, using the lowercase four-digit hexadecimal ID.
+For a cache-only lookup, pass `--offline`.  If the command is unavailable
+or the offline lookup fails, report that the local cache could not supply
+the proposal and stop.
+
+If network access is allowed and the local snapshot lacks the proposal,
+retry with `fedify fep show <fep> --raw --refresh`.  If the CLI or its FEP
+command is unavailable, or the proposal still cannot be retrieved, use
+the [FEP MCP server] if available.  Otherwise clone the proposals repository
+and read *fep/<id>/fep-<id>.md*, using the lowercase four-digit hexadecimal ID.
 
 [Fediverse Enhancement Proposals]: https://w3id.org/fep/
 [FEP MCP server]: https://github.com/dahlia/fep-mcp
