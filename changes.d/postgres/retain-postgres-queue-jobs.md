@@ -58,11 +58,14 @@ links:
     Investigate the earlier handler errors before resuming a parked job.
     After correcting the cause, run the following as the queue table owner
     or a worker role with the required `SELECT` and `UPDATE` privileges.
-    Substitute the actual table and the job ID from the warning.  The
-    filter gives any detached handler its full grace period and limits
-    the update to the specified parked job.  A handler can still be running
-    after its grace period, so account for repeated side effects before
-    restarting the job.  Workers discover the reset job on their next poll.
+    Substitute the actual table and the job ID from the warning.  First
+    read the job's `lease_until` with `SELECT` and wait until that time
+    has passed.  A detached handler can still be running after the grace
+    period, so account for repeated side effects before restarting the job.
+    The `UPDATE` must affect one row.  If it affects zero rows, check
+    whether the deadline has passed and whether the job is still parked.
+    If the deadline is still in the future, wait and rerun the `UPDATE`.
+    Workers discover the reset job on their next poll.
 
     ~~~~ sql
     UPDATE "public"."fedify_message_v2"
@@ -92,6 +95,8 @@ links:
     public queue methods between the two queues can acknowledge a job after
     scheduling the handler, before it finishes.
 
+    If producers and workers use separate roles, restrict the producer-only
+    grants as shown below before running either upgrade procedure.
     When `initialized` is omitted or `false`, start one upgraded process to
     apply the schema upgrade, then start the remaining consumers.  Automatic
     setup requires `CREATE` permission on the schema for a new table.  For an
@@ -105,6 +110,34 @@ links:
     default `fedify_message_v2` table in the `public` schema.  Substitute the
     actual schema and table for your deployment.
 
+    Before adding the queue state columns, restrict each producer-only
+    role to the columns it uses to enqueue.  Substitute your actual
+    table and role names.  Check effective table privileges and remove
+    broad `INSERT` and `UPDATE` grants inherited from other roles or
+    `PUBLIC`.  Use a dedicated non-owner role for producers.  Perform this
+    step before automatic setup as well when roles are separate.
+
+    ~~~~ sql
+    BEGIN;
+    REVOKE INSERT, UPDATE ON TABLE "public"."fedify_message_v2"
+      FROM "queue_producer";
+    GRANT INSERT ("message", "delay", "ordering_key")
+      ON TABLE "public"."fedify_message_v2" TO "queue_producer";
+    COMMIT;
+    ~~~~
+
+    Before adding the columns, verify that each producer-only role has
+    neither table-level `INSERT` nor table-level `UPDATE`.  For example:
+
+    ~~~~ sql
+    SELECT has_table_privilege('queue_producer', 'public.fedify_message_v2',
+                               'INSERT') AS can_insert,
+           has_table_privilege('queue_producer', 'public.fedify_message_v2',
+                               'UPDATE') AS can_update;
+    ~~~~
+
+    Both results must be `false`.  Then add the columns:
+
     ~~~~ sql
     BEGIN;
     SET LOCAL lock_timeout = '5s';
@@ -117,8 +150,9 @@ links:
 
     Adding these nullable columns takes an exclusive table lock.  If the
     lock attempt times out, roll back before retrying and check for open
-    transactions.  Older producers may keep adding jobs with their existing
-    column lists, but writes can wait for the migration lock.
+    transactions.  Older producers with the restricted grants may keep
+    adding jobs with their existing column lists, but writes can wait for the
+    migration lock.
 
     As the table owner, verify the column definitions.  Substitute the same
     schema and table names used in the migration.
@@ -184,27 +218,11 @@ links:
     ~~~~
 
     Preserve the worker's existing `SELECT`, `INSERT`, and `DELETE`
-    permissions.  If a role only enqueues jobs, give it column-level
-    `INSERT` on the enqueue columns.  Table-level `INSERT` also covers
-    the new queue state columns.  Only workers should be able to write
-    queue state.  Use a dedicated, non-owner producer role and have the table
-    owner apply the migration before the producer starts with
-    `initialized: true`.
+    permissions.  Table-level `INSERT` also covers the new queue state
+    columns.
 
-    For a producer-only role, replace broad table grants with the grants
-    below.  Substitute your actual table and role names.
-
-    ~~~~ sql
-    BEGIN;
-    REVOKE INSERT, UPDATE ON TABLE "public"."fedify_message_v2"
-      FROM "queue_producer";
-    GRANT INSERT ("message", "delay", "ordering_key")
-      ON TABLE "public"."fedify_message_v2" TO "queue_producer";
-    COMMIT;
-    ~~~~
-
-    Check the effective permissions, including grants through inherited
-    roles or `PUBLIC`.
+    After adding the columns, verify producer privileges before starting
+    upgraded workers.  Include grants through inherited roles and `PUBLIC`.
 
     ~~~~ sql
     SELECT column_name,
@@ -219,6 +237,11 @@ links:
     Expect `false` for both privileges on all three columns.  If either
     privilege remains, remove the grant that supplies it or use a producer
     role without that access.  Keep any worker role grants separate.
+
+    If the columns were already added while producer-only roles still had
+    broad write grants, have the table owner review queue rows written during
+    that interval before starting workers.  Reconcile unexpected queue state
+    with application records and account for possible duplicate delivery.
 
     If row-level security is enabled, check that each worker's `UPDATE`
     policy covers the same jobs as its `DELETE` policy before starting upgraded

@@ -303,7 +303,12 @@ described in the [changelog](../changelog.md).
 For the manual migration, set `initialized: true` on every upgraded queue
 instance sharing the table, including producers.  This keeps a producer's
 first enqueue from building a second index under the automatic name.
-Have the table owner apply this SQL before starting
+Before adding columns, restrict dedicated producer roles to column-level
+`INSERT` on `message`, `delay`, and `ordering_key`.  Verify that the roles
+have no table-level `INSERT` or `UPDATE`, including through inherited roles
+or `PUBLIC`.  This applies to automatic setup as well when roles are
+separate.  The [changelog](../changelog.md) provides the grant and
+verification SQL.  Have the table owner apply the migration before starting
 upgraded workers.  Replace `public.fedify_message_v2` with your actual schema
 and queue table.
 
@@ -315,12 +320,10 @@ ALTER TABLE "public"."fedify_message_v2"
 ~~~~
 
 All three columns must allow `NULL` and have no defaults or generation
-expressions.  For a dedicated producer role, grant `INSERT` only on `message`,
-`delay`, and `ordering_key`.  Table-level `INSERT` also allows the role to
-initialize the queue state columns.  Verify that the producer has no effective
-`INSERT` or `UPDATE` on the queue state columns, including grants through other
-roles or `PUBLIC`.  See the [changelog](../changelog.md) for the grant and
-verification SQL.
+expressions.  Before starting upgraded workers, verify that each producer-only
+role has no effective `INSERT` or `UPDATE` on these columns.  If broad grants
+were in effect when the columns were added, have the table owner review rows
+written during that interval before starting workers.
 
 The worker role needs `SELECT` and `UPDATE` privileges on the queue state
 columns, in addition to its existing queue permissions.  With row-level
