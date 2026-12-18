@@ -17,7 +17,10 @@ const NULL_KEY_CACHE_TTL = Temporal.Duration.from({ minutes: 5 });
 // document the owner's id led to, without checking that it was the owner's
 // own, so a redirect to another actor could leave a forged owner behind.
 // See GHSA-8863-8468-7hq7.
-const KEY_CACHE_GENERATION = "3";
+//
+// Generation 4 keeps timeout entries away from readers that do not enforce
+// their embedded expiry.
+const KEY_CACHE_GENERATION = "4";
 
 export interface KvKeyCacheOptions {
   documentLoader?: DocumentLoader;
@@ -80,12 +83,14 @@ export class KvKeyCache implements KeyCache {
   async setUnavailableIfAbsent(keyId: URL): Promise<void> {
     const expiresAt = Temporal.Now.instant().add(NULL_KEY_CACHE_TTL)
       .epochMilliseconds;
-    await this.kv.cas?.(
+    const inserted = await this.kv.cas?.(
       this.#entryKey(keyId),
       undefined,
       { ...NULL_KEY_CACHE_VALUE, expiresAt },
       { ttl: NULL_KEY_CACHE_TTL },
     );
+    // An older negative entry may still be memoized after it expires in KV.
+    if (inserted) this.nullKeys.delete(keyId.href);
   }
 
   async set(

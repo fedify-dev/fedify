@@ -17,7 +17,7 @@ test("KvKeyCache.set()", async () => {
     new CryptographicKey({ id: new URL("https://example.com/key") }),
   );
   assertEquals(
-    await kv.get(["pk", "3", "https://example.com/key"]),
+    await kv.get(["pk", "4", "https://example.com/key"]),
     {
       "@context": "https://w3id.org/security/v1",
       id: "https://example.com/key",
@@ -30,7 +30,7 @@ test("KvKeyCache.set()", async () => {
     new Multikey({ id: new URL("https://example.com/key2") }),
   );
   assertEquals(
-    await kv.get(["pk", "3", "https://example.com/key2"]),
+    await kv.get(["pk", "4", "https://example.com/key2"]),
     {
       "@context": "https://w3id.org/security/multikey/v1",
       id: "https://example.com/key2",
@@ -41,7 +41,7 @@ test("KvKeyCache.set()", async () => {
   await cache.set(new URL("https://example.com/null"), null);
   assert(cache.nullKeys.has("https://example.com/null"));
   assertEquals(
-    await kv.get(["pk", "3", "https://example.com/null"]),
+    await kv.get(["pk", "4", "https://example.com/null"]),
     { _fedify: "key-unavailable" },
   );
 });
@@ -50,7 +50,7 @@ test("KvKeyCache.get()", async () => {
   const kv = new MemoryKvStore();
   const cache = new KvKeyCache(kv, ["pk"]);
 
-  await kv.set(["pk", "3", "https://example.com/key"], {
+  await kv.set(["pk", "4", "https://example.com/key"], {
     "@context": "https://w3id.org/security/v1",
     id: "https://example.com/key",
     type: "CryptographicKey",
@@ -59,7 +59,7 @@ test("KvKeyCache.get()", async () => {
   assertInstanceOf(cryptoKey, CryptographicKey);
   assertEquals(cryptoKey?.id?.href, "https://example.com/key");
 
-  await kv.set(["pk", "3", "https://example.com/key2"], {
+  await kv.set(["pk", "4", "https://example.com/key2"], {
     "@context": "https://w3id.org/security/multikey/v1",
     id: "https://example.com/key2",
     type: "Multikey",
@@ -72,7 +72,7 @@ test("KvKeyCache.get()", async () => {
   assertEquals(await cache.get(new URL("https://example.com/null")), null);
 
   await kv.set(
-    ["pk", "3", "https://example.com/null2"],
+    ["pk", "4", "https://example.com/null2"],
     { _fedify: "key-unavailable" },
   );
   const cache2 = new KvKeyCache(kv, ["pk"]);
@@ -107,6 +107,16 @@ test("KvKeyCache.get() ignores entries from an earlier generation", async () => 
     await cache.get(new URL("https://example.com/key2")),
     undefined,
   );
+
+  const keyId = new URL("https://example.com/key3");
+  const oldEntry: KvKey = ["pk", "3", keyId.href];
+  await kv.set(oldEntry, { _fedify: "key-unavailable" });
+  assertEquals(await cache.get(keyId), undefined);
+
+  await kv.delete(oldEntry);
+  await cache.setUnavailableIfAbsent(keyId);
+  assertEquals(await cache.get(keyId), null);
+  assertEquals(await kv.get(oldEntry), undefined);
 });
 
 function documentLoaderTimeout(url: URL): FetchError {
@@ -164,13 +174,12 @@ test("KvKeyCache ignores a late timeout write after its deadline", async () => {
   const kv = new MemoryKvStore();
   const cache = new KvKeyCache(kv, ["pk"]);
   const keyId = new URL("https://example.com/key");
-  const entryKey: KvKey = ["pk", "3", keyId.href];
+  const entryKey: KvKey = ["pk", "4", keyId.href];
   const now = Temporal.Now.instant();
   const storeOptions = { ttl: Temporal.Duration.from({ minutes: 5 }) };
-  await kv.set(entryKey, {
-    _fedify: "key-unavailable",
-    expiresAt: now.add({ minutes: 5 }).epochMilliseconds,
-  }, storeOptions);
+  await cache.set(keyId, null);
+  await kv.delete(entryKey);
+  await cache.setUnavailableIfAbsent(keyId);
   assertEquals(await cache.get(keyId), null);
 
   const lateEntry = {

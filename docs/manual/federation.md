@@ -285,6 +285,9 @@ caching timeouts by implementing `KeyCache.setUnavailableIfAbsent()`.  See
 [Document loader timeout](./context.md#document-loader-timeout) for the scope
 of the deadline.
 
+Upgrading to Fedify 2.0.37 starts a fresh public-key cache.  During a
+rolling upgrade, older instances use their own cache entries.
+
 ### `allowPrivateAddress`
 
 *This API is available since Fedify 0.15.0.*
