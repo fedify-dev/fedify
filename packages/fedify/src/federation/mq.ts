@@ -273,7 +273,8 @@ type ParallelConsumer = MessageQueue & {
  * occupied until the handler settles or the listener is aborted.  On abort,
  * the parallel listener stops waiting for pending handlers, regardless of
  * their timeout.  Their jobs become available for retry after their leases
- * expire.
+ * expire.  Shutdown still waits for in-flight polls and database writes.
+ * Use a separate database pool for handlers that hold long transactions.
  *
  * Pass `PostgresMessageQueue` directly to this wrapper for completion-aware
  * acknowledgment.  Put custom decorators outside the parallel queue and

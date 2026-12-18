@@ -40,9 +40,12 @@ To be released.
     idempotent handlers where repeated effects matter.  [[#1459], [#1487]]
 
     A timed-out handler can still acknowledge its job if it succeeds during
-    the 60-second wait before retry and the queue listener is still running.
-    Shutdown drains writes already in progress.  A handler that finishes after
-    `listen()` returns leaves its job eligible for retry.
+    the 60-second wait before retry and the listener has not been aborted.
+    Abort stops new late acknowledgments, including while `listen()` is
+    still draining.  Shutdown waits for writes already in progress.  The
+    server-side statement timeout limits execution on PostgreSQL, and
+    the listener waits for the connection to report the transaction outcome
+    or fail.
     If a handler can exhaust the queue's connection pool with long-running
     transactions, give it a separate pool.  A poll already waiting for a
     connection can still delay shutdown after the handler times out.

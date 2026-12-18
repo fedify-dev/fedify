@@ -227,8 +227,10 @@ expires.  A job can run more than once, for example if its handler produces
 side effects before the worker can acknowledge it.  Design handlers to
 tolerate repeated delivery.  After a timeout the queue waits 60 seconds
 before offering the job again.  A handler that succeeds during that delay
-can still acknowledge it while the queue listener is running.  Shutdown
-waits for lease writes already in progress.  If shutdown skips a timed-out
+can still acknowledge it before the listener is aborted.  Shutdown drains
+lease writes already in progress.  PostgreSQL's statement timeout limits
+execution on the server.  The listener still needs the connection to
+deliver the outcome or report a failure.  If shutdown skips a timed-out
 handler's deferral while it is waiting for a connection, the existing lease
 expires normally.  A handler that finishes after `listen()` returns leaves
 its job eligible for retry.  Once the queue defers a failed or timed-out job,

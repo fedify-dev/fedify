@@ -18,6 +18,7 @@ import { once } from "node:events";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { test as nodeTest } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import postgres from "postgres";
 
 const Temporal = globalThis.Temporal ?? temporal.Temporal;
@@ -1776,13 +1777,24 @@ for (
         controller.abort();
         await Promise.race([listening, timedOut]);
 
-        finish.resolve();
-        const rows = await sql`
+        const readLease = () =>
+          sql`
           SELECT message, lease_token IS NOT NULL
             AND lease_until > clock_timestamp() AS leased
           FROM ${sql(tableName)}
         `;
-        deepStrictEqual([...rows], [{ message: "job", leased: true }]);
+        const leased = [{ message: "job", leased: true }];
+        deepStrictEqual([...(await readLease())], leased);
+        const begin = sql.begin.bind(sql);
+        let transactions = 0;
+        sql.begin = ((...args: Parameters<typeof sql.begin>) => {
+          transactions++;
+          return begin(...args);
+        }) as typeof sql.begin;
+        finish.resolve();
+        await setImmediate();
+        strictEqual(transactions, 0, "late completion submitted a lease write");
+        deepStrictEqual([...(await readLease())], leased);
       } finally {
         controller.abort();
         finish.resolve();
