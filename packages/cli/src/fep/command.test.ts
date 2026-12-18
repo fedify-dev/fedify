@@ -226,6 +226,24 @@ test("FEP display keeps formatting and link destinations without terminal escape
   );
 });
 
+test("FEP Markdown preserves decoded destinations without OSC 8", async () => {
+  for (const colors of [false, true]) {
+    const markdown = await renderFepMarkdown(
+      "[Project](https://example.org/?a=1&#38;b=2) " +
+        "[Literal](https://example.org/?a=1&#38;amp;b=2) " +
+        "<https://example.org/?x=1&#38;y=2>x",
+      "22cd",
+      { tty: true, colors, hyperlinks: false },
+      { format: "unwrapped" },
+    );
+    equal(
+      stripVTControlCharacters(markdown).trim(),
+      "Project (https://example.org/?a=1&b=2) " +
+        "Literal (https://example.org/?a=1&amp;b=2) https://example.org/?x=1&y=2x",
+    );
+  }
+});
+
 test("FEP Markdown uses Setext titles and wraps prose at the selected width", async () => {
   const body = [
     "# 한글",

@@ -1,3 +1,4 @@
+import { decodeHTMLStrict } from "entities";
 import { Marked, type Token } from "marked";
 import { isMap, parseDocument } from "yaml";
 import { contextNames, fepId, fepUrl } from "./paths.ts";
@@ -83,7 +84,7 @@ export function cites(doc: FepDocument, id: string): boolean {
       "href" in token &&
       typeof token.href === "string"
     ) {
-      match ||= fepId(token.href, doc.id) === id;
+      match ||= fepId(decodeHTMLStrict(token.href), doc.id) === id;
     }
   });
   return match;

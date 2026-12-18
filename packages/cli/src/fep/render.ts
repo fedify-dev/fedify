@@ -36,7 +36,7 @@ const oscLink = "\x1b]8;;";
 const oscEnd = "\x07";
 const oscLinkPattern = oscLink.replace("]", "\\]");
 const oscTarget = new RegExp(
-  `${oscLinkPattern}(?:(\\d+)${oscEnd}|url-(\\d+)${oscEnd}(x*))`,
+  `${oscLinkPattern}(?:(\\d+)${oscEnd}|url-(\\d+)${oscEnd}(x*)|plain-(\\d+)${oscEnd}x*${oscLinkPattern}${oscEnd})`,
   "g",
 );
 
@@ -320,37 +320,40 @@ export async function renderFepMarkdown(
         const href = decodeHTMLStrict(token.href);
         const target = hyperlinks ? hyperlinkTarget(href, id) : undefined;
         if (target == null) {
-          const address = safeText(token.href).replace(/[\t\n]/g, "");
-          return address === "" || label === address
-            ? label
-            : `${label} (${address})`;
+          const address = safeText(href).replace(/[\t\n]/g, "");
+          if (address === "") return label;
+          // Keep the URL out of the text transforms and reserve its width.
+          const index = targets.push(address) - 1;
+          const mask = "x".repeat(stringWidth(address));
+          const plain = `${oscLink}plain-${index}${oscEnd}${mask}${oscLink}${oscEnd}`;
+          return label === "" || label === address || label === token.href
+            ? plain
+            : `${label} (${plain})`;
         }
         return renderLink(label || href, target, expandLinks);
       },
     },
   });
   const markdown = await parser.parse(safeText(body.replace(/\r\n/g, "\n")));
-  const rendered = (titleHeading == null ? renderMetadata() : "") + markdown;
-  if (!display.colors) return stripVTControlCharacters(rendered);
-  return hyperlinks
-    ? rendered.replace(
-        oscTarget,
-        (
-          _,
-          index: string | undefined,
-          expanded: string | undefined,
-          mask: string | undefined,
-        ) => {
-          const target = targets[Number(index ?? expanded)];
-          return (
-            oscLink +
-            target +
-            oscEnd +
-            (mask ? chalk.blue.underline(target) : "")
-          );
-        },
-      )
-    : rendered;
+  const rendered = (
+    (titleHeading == null ? renderMetadata() : "") + markdown
+  ).replace(
+    oscTarget,
+    (
+      _,
+      index: string | undefined,
+      expanded: string | undefined,
+      mask: string | undefined,
+      plain: string | undefined,
+    ) => {
+      if (plain != null) return targets[Number(plain)];
+      const target = targets[Number(index ?? expanded)];
+      return (
+        oscLink + target + oscEnd + (mask ? chalk.blue.underline(target) : "")
+      );
+    },
+  );
+  return display.colors ? rendered : stripVTControlCharacters(rendered);
 }
 
 export function renderFepMatches(

@@ -21,8 +21,8 @@ import { readFepArchive } from "./source.ts";
 const proposalPath = "fep/22cd/fep-22cd.md";
 const proposal = Buffer.from(
   "---\r\nstatus: DRAFT\r\n---\r\n# FEP-22cd: Attributing translations\r\n\r\n" +
-    "[relative][ref] and [same](https://fediverse.codeberg.page/fep/fep/171b/#x).\r\n\r\n" +
-    "[ref]: ../171b/fep-171b.md\r\n[unused]: https://w3id.org/fep/cccc\r\n\r\n" +
+    "[relative][ref] and [absolute](https://fediverse.codeberg.page/fep/fep/2931/#x). See FEP-171b.\r\n\r\n" +
+    "[ref]: ../171b/fep&#45;171b.md\r\n[unused]: https://w3id.org/fep/cccc\r\n\r\n" +
     "\x60\x60\x60md\r\n[code](https://w3id.org/fep/dddd)\r\n\x60\x60\x60\r\n",
 );
 const context = Buffer.from(
@@ -81,6 +81,7 @@ test("FEP metadata, search ranks, citations, and JSON-LD selection", () => {
   );
   const cited = docs.find((doc) => doc.id === "22cd")!;
   equal(cites(cited, "171b"), true);
+  equal(cites(cited, "2931"), true);
   equal(cites(cited, "cccc"), false);
   equal(cites(cited, "dddd"), false);
   deepStrictEqual(fepContext(fixture, "22cd")?.bytes, context);
