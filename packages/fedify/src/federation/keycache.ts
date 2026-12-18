@@ -26,7 +26,7 @@ export interface KvKeyCacheOptions {
 
 function isNullKeyCacheValue(
   value: unknown,
-): value is typeof NULL_KEY_CACHE_VALUE {
+): value is typeof NULL_KEY_CACHE_VALUE & { expiresAt?: unknown } {
   return typeof value === "object" && value != null &&
     "_fedify" in value &&
     value._fedify === NULL_KEY_CACHE_VALUE._fedify;
@@ -56,6 +56,12 @@ export class KvKeyCache implements KeyCache {
     const serialized = await this.kv.get(this.#entryKey(keyId));
     if (serialized == null) return undefined;
     if (isNullKeyCacheValue(serialized)) {
+      if (typeof serialized.expiresAt === "number") {
+        // A detached write can reach the store after this entry expires.
+        return Temporal.Now.instant().epochMilliseconds < serialized.expiresAt
+          ? null
+          : undefined;
+      }
       this.nullKeys.add(keyId.href);
       return null;
     }
@@ -72,10 +78,12 @@ export class KvKeyCache implements KeyCache {
   }
 
   async setUnavailableIfAbsent(keyId: URL): Promise<void> {
+    const expiresAt = Temporal.Now.instant().add(NULL_KEY_CACHE_TTL)
+      .epochMilliseconds;
     await this.kv.cas?.(
       this.#entryKey(keyId),
       undefined,
-      NULL_KEY_CACHE_VALUE,
+      { ...NULL_KEY_CACHE_VALUE, expiresAt },
       { ttl: NULL_KEY_CACHE_TTL },
     );
   }

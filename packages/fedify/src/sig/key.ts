@@ -808,7 +808,8 @@ export interface KeyCache {
   /**
    * Optionally records a timed-out lookup as unavailable.  Implementations
    * must insert the negative entry atomically only if the key has no entry,
-   * and must give the negative entry a short, finite lifetime.
+   * and must give the negative entry a short, finite lifetime measured from
+   * the start of this operation, even if storage applies the write later.
    * Fedify can return the lookup result before this operation settles.
    * @param keyId The key ID.
    * @since 2.0.37

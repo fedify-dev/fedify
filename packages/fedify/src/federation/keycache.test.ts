@@ -117,7 +117,10 @@ function documentLoaderTimeout(url: URL): FetchError {
 
 test("KvKeyCache preserves the negative TTL for a document loader timeout", async () => {
   const url = new URL("https://example.com/slow-key");
+  const earliestExpiry = Temporal.Now.instant().add({ minutes: 5 })
+    .epochMilliseconds;
   let ttl: KvStoreSetOptions["ttl"];
+  let written: unknown;
   class RecordingKvStore extends MemoryKvStore {
     override cas(
       key: KvKey,
@@ -126,6 +129,7 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
       options?: KvStoreSetOptions,
     ) {
       ttl = options?.ttl;
+      written = value;
       return super.cas(key, expected, value, options);
     }
   }
@@ -141,12 +145,48 @@ test("KvKeyCache preserves the negative TTL for a document loader timeout", asyn
   });
   assertEquals(first, { key: null, cached: false });
   assertEquals(Temporal.Duration.from(ttl!).total("minutes"), 5);
+  const latestExpiry = Temporal.Now.instant().add({ minutes: 5 })
+    .epochMilliseconds;
+  assert(
+    typeof written === "object" && written != null && "expiresAt" in written &&
+      typeof written.expiresAt === "number" &&
+      written.expiresAt >= earliestExpiry && written.expiresAt <= latestExpiry,
+  );
   const second = await fetchKey(url, CryptographicKey, {
     documentLoader,
     keyCache: new KvKeyCache(kv, ["pk"]),
   });
   assertEquals(second, { key: null, cached: true });
   assertEquals(fetches, 1);
+});
+
+test("KvKeyCache ignores a late timeout write after its deadline", async () => {
+  const kv = new MemoryKvStore();
+  const cache = new KvKeyCache(kv, ["pk"]);
+  const keyId = new URL("https://example.com/key");
+  const entryKey: KvKey = ["pk", "3", keyId.href];
+  const now = Temporal.Now.instant();
+  const storeOptions = { ttl: Temporal.Duration.from({ minutes: 5 }) };
+  await kv.set(entryKey, {
+    _fedify: "key-unavailable",
+    expiresAt: now.add({ minutes: 5 }).epochMilliseconds,
+  }, storeOptions);
+  assertEquals(await cache.get(keyId), null);
+
+  const lateEntry = {
+    _fedify: "key-unavailable",
+    expiresAt: now.subtract({ seconds: 1 }).epochMilliseconds,
+  };
+  await kv.set(entryKey, lateEntry, storeOptions);
+  assertEquals(await kv.get(entryKey), lateEntry);
+  assertEquals(await cache.get(keyId), undefined);
+  const lookup = await fetchKey(keyId, CryptographicKey, {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+    keyCache: cache,
+  });
+  assert(!lookup.cached);
+  assertEquals(lookup.key?.ownerId, new URL("https://example.com/person"));
 });
 
 test("KvKeyCache preserves a verified key when another lookup times out", async () => {
