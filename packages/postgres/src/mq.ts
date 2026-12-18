@@ -91,9 +91,24 @@ function isInitializationRaceError(error: unknown): boolean {
     );
 }
 
+// PostgreSQL uses the session time zone when adding calendar days or months
+// to a timestamptz. Index elapsed delays in UTC, and keep calendar delays
+// in a separate part of the index for sorting with the listening session's
+// time zone.
+function queueClaimIndexKeys(sql: QueueSql) {
+  const orderingKind = sql`CASE WHEN ordering_key IS NULL THEN 0 ELSE 1 END`;
+  const delayKind = sql`CASE WHEN EXTRACT(YEAR FROM delay) <> 0
+    OR EXTRACT(MONTH FROM delay) <> 0 OR EXTRACT(DAY FROM delay) <> 0
+    THEN 1 ELSE 0 END`;
+  const readyAt = sql`CASE WHEN (${delayKind}) = 0 THEN
+    GREATEST((created AT TIME ZONE 'UTC') + delay, lease_until AT TIME ZONE 'UTC')
+    END`;
+  return { orderingKind, delayKind, readyAt };
+}
+
 function getQueueIndexName(
   tableName: string,
-  column: "created" | "lease",
+  column: "created" | "lease" | "ready",
 ): string {
   // Keep identifier short and deterministic to avoid PostgreSQL's 63-byte
   // identifier truncation collisions for long/UUID-based table names.
@@ -436,6 +451,49 @@ export class PostgresMessageQueue implements MessageQueue {
     }
   }
 
+  #selectReadyJob(
+    sql: QueueSql,
+    ordered: boolean,
+    filter: postgres.Fragment,
+    lockRows: boolean,
+  ) {
+    const { orderingKind, delayKind, readyAt } = queueClaimIndexKeys(sql);
+    const table = sql(this.#tableName);
+    const eligible = sql`
+      (${orderingKind}) = ${ordered ? 1 : 0}
+      AND created + delay < statement_timestamp()
+      AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
+      AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+      ${filter}
+    `;
+    const lock = lockRows ? sql`FOR UPDATE SKIP LOCKED` : sql``;
+    // Limit each branch first so only the calendar subset needs a sort.
+    // Claim queries may briefly lock one candidate from each subset.
+    return sql`
+      SELECT id, ordering_key FROM (
+        SELECT * FROM (
+          SELECT id, ordering_key, created, ${readyAt} AS ready_at
+         FROM ${table}
+         WHERE ${eligible} AND (${delayKind}) = 0
+           AND (${readyAt}) <= statement_timestamp() AT TIME ZONE 'UTC'
+         ORDER BY ready_at, created, id
+         LIMIT 1 ${lock}
+        ) AS elapsed
+        UNION ALL
+        SELECT * FROM (
+          SELECT id, ordering_key, created,
+                GREATEST(created + delay, lease_until) AT TIME ZONE 'UTC' AS ready_at
+         FROM ${table}
+         WHERE ${eligible} AND (${delayKind}) = 1
+         ORDER BY ready_at, created, id
+         LIMIT 1 ${lock}
+        ) AS calendar
+      ) AS ready
+      ORDER BY ready_at, created, id
+      LIMIT 1
+    `;
+  }
+
   async #poll(
     relation: string,
     handler: (message: unknown) => void | Promise<void>,
@@ -447,15 +505,7 @@ export class PostgresMessageQueue implements MessageQueue {
       const token = crypto.randomUUID();
       const [unordered] = await this.#sql`
         WITH candidate AS (
-          SELECT id
-          FROM ${this.#sql(this.#tableName)}
-          WHERE ordering_key IS NULL
-            AND created + delay < statement_timestamp()
-            AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
-            AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-          ORDER BY GREATEST(created + delay, lease_until), created, id
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
+          ${this.#selectReadyJob(this.#sql, false, this.#sql``, true)}
         )
         UPDATE ${this.#sql(this.#tableName)} AS queue
         SET lease_token = ${token},
@@ -490,18 +540,16 @@ export class PostgresMessageQueue implements MessageQueue {
         { ordering_key: string; ordering_hash: number }[]
       >`
         SELECT ordering_key, pg_catalog.hashtext(ordering_key) AS ordering_hash
-        FROM ${this.#sql(this.#tableName)}
-        WHERE ordering_key IS NOT NULL
-          AND created + delay < statement_timestamp()
-          AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
-          AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-          ${
-        tried.length > 0
-          ? this.#sql`AND ordering_key NOT IN ${this.#sql(tried)}`
-          : this.#sql``
-      }
-        ORDER BY GREATEST(created + delay, lease_until), created, id
-        LIMIT 1
+        FROM (${
+        this.#selectReadyJob(
+          this.#sql,
+          true,
+          tried.length > 0
+            ? this.#sql`AND ordering_key NOT IN ${this.#sql(tried)}`
+            : this.#sql``,
+          false,
+        )
+      }) AS candidate
       `.values() as unknown as [string, number][];
       if (candidate == null) return;
       const key = candidate[0];
@@ -517,24 +565,17 @@ export class PostgresMessageQueue implements MessageQueue {
           if (!lock?.[0]) return;
           // The statement after acquiring the key lock sees claims and renewals
           // committed by the preceding holder of that lock.
+          const filter = tx`
+            AND ordering_key = ${key}
+            AND NOT EXISTS (
+              SELECT 1 FROM ${tx(this.#tableName)}
+              WHERE pg_catalog.hashtext(ordering_key) = ${orderingHash}::integer
+                AND ordering_key = ${key} AND lease_token IS NOT NULL
+                AND lease_until > statement_timestamp()
+            )
+          `;
           const [row] = await tx`
-          WITH candidate AS (
-            SELECT id
-            FROM ${tx(this.#tableName)}
-            WHERE ordering_key = ${key}
-              AND created + delay < statement_timestamp()
-              AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
-              AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-              AND NOT EXISTS (
-                SELECT 1 FROM ${tx(this.#tableName)}
-                WHERE pg_catalog.hashtext(ordering_key) = ${orderingHash}::integer
-                  AND ordering_key = ${key} AND lease_token IS NOT NULL
-                  AND lease_until > statement_timestamp()
-              )
-            ORDER BY GREATEST(created + delay, lease_until), created, id
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-          )
+          WITH candidate AS (${this.#selectReadyJob(tx, true, filter, true)})
           UPDATE ${tx(this.#tableName)} AS queue
           SET lease_token = ${token},
               lease_until = clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'
@@ -880,6 +921,16 @@ export class PostgresMessageQueue implements MessageQueue {
           this.#sql(this.#tableName)
         } (pg_catalog.hashtext(ordering_key), lease_until)
           WHERE lease_token IS NOT NULL
+        `;
+        const { orderingKind, delayKind, readyAt } = queueClaimIndexKeys(
+          this.#sql,
+        );
+        await this.#sql`
+          CREATE INDEX IF NOT EXISTS ${
+          this.#sql(getQueueIndexName(this.#tableName, "ready"))
+        }
+          ON ${this.#sql(this.#tableName)}
+            ((${orderingKind}), (${delayKind}), (${readyAt}), created, id)
         `;
         break;
       } catch (error) {

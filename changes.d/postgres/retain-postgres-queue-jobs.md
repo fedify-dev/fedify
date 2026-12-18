@@ -40,10 +40,13 @@ links:
     `postgres(url, { connection: { lock_timeout: 5000 } })` sets a five-second
     limit per lock acquisition.
 
-    Workers pick the earliest-ready job within each claim path.  The wait
-    after a handler error starts at the larger of one second and
-    `pollInterval`.  Each subsequent error doubles the delay up to 60
-    seconds, or keeps it at the initial delay if that already exceeds 60
+    Workers pick the earliest-ready job within each claim path.  A
+    readiness index stores the sort key for delays in hours or smaller
+    units.  Calendar delays in days, months, or years are sorted separately
+    using the worker connection's time zone, preserving daylight saving
+    behavior.  The wait after a handler error starts at the larger of one
+    second and `pollInterval`.  Each subsequent error doubles the delay up to
+    60 seconds, or keeps it at the initial delay if that already exceeds 60
     seconds.  Handler timeouts retain the 60-second grace period described
     above.
 
@@ -172,41 +175,54 @@ links:
     `IF NOT EXISTS` leaves existing definitions intact.  Have the table owner
     correct incompatible definitions before starting the consumers.
 
-    Automatic setup builds a partial index for checking ordering keys with
-    active leases.  This automatic index build can block producer writes,
-    including writes from older processes.  Starting an upgraded producer
-    first can trigger the build during enqueue.  Pause producers for automatic
-    setup, or use `initialized: true` and run the column migration and the
-    concurrent index build separately.  If you manage the schema manually and
-    use ordering keys,
-    create the index after the column migration.  Run this statement outside
-    a transaction block.
+    Automatic setup builds a readiness index and a partial index for
+    checking ordering keys with active leases.  These index builds can
+    block producer writes, including writes from older processes.  Starting
+    an upgraded producer first can trigger the builds during enqueue.
+    Pause producers for automatic setup, or use `initialized: true` and
+    build the indexes concurrently after adding the columns.  Build the
+    readiness index for any queue and the live-lease index for queues that
+    use ordering keys.  Run each statement outside a transaction block.
 
     ~~~~ sql
+    CREATE INDEX CONCURRENTLY IF NOT EXISTS "fedify_message_v2_ready"
+      ON "public"."fedify_message_v2" (
+        (CASE WHEN ordering_key IS NULL THEN 0 ELSE 1 END),
+        (CASE WHEN EXTRACT(YEAR FROM delay) <> 0 OR EXTRACT(MONTH FROM delay) <> 0
+          OR EXTRACT(DAY FROM delay) <> 0 THEN 1 ELSE 0 END),
+        (CASE WHEN (CASE WHEN EXTRACT(YEAR FROM delay) <> 0
+          OR EXTRACT(MONTH FROM delay) <> 0 OR EXTRACT(DAY FROM delay) <> 0
+          THEN 1 ELSE 0 END) = 0
+          THEN GREATEST((created AT TIME ZONE 'UTC') + delay,
+            lease_until AT TIME ZONE 'UTC') END),
+        created, id
+      );
+
     CREATE INDEX CONCURRENTLY IF NOT EXISTS "fedify_message_v2_live_leases"
       ON "public"."fedify_message_v2"
         (pg_catalog.hashtext(ordering_key), lease_until)
       WHERE lease_token IS NOT NULL;
     ~~~~
 
-    Use a distinct index name for each queue table in the same schema.
-    If a concurrent build fails, verify the index before retrying.  PostgreSQL
-    can leave an invalid index that `IF NOT EXISTS` will skip.  Substitute
-    your index and table names in this query.
+    Use distinct index names for each queue table in the same schema.
+    If a concurrent build fails, verify the indexes before retrying.
+    PostgreSQL can leave an invalid index that `IF NOT EXISTS` will skip.
+    Substitute your index and table names in this query.
 
     ~~~~ sql
-    SELECT indisvalid, pg_get_indexdef(indexrelid)
+    SELECT indexrelid::regclass AS index_name, indisvalid, pg_get_indexdef(indexrelid)
     FROM pg_catalog.pg_index
-    WHERE indexrelid = to_regclass('public.fedify_message_v2_live_leases')
+    WHERE indexrelid IN (to_regclass('public.fedify_message_v2_ready'),
+                         to_regclass('public.fedify_message_v2_live_leases'))
       AND indrelid = 'public.fedify_message_v2'::regclass;
     ~~~~
 
-    Expect one row with `indisvalid = true` and the definition above.  If
-    there is no row, check the names and rerun the build if the index is
-    absent.  If the intended queue index is invalid or has an obsolete
-    definition, have the table owner drop it with
-    `DROP INDEX CONCURRENTLY public.fedify_message_v2_live_leases` and rerun
-    the build.  Run both commands outside a transaction block.
+    Expect one row for each index you created, with `indisvalid = true`
+    and the corresponding definition above.  If a row is missing, check
+    the names and rerun the build if the index is absent.  If the intended
+    index is invalid or has an obsolete definition, have the table owner
+    remove it with `DROP INDEX CONCURRENTLY` and rerun the build.  Run both
+    commands outside a transaction block.
 
     If the worker role uses column-level grants, add any missing permissions.
     Substitute the actual role and table.

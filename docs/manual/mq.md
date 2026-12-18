@@ -249,17 +249,18 @@ active listener can retry on the next poll.  This setting applies once
 PostgreSQL receives the query.  Allow separately for connection pool
 acquisition and network delays.
 
-Workers choose the earliest-ready job within each claim path.  A handler
-error starts an exponential retry delay at the larger of one second and
-`pollInterval`.  The delay doubles up to 60 seconds, or stays at the initial
-delay if it already exceeds 60 seconds.  After ten recorded handler errors
-or timeouts, PostgreSQL keeps the job and payload in the table, stops retrying
-it, and logs the job ID and table name.  See the [changelog](../changelog.md)
-for the SQL to resume a parked job after correcting the cause.  A crash or
-shutdown that leaves a lease to expire does not count as a handler failure.
-Fedify catches inbox listener errors and handles them through its inbox
-retry policy.  When that policy gives up, the queue handler returns and
-PostgreSQL acknowledges the job.
+Workers choose the earliest-ready job within each claim path.  A readiness
+index orders jobs with elapsed delays, while delays containing calendar days
+or months use the worker connection's time zone.  A handler error starts an
+exponential retry delay at the larger of one second and `pollInterval`.  The
+delay doubles up to 60 seconds, or stays at the initial delay if it already
+exceeds 60 seconds.  After ten recorded handler errors or timeouts, PostgreSQL
+keeps the job and payload in the table, stops retrying it, and logs the job ID
+and table name.  See the [changelog](../changelog.md) for the SQL to resume a
+parked job after correcting the cause.  A crash or shutdown that leaves a lease
+to expire does not count as a handler failure. Fedify catches inbox listener
+errors and handles them through its inbox retry policy.  When that policy gives
+up, the queue handler returns and PostgreSQL acknowledges the job.
 
 If a notification fails after an enqueue has stored the job, workers can
 still find it by polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch
@@ -297,7 +298,7 @@ Fedify adds the queue state columns during initialization.  Start one upgraded
 process to complete the change, then start the remaining consumers.
 The first upgraded producer can also trigger initialization on enqueue.
 Automatic index creation can block writes, so pause producers during
-automatic setup or use the manual migration and concurrent index build
+automatic setup or use the manual migration and concurrent index builds
 described in the [changelog](../changelog.md).
 
 For the manual migration, set `initialized: true` on every upgraded queue
@@ -346,8 +347,9 @@ When a manually managed table is missing the columns or has incompatible
 definitions, the listener logs a warning with the table name and how to fix
 it.  Apply the migration and restart the workers.  See the
 [changelog](../changelog.md) for verification SQL and rollback instructions.
-If the concurrent lease index build fails, use the changelog's index
-verification query before rerunning it.
+Build the readiness index after adding the columns.  For queues that use
+ordering keys, also build the live-lease index.  If either concurrent build
+fails, use the changelog's index verification query before rerunning it.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html

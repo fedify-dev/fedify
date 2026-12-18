@@ -50,7 +50,7 @@ for (
   const { phase, failAt, initialized } of [
     { phase: "first DDL", failAt: 1, initialized: false },
     { phase: "partial DDL", failAt: 2, initialized: false },
-    { phase: "JSON probe", failAt: 6, initialized: false },
+    { phase: "JSON probe", failAt: 7, initialized: false },
     { phase: "JSON probe without DDL", failAt: 1, initialized: true },
   ]
 ) {
@@ -71,6 +71,7 @@ for (
       (strings: TemplateStringsArray | string) => {
         if (!Array.isArray(strings)) return strings;
         if (strings[0] === "SELECT id FROM ") return mockRelation;
+        if (strings[0].startsWith("CASE WHEN")) return strings.join("");
         statements.push(strings.join(""));
         queries++;
         if (queries === failAt) {
@@ -110,7 +111,7 @@ for (
     strictEqual(queries, failAt + 1);
     retryQuery.resolve(result(statements.at(-1)!));
     await Promise.all([retry, concurrentRetry]);
-    const retryQueries = initialized ? 1 : 6;
+    const retryQueries = initialized ? 1 : 7;
     const expectedQueries = failAt + retryQueries;
     strictEqual(queries, expectedQueries);
     await mq.initialize();
@@ -130,6 +131,7 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
     (strings: TemplateStringsArray | string) => {
       if (!Array.isArray(strings)) return strings;
       if (strings[0] === "SELECT id FROM ") return mockRelation;
+      if (strings[0].startsWith("CASE WHEN")) return strings.join("");
       queries++;
       if (queries === 1) return Promise.reject(failure);
       return queryWithValues(Promise.resolve(
@@ -151,7 +153,7 @@ test("PostgresMessageQueue.enqueue() recovers after initialization failure", asy
   strictEqual(queries, 1);
   strictEqual(notifications, 0);
   await mq.enqueue("second");
-  strictEqual(queries, 8, "retry runs initialization and INSERT");
+  strictEqual(queries, 9, "retry runs initialization and INSERT");
   strictEqual(notifications, 1);
 });
 
@@ -1252,7 +1254,7 @@ nodeTest(
 //
 // See: https://github.com/fedify-dev/fedify/issues/581
 nodeTest(
-  "PostgresMessageQueue initialize creates created index",
+  "PostgresMessageQueue initialize creates created and ready indexes",
   { skip: dbUrl == null },
   async () => {
     if (dbUrl == null) return; // Bun does not support skip option
@@ -1280,6 +1282,11 @@ nodeTest(
         hasCreatedIndex,
         true,
         "initialize() should create an index on the created column",
+      );
+      strictEqual(
+        rows.some((row) => row.indexname.startsWith("idx_fedify_mq_ready_")),
+        true,
+        "initialize() should index readiness for elapsed delays",
       );
     } finally {
       await mq.drop();
@@ -2598,6 +2605,44 @@ nodeTest(
         failed_attempts: 10,
         lease_token: null,
       }]);
+    } finally {
+      await mq.drop();
+      await sql.end();
+    }
+  },
+);
+
+nodeTest(
+  "PostgresMessageQueue preserves calendar delays across daylight saving time",
+  { skip: dbUrl == null },
+  async () => {
+    if (dbUrl == null) return;
+    const tableName = getRandomKey("message");
+    const sql = postgres(dbUrl, {
+      connection: { TimeZone: "America/New_York" },
+    });
+    const mq = new PostgresMessageQueue(sql, {
+      tableName,
+      channelName: tableName,
+    });
+    const controller = new AbortController();
+    const deliveries: unknown[] = [];
+    try {
+      await mq.initialize();
+      await sql`
+        INSERT INTO ${sql(tableName)} (message, ordering_key, created, delay)
+        VALUES ('"calendar"', 'actor', '2024-03-09 17:00+00', interval '1 day'),
+               ('"elapsed"', 'actor', '2024-03-10 16:30+00', interval '0')
+      `;
+      // In New York one calendar day crossed a 23-hour daylight saving day.
+      // The calendar job became ready at 16:00 UTC, not 17:00 UTC.
+      await mq.listen((message) => {
+        deliveries.push(message);
+        controller.abort();
+      }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      });
+      deepStrictEqual(deliveries, ["calendar"]);
     } finally {
       await mq.drop();
       await sql.end();

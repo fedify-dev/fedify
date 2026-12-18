@@ -60,7 +60,9 @@ columns without defaults before restarting the workers.  Workers need
 permissions.  Before adding the queue state columns, restrict each
 producer-only role to column-level `INSERT` on `message`, `delay`, and
 `ordering_key`.  Verify that these roles have no table-level `INSERT` or
-`UPDATE`, including through inherited roles or `PUBLIC`.
+`UPDATE`, including through inherited roles or `PUBLIC`.  The changelog
+also provides SQL for building the readiness and live-lease indexes
+concurrently on manually managed tables.
 
 After ten recorded handler failures, Fedify retains the job and logs its ID
 and table name.  Automatic retries for that job stop.  The [Fedify changelog]
