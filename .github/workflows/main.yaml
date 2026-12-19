@@ -313,7 +313,7 @@ jobs:
 
   build-packages:
     if: github.event_name == 'push'
-    needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, test-npm-declarations, determine-version]
+    needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, determine-version]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
@@ -370,8 +370,14 @@ jobs:
   # ===========================================================================
 
   create-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build-cli, build-packages, publish-jsr]
+    # Publish the CLI and notes even if the npm declaration check fails.
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.build-cli.result == 'success' &&
+      needs.build-packages.result == 'success' &&
+      needs.publish-jsr.result == 'success'
+    needs: [build-cli, build-packages, publish-jsr, test-npm-declarations]
     runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       contents: write
@@ -382,6 +388,7 @@ jobs:
         name: cli
         path: cli-artifacts/
     - uses: actions/download-artifact@v8
+      if: needs.test-npm-declarations.result == 'success'
       with:
         name: npm-packages
         path: npm-artifacts/
@@ -401,7 +408,7 @@ jobs:
         body_path: ${{ steps.extract-changelog.outputs.output-file }}
         name: Fedify ${{ github.ref_name }}
         files: |
-          npm-artifacts/fedify-*.tgz
+          ${{ needs.test-npm-declarations.result == 'success' && 'npm-artifacts/fedify-*.tgz' || '' }}
           cli-artifacts/fedify-cli-*.tar.xz
           cli-artifacts/fedify-cli-*.zip
         generate_release_notes: false
@@ -417,7 +424,7 @@ jobs:
   # as the entry point and validates against it.
   publish-npm:
     if: github.event_name == 'push'
-    needs: [build-packages]
+    needs: [build-packages, test-npm-declarations]
     runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       actions: write
