@@ -1,3 +1,4 @@
+import { FetchError } from "@fedify/vocab-runtime";
 import { Activity, Note } from "@fedify/vocab";
 import { clearActiveConfig, setActiveConfig } from "@optique/config";
 import { runWithConfig } from "@optique/config/run";
@@ -9,9 +10,8 @@ import { configContext } from "./config.ts";
 import { getContextLoader } from "./docloader.ts";
 import {
   authorizedFetchOption,
-  clearTimeoutSignal,
-  createTimeoutSignal,
-  TimeoutError,
+  isDocumentLoaderTimeout,
+  toDocumentLoaderTimeout,
   writeObjectToStream,
 } from "./lookup.ts";
 
@@ -141,49 +141,51 @@ test("writeObjectToStream - handles empty content properly", async () => {
   await rm(testDir, { recursive: true });
 });
 
-test("createTimeoutSignal - returns undefined when no timeout specified", () => {
-  const signal = createTimeoutSignal();
-  assert.strictEqual(signal, undefined);
+test("lookup converts an explicit timeout without capping it at the default", () => {
+  assert.strictEqual(toDocumentLoaderTimeout(), undefined);
+  assert.strictEqual(toDocumentLoaderTimeout(0), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(0.0001), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(15), 15_000);
+  assert.strictEqual(toDocumentLoaderTimeout(3_000_000), 2_147_483_647);
 });
 
-test("createTimeoutSignal - returns undefined when timeout is null", () => {
-  const signal = createTimeoutSignal(undefined);
-  assert.strictEqual(signal, undefined);
+test("lookup recognizes a document loader timeout", () => {
+  const error = new FetchError("https://example.com/");
+  assert.strictEqual(isDocumentLoaderTimeout(error), false);
+  error.cause = new DOMException("Timed out", "TimeoutError");
+  assert.strictEqual(isDocumentLoaderTimeout(error), true);
+  assert.strictEqual(isDocumentLoaderTimeout(error.cause), false);
 });
 
-test("createTimeoutSignal - creates AbortSignal that aborts after timeout", async () => {
-  const signal = createTimeoutSignal(0.1);
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  await new Promise((resolve) => setTimeout(resolve, 150));
-
-  assert.ok(signal.aborted);
-  assert.ok(signal.reason instanceof TimeoutError);
-  assert.equal(
-    (signal.reason as TimeoutError).message,
-    "Request timed out after 0.1 seconds",
+test("lookup recognizes wrapped loader timeouts without masking other errors", () => {
+  const timeout = new FetchError("https://example.com/");
+  timeout.cause = new DOMException("Timed out", "TimeoutError");
+  const wrapContextFailure = (cause: unknown) =>
+    Object.assign(new Error("Could not load context"), {
+      name: "jsonld.InvalidUrl",
+      details: { cause },
+    });
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      new Error("Could not prepare output", {
+        cause: wrapContextFailure(timeout),
+      }),
+    ),
+    true,
   );
-});
-
-test("createTimeoutSignal - signal is not aborted before timeout", () => {
-  const signal = createTimeoutSignal(1); // 1 second timeout
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  clearTimeoutSignal(signal);
-});
-
-test("clearTimeoutSignal - cleans up timer properly", async () => {
-  const signal = createTimeoutSignal(0.05); // 50ms timeout
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  clearTimeoutSignal(signal);
-
-  await new Promise((resolve) => setTimeout(resolve, 100));
-
-  assert.ok(!signal.aborted);
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      wrapContextFailure(new SyntaxError("Invalid JSON")),
+    ),
+    false,
+  );
+  assert.strictEqual(
+    isDocumentLoaderTimeout(wrapContextFailure(timeout.cause)),
+    false,
+  );
+  const cycle = wrapContextFailure(undefined);
+  cycle.details.cause = cycle;
+  assert.strictEqual(isDocumentLoaderTimeout(cycle), false);
 });
 
 test("authorizedFetchOption - parses successfully without -a flag", () => {

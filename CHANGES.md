@@ -10,6 +10,12 @@ To be released.
 
 ### @fedify/fedify
 
+ -  Built-in federation document, context, and authenticated document
+    loaders now use a 10-second deadline per call.  Use
+    `documentLoaderTimeout` to adjust the duration or set it to `null` to
+    disable the deadline.  The default key cache can record a timeout for an
+    uncached key without overwriting a concurrent lookup's verified result.
+    [[#1441], [#1489] by Hong Minhee\]
  -  Object Integrity Proof verification now skips proofs that declare an
     unsupported cryptosuite while still validating supported proofs and their
     authorship.  An unsupported-only proof set cannot authenticate an object.
@@ -18,8 +24,18 @@ To be released.
     containing embedded actors with unsupported inline assertion keys.
     [[#1476], [#1486] by Hong Minhee\]
 
+[#1441]: https://github.com/fedify-dev/fedify/issues/1441
 [#1476]: https://github.com/fedify-dev/fedify/issues/1476
 [#1486]: https://github.com/fedify-dev/fedify/pull/1486
+[#1489]: https://github.com/fedify-dev/fedify/pull/1489
+
+### @fedify/cli
+
+ -  `fedify lookup` now reports the built-in 10-second document loader
+    timeout.  An explicit `-T`/`--timeout` in seconds overrides that
+    default for ordinary and authenticated document fetches.  A timeout during
+    collection traversal exits with status 1 even with `--suppress-errors`.
+    [[#1441], [#1489] by Hong Minhee\]
 
 ### @fedify/nestjs
 
@@ -325,6 +341,13 @@ To be released.
     `verificationMethod` still fails to decode.  Existing negative key cache
     entries may delay recovery briefly after upgrading.
     [[#1476], [#1486] by Hong Minhee\]
+
+### @fedify/vocab-runtime
+
+ -  Built-in document loaders now time out after 10 seconds per call.  The
+    deadline covers redirects, alternate documents, and response bodies.
+    Pass a `timeout` in milliseconds to change it, or `null` to disable it.
+    [[#1441], [#1489] by Hong Minhee\]
 
 
 Version 2.0.36

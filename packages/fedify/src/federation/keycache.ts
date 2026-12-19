@@ -1,6 +1,8 @@
 import { CryptographicKey, Multikey } from "@fedify/vocab";
 import type { DocumentLoader } from "@fedify/vocab-runtime";
+import { getLogger } from "@logtape/logtape";
 import type { KeyCache } from "../sig/key.ts";
+import { readAdvisory } from "../utils/advisory-read.ts";
 import type { KvKey, KvStore } from "./kv.ts";
 
 const NULL_KEY_CACHE_VALUE = { _fedify: "key-unavailable" };
@@ -49,11 +51,40 @@ export class KvKeyCache implements KeyCache {
     return [...this.prefix, KEY_CACHE_GENERATION, keyId.href];
   }
 
+  #timeoutKey(keyId: URL): KvKey {
+    return [...this.#entryKey(keyId), "timeout"];
+  }
+
   async get(
     keyId: URL,
   ): Promise<CryptographicKey | Multikey | null | undefined> {
     if (this.nullKeys.has(keyId.href)) return null;
-    const serialized = await this.kv.get(this.#entryKey(keyId));
+    const entryKey = this.#entryKey(keyId);
+    let serialized = await this.kv.get(entryKey);
+    if (serialized == null && this.kv.cas != null) {
+      try {
+        serialized = await readAdvisory(async (signal) => {
+          const expiresAt = await this.kv.get(this.#timeoutKey(keyId));
+          // A detached write can reach the store after this entry expires.
+          if (
+            typeof expiresAt !== "number" ||
+            Temporal.Now.instant().epochMilliseconds >= expiresAt
+          ) return undefined;
+          signal.throwIfAborted();
+          // A verified key may have arrived while reading the timeout slot.
+          const shared = await this.kv.get(entryKey);
+          return shared ??
+            (Temporal.Now.instant().epochMilliseconds < expiresAt
+              ? null
+              : undefined);
+        });
+        if (serialized === null) return null;
+      } catch {
+        getLogger(["fedify", "sig", "key"]).warn(
+          "Failed to read a cached key lookup timeout",
+        );
+      }
+    }
     if (serialized == null) return undefined;
     if (isNullKeyCacheValue(serialized)) {
       this.nullKeys.add(keyId.href);
@@ -65,10 +96,27 @@ export class KvKeyCache implements KeyCache {
       try {
         return await Multikey.fromJsonLd(serialized, this.options);
       } catch {
-        await this.kv.delete(this.#entryKey(keyId));
+        await this.kv.delete(entryKey);
         return undefined;
       }
     }
+  }
+
+  async setUnavailableIfAbsent(keyId: URL): Promise<void> {
+    if (this.kv.cas == null) return;
+    const expiresAt = Temporal.Now.instant().add(NULL_KEY_CACHE_TTL)
+      .epochMilliseconds;
+    if (await this.kv.get(this.#entryKey(keyId)) != null) return;
+    // Older readers use the shared key slot. A concurrent write to that slot
+    // takes precedence over the timeout marker on every subsequent lookup.
+    const inserted = await this.kv.cas(
+      this.#timeoutKey(keyId),
+      undefined,
+      expiresAt,
+      { ttl: NULL_KEY_CACHE_TTL },
+    );
+    // An older negative entry may still be memoized after it expires in KV.
+    if (inserted) this.nullKeys.delete(keyId.href);
   }
 
   async set(

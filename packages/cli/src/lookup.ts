@@ -11,7 +11,11 @@ import {
   Object as APObject,
   traverseCollection,
 } from "@fedify/vocab";
-import type { DocumentLoader } from "@fedify/vocab-runtime";
+import { type DocumentLoader, FetchError } from "@fedify/vocab-runtime";
+import {
+  DEFAULT_DOCUMENT_LOADER_TIMEOUT,
+  MAX_DOCUMENT_LOADER_TIMEOUT,
+} from "@fedify/vocab-runtime/internal";
 import type { ResourceDescriptor } from "@fedify/webfinger";
 import { getLogger } from "@logtape/logtape";
 import { bindConfig } from "@optique/config";
@@ -37,7 +41,7 @@ import {
   withDefault,
 } from "@optique/core";
 import { path, print, printError } from "@optique/run";
-import { createWriteStream, type WriteStream } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import ora from "ora";
 import { configContext } from "./config.ts";
@@ -223,14 +227,6 @@ The arguments can be either URLs or actor handles (e.g., ${"@username@domain"}),
   },
 );
 
-export class TimeoutError extends Error {
-  override name = "TimeoutError";
-  constructor(message: string) {
-    super(message);
-    this.name = "TimeoutError";
-  }
-}
-
 async function findAllImages(obj: APObject): Promise<URL[]> {
   const result: URL[] = [];
   const icon = await obj.getIcon();
@@ -251,11 +247,8 @@ export async function writeObjectToStream(
   outputPath: string | undefined,
   format: string | undefined,
   contextLoader: DocumentLoader,
+  outputFileState?: { written: boolean },
 ): Promise<void> {
-  const stream: WriteStream | NodeJS.WritableStream = outputPath
-    ? createWriteStream(outputPath)
-    : process.stdout;
-
   let content;
   let json = true;
   let imageUrls: URL[] = [];
@@ -279,66 +272,56 @@ export async function writeObjectToStream(
   const enableColors = colorEnabled && outputPath === undefined;
   content = formatObject(content, enableColors, json);
 
-  const encoder = new TextEncoder();
-  const bytes = encoder.encode(content + "\n");
-
-  stream.write(bytes);
+  if (outputPath) {
+    await writeFile(outputPath, content + "\n", {
+      flag: outputFileState?.written ? "a" : "w",
+    });
+    if (outputFileState != null) outputFileState.written = true;
+    return;
+  }
+  process.stdout.write(content + "\n");
 
   if (object instanceof APObject) {
     imageUrls = await findAllImages(object);
   }
-  if (!outputPath && imageUrls.length > 0) {
+  if (imageUrls.length > 0) {
     await renderImages(imageUrls);
   }
 }
 
-const signalTimers = new WeakMap<AbortSignal, ReturnType<typeof setTimeout>>();
-
-export function createTimeoutSignal(
-  timeoutSeconds?: number,
-): AbortSignal | undefined {
-  if (timeoutSeconds == null) return undefined;
-  const controller = new AbortController();
-  const timerId = setTimeout(() => {
-    controller.abort(
-      new TimeoutError(`Request timed out after ${timeoutSeconds} seconds`),
-    );
-  }, timeoutSeconds * 1000);
-
-  signalTimers.set(controller.signal, timerId);
-
-  return controller.signal;
+/** Converts the CLI's seconds to an explicit loader deadline in milliseconds. */
+export function toDocumentLoaderTimeout(seconds?: number): number | undefined {
+  if (seconds == null) return undefined;
+  return Math.min(
+    MAX_DOCUMENT_LOADER_TIMEOUT,
+    Math.max(1, Math.ceil(seconds * 1000)),
+  );
 }
 
-export function clearTimeoutSignal(signal?: AbortSignal): void {
-  if (!signal) return;
-  const timerId = signalTimers.get(signal);
-  if (timerId !== undefined) {
-    clearTimeout(timerId);
-    signalTimers.delete(signal);
+export function isDocumentLoaderTimeout(error: unknown): boolean {
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (
+      error instanceof FetchError && error.cause instanceof Error &&
+      error.cause.name === "TimeoutError"
+    ) return true;
+
+    // jsonld stores remote context loader failures in details.cause.
+    const details = error.name === "jsonld.InvalidUrl" && "details" in error
+      ? error.details
+      : undefined;
+    error = typeof details === "object" && details != null &&
+        "cause" in details
+      ? details.cause ?? error.cause
+      : error.cause;
   }
-}
-
-function wrapDocumentLoaderWithTimeout(
-  loader: DocumentLoader,
-  timeoutSeconds?: number,
-): DocumentLoader {
-  if (timeoutSeconds == null) return loader;
-
-  return (url: string, options?) => {
-    const signal = createTimeoutSignal(timeoutSeconds);
-    return loader(url, { ...options, signal }).catch((error) => {
-      // Some runtimes report a truncated JSON body instead of the abort reason.
-      // Preserve the actual timeout when it interrupted the document loader.
-      if (signal?.aborted) throw signal.reason;
-      throw error;
-    }).finally(() => clearTimeoutSignal(signal));
-  };
+  return false;
 }
 
 function handleTimeoutError(
   spinner: { fail: (text: string) => void },
-  timeoutSeconds?: number,
+  timeoutSeconds: number,
   url?: string,
 ): void {
   const urlText = url ? ` for: ${colors.red(url)}` : "";
@@ -372,83 +355,114 @@ export async function runLookup(
     discardStdin: false,
   }).start();
 
-  let server: TemporaryServer | undefined = undefined;
-  const baseDocumentLoader = await getDocumentLoader({
-    userAgent: command.userAgent,
-  });
-  const documentLoader = wrapDocumentLoaderWithTimeout(
-    baseDocumentLoader,
-    command.timeout,
-  );
-  const baseContextLoader = await getContextLoader({
-    userAgent: command.userAgent,
-  });
-  const contextLoader = wrapDocumentLoaderWithTimeout(
-    baseContextLoader,
-    command.timeout,
-  );
-
-  let authLoader: DocumentLoader | undefined = undefined;
-
-  if (command.authorizedFetch) {
-    spinner.text = "Generating a one-time key pair...";
-    const key = await generateCryptoKeyPair();
-    spinner.text = "Spinning up a temporary ActivityPub server...";
-    server = await spawnTemporaryServer((req) => {
-      const serverUrl = server?.url ?? new URL("http://localhost/");
-      if (new URL(req.url).pathname == "/.well-known/webfinger") {
-        const jrd: ResourceDescriptor = {
-          subject: `acct:${serverUrl.hostname}@${serverUrl.hostname}`,
-          aliases: [serverUrl.href],
-          links: [
-            {
-              rel: "self",
-              href: serverUrl.href,
-              type: "application/activity+json",
-            },
-          ],
-        };
-        return new Response(JSON.stringify(jrd), {
-          headers: { "Content-Type": "application/jrd+json" },
-        });
+  const timeout = toDocumentLoaderTimeout(command.timeout);
+  const timeoutSeconds = (timeout ?? DEFAULT_DOCUMENT_LOADER_TIMEOUT) / 1000;
+  const loaderOptions = { userAgent: command.userAgent, timeout };
+  let loaderTimedOut = false;
+  const trackTimeout =
+    (loader: DocumentLoader): DocumentLoader => async (url, options) => {
+      try {
+        return await loader(url, options);
+      } catch (error) {
+        if (isDocumentLoaderTimeout(error)) loaderTimedOut = true;
+        throw error;
       }
-      return respondWithObject(
-        new Application({
-          id: serverUrl,
-          preferredUsername: serverUrl?.hostname,
-          publicKey: new CryptographicKey({
-            id: new URL("#main-key", serverUrl),
-            owner: serverUrl,
-            publicKey: key.publicKey,
+    };
+  const documentLoader = trackTimeout(await getDocumentLoader(loaderOptions));
+  const contextLoader = trackTimeout(await getContextLoader(loaderOptions));
+  let server: TemporaryServer | undefined;
+  let authLoader: DocumentLoader | undefined;
+  let outcome: LookupOutcome;
+
+  try {
+    if (command.authorizedFetch) {
+      spinner.text = "Generating a one-time key pair...";
+      const key = await generateCryptoKeyPair();
+      spinner.text = "Spinning up a temporary ActivityPub server...";
+      server = await spawnTemporaryServer((req) => {
+        const serverUrl = server?.url ?? new URL("http://localhost/");
+        if (new URL(req.url).pathname == "/.well-known/webfinger") {
+          const jrd: ResourceDescriptor = {
+            subject: `acct:${serverUrl.hostname}@${serverUrl.hostname}`,
+            aliases: [serverUrl.href],
+            links: [
+              {
+                rel: "self",
+                href: serverUrl.href,
+                type: "application/activity+json",
+              },
+            ],
+          };
+          return new Response(JSON.stringify(jrd), {
+            headers: { "Content-Type": "application/jrd+json" },
+          });
+        }
+        return respondWithObject(
+          new Application({
+            id: serverUrl,
+            preferredUsername: serverUrl?.hostname,
+            publicKey: new CryptographicKey({
+              id: new URL("#main-key", serverUrl),
+              owner: serverUrl,
+              publicKey: key.publicKey,
+            }),
+            manuallyApprovesFollowers: true,
+            inbox: new URL("/inbox", serverUrl),
+            outbox: new URL("/outbox", serverUrl),
           }),
-          manuallyApprovesFollowers: true,
-          inbox: new URL("/inbox", serverUrl),
-          outbox: new URL("/outbox", serverUrl),
-        }),
-        { contextLoader },
-      );
-    }, { service: command.tunnelService });
-    const baseAuthLoader = getAuthenticatedDocumentLoader(
-      {
-        keyId: new URL("#main-key", server.url),
-        privateKey: key.privateKey,
-      },
-      {
-        specDeterminer: {
-          determineSpec() {
-            return command.firstKnock;
-          },
-          rememberSpec() {
+          { contextLoader },
+        );
+      }, { service: command.tunnelService });
+      authLoader = trackTimeout(getAuthenticatedDocumentLoader(
+        {
+          keyId: new URL("#main-key", server.url),
+          privateKey: key.privateKey,
+        },
+        {
+          timeout,
+          specDeterminer: {
+            determineSpec() {
+              return command.firstKnock;
+            },
+            rememberSpec() {
+            },
           },
         },
-      },
+      ));
+    }
+    outcome = await runLookupWithLoaders(
+      command,
+      spinner,
+      authLoader,
+      documentLoader,
+      contextLoader,
+      timeoutSeconds,
     );
-    authLoader = wrapDocumentLoaderWithTimeout(
-      baseAuthLoader,
-      command.timeout,
-    );
+  } finally {
+    await server?.close();
   }
+  if (outcome !== "success" || loaderTimedOut) {
+    // A timed-out native operation can still keep the event loop alive.
+    // Drain any queued diagnostics and partial results before exiting.
+    await Promise.all(
+      [process.stdout, process.stderr].map((stream) =>
+        new Promise<void>((resolve) => stream.write("", () => resolve()))
+      ),
+    );
+    process.exit(outcome === "success" ? 0 : 1);
+  }
+}
 
+type LookupOutcome = "success" | "failure" | "timeout";
+
+async function runLookupWithLoaders(
+  command: InferValue<typeof lookupCommand> & GlobalOptions,
+  spinner: ReturnType<typeof ora>,
+  authLoader: DocumentLoader | undefined,
+  documentLoader: DocumentLoader,
+  contextLoader: DocumentLoader,
+  timeoutSeconds: number,
+): Promise<LookupOutcome> {
   spinner.text = `Looking up the ${
     command.traverse
       ? "collection"
@@ -457,8 +471,10 @@ export async function runLookup(
       : "object"
   }...`;
 
+  const outputFileState = { written: false };
   if (command.traverse) {
     let totalItems = 0;
+    let traversalTimedOut = false;
 
     for (let urlIndex = 0; urlIndex < command.urls.length; urlIndex++) {
       const url = command.urls[urlIndex];
@@ -477,34 +493,36 @@ export async function runLookup(
       const collection = result.object;
       if (collection == null) {
         if (
-          result.thrownError instanceof TimeoutError ||
-          result.failure?.error instanceof TimeoutError
+          isDocumentLoaderTimeout(result.thrownError) ||
+          isDocumentLoaderTimeout(result.failure?.error)
         ) {
-          handleTimeoutError(spinner, command.timeout, url);
-        } else {
-          spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
-          const diagnostic = describeLookupFailure(
-            result.failure,
-            authLoader != null,
-          );
-          printError(message`${text(diagnostic.message)}`);
+          handleTimeoutError(spinner, timeoutSeconds, url);
+          return "timeout";
         }
-        await server?.close();
-        process.exit(1);
+        spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
+        const diagnostic = describeLookupFailure(
+          result.failure,
+          authLoader != null,
+        );
+        printError(message`${text(diagnostic.message)}`);
+        return traversalTimedOut ? "timeout" : "failure";
       }
       if (!(collection instanceof Collection)) {
         spinner.fail(
           `Not a collection: ${colors.red(url)}.  ` +
             "The -t/--traverse option requires a collection.",
         );
-        await server?.close();
-        process.exit(1);
+        return traversalTimedOut ? "timeout" : "failure";
       }
       spinner.succeed(`Fetched collection: ${colors.green(url)}.`);
 
+      let collectionTimedOut = false;
       const diagnostics = createLookupDiagnostics(
         authLoader ?? documentLoader,
         contextLoader,
+        ({ error }) => {
+          if (isDocumentLoaderTimeout(error)) collectionTimedOut = true;
+        },
       );
       let iterating = true;
       try {
@@ -521,56 +539,70 @@ export async function runLookup(
           if (!command.output && (totalItems > 0 || collectionItems > 0)) {
             print(message`${command.separator}`);
           }
-          await writeObjectToStream(
-            item,
-            command.output,
-            command.format,
-            contextLoader,
-          );
+          try {
+            await writeObjectToStream(
+              item,
+              command.output,
+              command.format,
+              contextLoader,
+              outputFileState,
+            );
+          } catch (error) {
+            if (!command.suppressErrors || !isDocumentLoaderTimeout(error)) {
+              throw error;
+            }
+            collectionTimedOut = true;
+          }
           collectionItems++;
           totalItems++;
           diagnostics.clearFailures();
           iterating = true;
         }
       } catch (error) {
-        logger.error("Failed to complete the traversal for {url}: {error}", {
-          url,
-          error,
-        });
         const failure = iterating
           ? diagnostics.getContextFailure() ?? diagnostics.getObjectFailure() ??
             { error, source: "other" as const }
           : { error, source: "other" as const };
         if (
-          error instanceof TimeoutError || failure.error instanceof TimeoutError
+          isDocumentLoaderTimeout(error) ||
+          isDocumentLoaderTimeout(failure.error)
         ) {
-          handleTimeoutError(spinner, command.timeout, url);
-        } else {
-          spinner.fail(
-            `Failed to complete the traversal for: ${colors.red(url)}.`,
-          );
-          const diagnostic = describeLookupFailure(
-            failure,
-            authLoader != null,
-          );
-          printError(message`${text(diagnostic.message)}`);
-          if (
-            iterating && !diagnostic.suggestsAuthorizedFetch &&
-            !command.suppressErrors
-          ) {
-            printError(
-              message`Use the -S/--suppress-errors option to suppress partial errors.`,
-            );
-          }
+          logger.error("Collection traversal timed out");
+          handleTimeoutError(spinner, timeoutSeconds, url);
+          return "timeout";
         }
-        await server?.close();
-        process.exit(1);
+        logger.error("Failed to complete the traversal for {url}: {error}", {
+          url,
+          error,
+        });
+        spinner.fail(
+          `Failed to complete the traversal for: ${colors.red(url)}.`,
+        );
+        const diagnostic = describeLookupFailure(failure, authLoader != null);
+        printError(message`${text(diagnostic.message)}`);
+        if (
+          iterating && !diagnostic.suggestsAuthorizedFetch &&
+          !command.suppressErrors
+        ) {
+          printError(
+            message`Use the -S/--suppress-errors option to suppress partial errors.`,
+          );
+        }
+        if (collectionTimedOut) {
+          handleTimeoutError(spinner, timeoutSeconds, url);
+          return "timeout";
+        }
+        return traversalTimedOut ? "timeout" : "failure";
+      }
+      if (collectionTimedOut) {
+        handleTimeoutError(spinner, timeoutSeconds, url);
+        traversalTimedOut = true;
       }
     }
+    if (traversalTimedOut) return "timeout";
     spinner.succeed("Successfully fetched all items in the collection.");
 
-    await server?.close();
-    process.exit(0);
+    return "success";
   }
 
   const objects = await Promise.all(
@@ -585,6 +617,7 @@ export async function runLookup(
 
   spinner.stop();
   let success = true;
+  let timedOut = false;
   let i = 0;
   for (const result of objects) {
     const obj = result.object;
@@ -593,10 +626,11 @@ export async function runLookup(
     i++;
     if (obj == null) {
       if (
-        result.thrownError instanceof TimeoutError ||
-        result.failure?.error instanceof TimeoutError
+        isDocumentLoaderTimeout(result.thrownError) ||
+        isDocumentLoaderTimeout(result.failure?.error)
       ) {
-        handleTimeoutError(spinner, command.timeout, url);
+        handleTimeoutError(spinner, timeoutSeconds, url);
+        timedOut = true;
       } else {
         spinner.fail(`Failed to fetch ${colors.red(url)}`);
         const diagnostic = describeLookupFailure(
@@ -608,12 +642,20 @@ export async function runLookup(
       success = false;
     } else {
       spinner.succeed(`Fetched object: ${colors.green(url)}`);
-      await writeObjectToStream(
-        obj,
-        command.output,
-        command.format,
-        contextLoader,
-      );
+      try {
+        await writeObjectToStream(
+          obj,
+          command.output,
+          command.format,
+          contextLoader,
+          outputFileState,
+        );
+      } catch (error) {
+        if (!isDocumentLoaderTimeout(error)) throw error;
+        handleTimeoutError(spinner, timeoutSeconds, url);
+        success = false;
+        timedOut = true;
+      }
       if (i < command.urls.length - 1) {
         print(message`${command.separator}`);
       }
@@ -626,13 +668,10 @@ export async function runLookup(
         : "Successfully fetched the object.",
     );
   }
-  await server?.close();
-  if (!success) {
-    process.exit(1);
-  }
   if (success && command.output) {
     spinner.succeed(
       `Successfully wrote output to ${colors.green(command.output)}.`,
     );
   }
+  return timedOut ? "timeout" : success ? "success" : "failure";
 }

@@ -68,6 +68,75 @@ import type { InboxMessage, Message, OutboxMessage } from "./queue.ts";
 import { RouterError } from "./router.ts";
 import { SendActivityError } from "./send.ts";
 
+test("createFederation() applies document loader timeout precedence", async () => {
+  const kv = new MemoryKvStore();
+  for (
+    const duration of [{ seconds: 0 }, { milliseconds: -1 }, { months: 1 }]
+  ) {
+    assertThrows(
+      () => createFederation({ kv, documentLoaderTimeout: duration }),
+      RangeError,
+    );
+  }
+
+  const federation = new FederationImpl({
+    kv,
+    documentLoaderTimeout: { milliseconds: 12 },
+  });
+  const url = "https://www.w3.org/ns/activitystreams";
+  assertEquals(
+    (await federation.contextLoaderFactory({ timeout: null })(url)).documentUrl,
+    url,
+  );
+  for (
+    const factory of [
+      federation.documentLoaderFactory,
+      federation.contextLoaderFactory,
+      (options: { timeout?: number | null }) =>
+        federation.authenticatedDocumentLoaderFactory({
+          keyId: new URL("https://example.com/key"),
+          privateKey: rsaPrivateKey2,
+        }, options),
+    ]
+  ) {
+    assertThrows(() => factory({ timeout: 0 }), RangeError);
+  }
+  const custom = new FederationImpl({
+    kv,
+    documentLoaderTimeout: { milliseconds: 12 },
+    documentLoaderFactory: () => mockDocumentLoader,
+  });
+  assertStrictEquals(custom.contextLoaderFactory(), mockDocumentLoader);
+
+  const remote = "https://example.com/context-timeout";
+  const response = Promise.withResolvers<Response>();
+  fetchMock.mockGlobal();
+  fetchMock.get(remote, () => response.promise);
+  try {
+    const configured = new FederationImpl({
+      kv,
+      allowPrivateAddress: true,
+      documentLoaderTimeout: { milliseconds: 12 },
+    });
+    const failure = await assertRejects(
+      () => configured.contextLoaderFactory()(remote),
+      FetchError,
+    );
+    assertInstanceOf(failure.cause, DOMException);
+    assertEquals(failure.cause.name, "TimeoutError");
+    assertEquals(failure.message, remote + ": Timed out after 12 ms");
+
+    const withoutDeadline = configured.contextLoaderFactory({ timeout: null })(
+      remote,
+    );
+    response.resolve(Response.json({}));
+    assertEquals((await withoutDeadline).document, {});
+  } finally {
+    response.resolve(Response.json({}));
+    fetchMock.hardReset();
+  }
+});
+
 test("createFederation()", async (t) => {
   const kv = new MemoryKvStore();
 
