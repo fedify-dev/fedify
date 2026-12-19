@@ -5,8 +5,9 @@ import type { Node } from "./types.ts";
 interface Binding {
   definitions: number;
   fn: FunctionLikeNode | null;
-  // Undefined means only TypeScript signatures have been seen. Null means a
-  // runtime declaration can supply an unknown value.
+  // Undefined means no completion evidence, as with a TypeScript signature
+  // or an unknown var initializer. Null blocks completion inference, as with
+  // a parameter or loop-supplied value.
   initializers: FunctionLikeNode[] | null | undefined;
   written: boolean;
   replacements: FunctionLikeNode[];
@@ -118,7 +119,7 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
     scope: Scope,
     pattern: Node | null,
     value: Node | null = null,
-    kind: "value" | "uninitialized" | "signature" = "value",
+    kind: "value" | "var-initializer" | "uninitialized" | "signature" = "value",
   ): void => {
     if (pattern == null) return;
     const initializer =
@@ -129,9 +130,12 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
         : null;
     let candidates: Binding["initializers"];
     if (kind === "uninitialized") candidates = [];
-    else if (kind === "value")
-      candidates =
+    else if (kind !== "signature") {
+      const alternatives =
         initializer == null ? null : literalFunctionAlternatives(initializer);
+      candidates =
+        kind === "var-initializer" ? (alternatives ?? undefined) : alternatives;
+    }
     boundNames(pattern, (name) => {
       const previous = scope.bindings.get(name);
       if (previous != null) {
@@ -244,7 +248,9 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
           value,
           pattern?.type === "Identifier" && value == null && !iteration
             ? "uninitialized"
-            : "value",
+            : variable && pattern?.type === "Identifier" && !iteration
+              ? "var-initializer"
+              : "value",
         );
       }
     }

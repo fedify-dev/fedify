@@ -108,8 +108,23 @@ for (const [label, body, dropped] of [
     true,
   ],
   [
-    "competing var initializers",
+    "known var initializer before unknown initializer",
     `var run = () => ${arrayHelperDelivery}; var run = external; run();`,
+    true,
+  ],
+  [
+    "known var initializer after unknown initializer",
+    `var run = external; var run = () => ${arrayHelperDelivery}; run();`,
+    true,
+  ],
+  [
+    "completion call before var redeclaration",
+    `var run = async () => { await ${arrayHelperDelivery}; }; run(); var run = otherFn;`,
+    true,
+  ],
+  [
+    "array var initializer before unknown initializer",
+    `var run = () => [${arrayHelperDelivery}]; await run(); var run = otherFn;`,
     false,
   ],
   [
@@ -125,6 +140,11 @@ for (const [label, body, dropped] of [
   [
     "parameter var incoming value",
     `async function invoke(run) { await run(); var run = () => [${arrayHelperDelivery}]; await Promise.all(run()); } await invoke(() => {});`,
+    false,
+  ],
+  [
+    "parameter var incoming completion is unknown",
+    `async function invoke(run) { run(); var run = async () => { await ${arrayHelperDelivery}; }; await run(); } await invoke(() => {});`,
     false,
   ],
   [
