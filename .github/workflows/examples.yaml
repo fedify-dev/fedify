@@ -12,30 +12,30 @@ permissions:
 
 jobs:
   test-sveltekit-compat:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup-mise
     - run: mise run --skip-deps test:sveltekit-compat
 
   test-astro-compat:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup-mise
     - run: mise run --skip-deps test:astro-compat
 
   build-astro:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     strategy:
       matrix:
         runtime: [node, deno, bun]
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup-mise

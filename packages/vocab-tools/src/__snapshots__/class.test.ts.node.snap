@@ -61,10 +61,16 @@ import {
     retainedSignedValueRef
 } from \\"@fedify/vocab-runtime/internal/signed-representation\\";
 import {
+      hasOmittedAssertionMethod,
+      markOmittedAssertionMethod,
+      UnsupportedMulticodecError,
+    } from \\"@fedify/vocab-runtime/internal\\";
+import {
     isTemporalDuration,
     isTemporalInstant,
     normalizeDateTimeLiteral,
 } from \\"@fedify/vocab-runtime/temporal\\";
+const actorKeyDecoding = Symbol(\\"actorKeyDecoding\\");
 
 function canDecodeIri(iri: string): boolean {
   try { parseIri(iri); return true; } catch { return iri.startsWith(\\"at://\\"); }
@@ -58862,6 +58868,11 @@ controller?: Application | Group | Organization | Person | Service | URL | null;
       baseUrl?: URL,
     } = {},
   ): Promise<Multikey> {
+    // Only a direct inline actor key may omit unsupported key material.
+    // Consume the option before passing any options to nested decoders.
+    const { [actorKeyDecoding]: actorKey, ...remainingOptions } = options as
+      typeof options & { [actorKeyDecoding]?: { unsupported: boolean } };
+    options = remainingOptions;
     if (typeof json === \\"undefined\\") {
       throw new TypeError(\\"Invalid JSON-LD: undefined.\\");
     }
@@ -59003,10 +59014,19 @@ controller?: Application | Group | Organization | Person | Service | URL | null;
     ) {
       if (v == null) continue;
     
-      const decoded =
+      let decoded: CryptoKey;
+      try {
+        decoded =
     await importMultibaseKey(v[\\"@value\\"])
       ;
     
+      } catch (error) {
+        if (actorKey == null || !(error instanceof UnsupportedMulticodecError)) {
+          throw error;
+        }
+        actorKey.unsupported = true;
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;
@@ -66425,6 +66445,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
         if (
           !usesAuthenticatedContextLoader(this._contextLoader) &&
+          !hasOmittedAssertionMethod(this) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -66589,7 +66610,8 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
           if (
             !usesAuthenticatedContextLoader(this._contextLoader) &&
-            this._cachedJsonLd != null &&
+            !hasOmittedAssertionMethod(this) &&
+          this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
             \\"assertionMethod\\" in this._cachedJsonLd
@@ -73711,13 +73733,19 @@ get gateways(): (URL)[] {
         continue;
       }
       
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
-      { ...options, baseUrl: options.baseUrl }
+      { ...keyOptions, baseUrl: options.baseUrl }
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;
@@ -88560,6 +88588,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
         if (
           !usesAuthenticatedContextLoader(this._contextLoader) &&
+          !hasOmittedAssertionMethod(this) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -88724,7 +88753,8 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
           if (
             !usesAuthenticatedContextLoader(this._contextLoader) &&
-            this._cachedJsonLd != null &&
+            !hasOmittedAssertionMethod(this) &&
+          this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
             \\"assertionMethod\\" in this._cachedJsonLd
@@ -95846,13 +95876,19 @@ get gateways(): (URL)[] {
         continue;
       }
       
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
-      { ...options, baseUrl: options.baseUrl }
+      { ...keyOptions, baseUrl: options.baseUrl }
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;
@@ -109222,6 +109258,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
         if (
           !usesAuthenticatedContextLoader(this._contextLoader) &&
+          !hasOmittedAssertionMethod(this) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -109386,7 +109423,8 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
           if (
             !usesAuthenticatedContextLoader(this._contextLoader) &&
-            this._cachedJsonLd != null &&
+            !hasOmittedAssertionMethod(this) &&
+          this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
             \\"assertionMethod\\" in this._cachedJsonLd
@@ -116508,13 +116546,19 @@ get gateways(): (URL)[] {
         continue;
       }
       
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
-      { ...options, baseUrl: options.baseUrl }
+      { ...keyOptions, baseUrl: options.baseUrl }
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;
@@ -120505,6 +120549,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
         if (
           !usesAuthenticatedContextLoader(this._contextLoader) &&
+          !hasOmittedAssertionMethod(this) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -120669,7 +120714,8 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
           if (
             !usesAuthenticatedContextLoader(this._contextLoader) &&
-            this._cachedJsonLd != null &&
+            !hasOmittedAssertionMethod(this) &&
+          this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
             \\"assertionMethod\\" in this._cachedJsonLd
@@ -127791,13 +127837,19 @@ get gateways(): (URL)[] {
         continue;
       }
       
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
-      { ...options, baseUrl: options.baseUrl }
+      { ...keyOptions, baseUrl: options.baseUrl }
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;
@@ -140579,6 +140631,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
         if (
           !usesAuthenticatedContextLoader(this._contextLoader) &&
+          !hasOmittedAssertionMethod(this) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -140743,7 +140796,8 @@ get preferredUsernames(): ((string | LanguageString))[] {
       
           if (
             !usesAuthenticatedContextLoader(this._contextLoader) &&
-            this._cachedJsonLd != null &&
+            !hasOmittedAssertionMethod(this) &&
+          this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
             \\"assertionMethod\\" in this._cachedJsonLd
@@ -147865,13 +147919,19 @@ get gateways(): (URL)[] {
         continue;
       }
       
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
-      { ...options, baseUrl: options.baseUrl }
+      { ...keyOptions, baseUrl: options.baseUrl }
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === \\"undefined\\") {
         shouldCacheJsonLd = false;
         continue;

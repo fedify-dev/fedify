@@ -8,14 +8,15 @@ import {
   getRemoteDocument,
   logRequest,
   type RemoteDocument,
-  resolveDocumentLoaderTimeout,
   UrlError,
-  withDocumentLoaderTimeout,
 } from "@fedify/vocab-runtime";
 import {
   openDirectFetch,
   openPublicFetch,
   type PublicFetchSession,
+  raceWithDocumentLoaderAbort,
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
 } from "@fedify/vocab-runtime/internal";
 import { getLogger } from "@logtape/logtape";
 import type { TracerProvider } from "@opentelemetry/api";
@@ -23,12 +24,44 @@ import { curry } from "es-toolkit";
 import {
   type DoubleKnockOpenHop,
   doubleKnockScoped,
+  type HttpMessageSignaturesSpec,
   type HttpMessageSignaturesSpecDeterminer,
 } from "../sig/http.ts";
 import { validateCryptoKey } from "../sig/key.ts";
+import { readAdvisory } from "./advisory-read.ts";
 
 const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
+interface PendingSpecWrite {
+  latest?: HttpMessageSignaturesSpec;
+}
+const pendingSpecWrites = new WeakMap<
+  HttpMessageSignaturesSpecDeterminer,
+  Map<string, PendingSpecWrite>
+>();
+
+async function rememberAuthenticatedSpec(
+  determiner: HttpMessageSignaturesSpecDeterminer,
+  origin: string,
+  spec: HttpMessageSignaturesSpec,
+): Promise<void> {
+  const writes = pendingSpecWrites.get(determiner) ??
+    new Map<string, PendingSpecWrite>();
+  pendingSpecWrites.set(determiner, writes);
+  const active = writes.get(origin);
+  if (active != null) {
+    active.latest = spec;
+    return;
+  }
+
+  writes.set(origin, {});
+  try {
+    await determiner.rememberSpec(origin, spec);
+  } finally {
+    // Another writer may have saved a newer preference while this write waited.
+    writes.delete(origin);
+  }
+}
 
 /**
  * Options for {@link getAuthenticatedDocumentLoader}.
@@ -42,6 +75,10 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * It determines the spec to use for signing requests.
    * It is used for double-knocking
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
+   * Authenticated loaders sharing a determiner keep at most one preference
+   * write in flight per origin.  While that write is pending, later loads
+   * prefer the stored value and keep newly learned preferences in memory as
+   * a fallback until the write settles.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -58,8 +95,9 @@ export interface GetAuthenticatedDocumentLoaderOptions
  * Gets an authenticated {@link DocumentLoader} for the given identity.
  * Note that an authenticated document loader intentionally does not cache
  * the fetched documents.
- * At most 20 HTTP redirects and alternate document links are followed in total
- * per call.  Revisiting a URL within that chain throws a {@link FetchError}.
+ * Each call follows up to 20 HTTP redirects and alternate document links by
+ * default. Set `maxRedirection` to change the limit. Revisiting a URL within
+ * the chain throws a {@link FetchError}.
  * Each call, including its double-knocking retries, times out after
  * 10 seconds by default; see {@link DocumentLoaderFactoryOptions.timeout}.
  * @param identity The identity to get the document loader for.
@@ -119,8 +157,8 @@ export function createAuthenticatedDocumentLoader(
     maxRedirection,
     userAgent,
     specDeterminer,
-    timeout,
     tracerProvider,
+    timeout,
   }: GetAuthenticatedDocumentLoaderOptions = {},
   deps: AuthenticatedDocumentLoaderDependencies = {},
 ): DocumentLoader {
@@ -132,14 +170,15 @@ export function createAuthenticatedDocumentLoader(
     redirected = 0,
     visited = new Set<string>(),
   ): Promise<RemoteDocument> {
-    options?.signal?.throwIfAborted();
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     let currentUrl = new URL(url).href;
     validateUrl(currentUrl);
     visited.add(currentUrl);
     const originalRequest = createActivityPubRequest(currentUrl, { userAgent });
     function follow(nextUrl: string): void {
       options?.signal?.throwIfAborted();
-      if (redirected >= DEFAULT_MAX_REDIRECTION) {
+      if (redirected >= (maxRedirection ?? DEFAULT_MAX_REDIRECTION)) {
         throw new FetchError(
           currentUrl,
           `Too many redirections (${redirected + 1})`,
@@ -158,10 +197,42 @@ export function createAuthenticatedDocumentLoader(
       identity,
       {
         maxRedirection,
-        specDeterminer,
+        specDeterminer: specDeterminer == null ? undefined : {
+          determineSpec(origin) {
+            signal?.throwIfAborted();
+            const deferred = pendingSpecWrites.get(specDeterminer)?.get(origin)
+              ?.latest;
+            const read = deferred == null
+              ? Promise.resolve(specDeterminer.determineSpec(origin))
+              : readAdvisory(
+                () => Promise.resolve(specDeterminer.determineSpec(origin)),
+                resolvedTimeout == null ? undefined : resolvedTimeout / 10,
+              ).then((stored) => stored ?? deferred, (error) => {
+                logger.debug(
+                  "Failed to read the HTTP signature preference for {origin}: {error}",
+                  { origin, error },
+                );
+                return deferred;
+              });
+            return signal == null
+              ? read
+              : raceWithDocumentLoaderAbort(read, signal);
+          },
+          rememberSpec(origin, spec) {
+            signal?.throwIfAborted();
+            const write = rememberAuthenticatedSpec(
+              specDeterminer,
+              origin,
+              spec,
+            );
+            return signal == null
+              ? write
+              : raceWithDocumentLoaderAbort(write, signal);
+          },
+        },
         log: curry(logRequest)(logger),
         tracerProvider,
-        signal: options?.signal,
+        signal,
         validateRedirect: (nextUrl) => {
           follow(nextUrl);
           // Addresses are validated when the next hop is opened:
@@ -221,12 +292,15 @@ export function createAuthenticatedDocumentLoader(
     options?: DocumentLoaderOptions,
   ): Promise<PublicFetchSession> {
     try {
-      const session = await openUnvalidatedHop(url, options?.signal);
-      if (options?.signal?.aborted) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const session = await openUnvalidatedHop(url, signal);
+      if (signal == null) return session;
+      if (signal.aborted) {
         await session.close();
-        options.signal.throwIfAborted();
+        signal.throwIfAborted();
       }
-      return session;
+      return closeSessionOnAbort(session, signal);
     } catch (error) {
       if (error instanceof UrlError) {
         if (error.reason === "dns") {
@@ -258,4 +332,35 @@ export function createAuthenticatedDocumentLoader(
     (url, options) => load(url, options),
     resolvedTimeout,
   );
+}
+
+/** Closes an authenticated hop even if signing has not finished yet. */
+function closeSessionOnAbort(
+  session: PublicFetchSession,
+  signal: AbortSignal,
+): PublicFetchSession {
+  let closing: Promise<void> | undefined;
+  function close(): Promise<void> {
+    signal.removeEventListener("abort", onAbort);
+    return closing ??= session.close();
+  }
+  function onAbort(): void {
+    close().catch((error) => {
+      logger.debug("Failed to close the session for {url}: {error}", {
+        url: session.url.href,
+        error,
+      });
+    });
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return {
+    get url() {
+      return session.url;
+    },
+    async fetch(input, init) {
+      signal.throwIfAborted();
+      return await session.fetch(input, init);
+    },
+    close,
+  };
 }

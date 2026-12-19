@@ -1,4 +1,8 @@
-import { generateDecoder, generateEncoder } from "./codec.ts";
+import {
+  generateDecoder,
+  generateEncoder,
+  hasActorAssertionMethods,
+} from "./codec.ts";
 import { generateCloner, generateConstructor } from "./constructor.ts";
 import { generateContextHelpers } from "./context.ts";
 import { generateFields } from "./field.ts";
@@ -102,6 +106,7 @@ async function* generateClass(
   typeUri: string,
   types: Record<string, TypeSchema>,
   moduleVarNames: ReadonlyMap<string, string>,
+  decodeActorKeys: boolean,
 ): AsyncIterable<string> {
   const type = types[typeUri];
   yield `/** ${type.description.replaceAll("\n", "\n * ")}\n */\n`;
@@ -200,11 +205,25 @@ async function* generateClass(
   for await (const code of generateFields(typeUri, types)) yield code;
   for await (const code of generateConstructor(typeUri, types)) yield code;
   for await (const code of generateCloner(typeUri, types)) yield code;
-  for await (const code of generateProperties(typeUri, types, moduleVarNames)) {
+  for await (
+    const code of generateProperties(
+      typeUri,
+      types,
+      moduleVarNames,
+      decodeActorKeys,
+    )
+  ) {
     yield code;
   }
   for await (const code of generateEncoder(typeUri, types)) yield code;
-  for await (const code of generateDecoder(typeUri, types, moduleVarNames)) {
+  for await (
+    const code of generateDecoder(
+      typeUri,
+      types,
+      moduleVarNames,
+      decodeActorKeys,
+    )
+  ) {
     yield code;
   }
   for await (const code of generateInspector(typeUri, types)) yield code;
@@ -307,6 +326,7 @@ export async function* generateClasses(
   types: Record<string, TypeSchema>,
 ): AsyncIterable<string> {
   validateTypeSchemas(types);
+  const decodeActorKeys = hasActorAssertionMethods(types);
   yield "// deno-lint-ignore-file ban-unused-ignore no-explicit-any no-unused-vars prefer-const verbatim-module-syntax\n";
   yield 'import jsonld from "@fedify/vocab-runtime/jsonld";\n';
   yield 'import { getLogger } from "@logtape/logtape";\n';
@@ -316,11 +336,21 @@ export async function* generateClasses(
   yield `import {\n    ${INTERNAL_RUNTIME_IMPORTS}\n} from "@fedify/vocab-runtime/internal/jsonld-cache";\n`;
   yield `import {\n    ${PORTABLE_DEREFERENCE_IMPORTS}\n} from "@fedify/vocab-runtime/internal/portable-dereference";\n`;
   yield `import {\n    ${SIGNED_REPRESENTATION_IMPORTS}\n} from "@fedify/vocab-runtime/internal/signed-representation";\n`;
+  if (decodeActorKeys) {
+    yield `import {
+      hasOmittedAssertionMethod,
+      markOmittedAssertionMethod,
+      UnsupportedMulticodecError,
+    } from "@fedify/vocab-runtime/internal";\n`;
+  }
   yield `import {
     isTemporalDuration,
     isTemporalInstant,
     normalizeDateTimeLiteral,
 } from "@fedify/vocab-runtime/temporal";\n`;
+  if (decodeActorKeys) {
+    yield 'const actorKeyDecoding = Symbol("actorKeyDecoding");\n';
+  }
   yield `
 function canDecodeIri(iri: string): boolean {
   try { parseIri(iri); return true; } catch { return iri.startsWith("at://"); }
@@ -417,7 +447,14 @@ function getExtraContexts(document: unknown): string[] {
   }
   if (moduleVarNames.size > 0) yield "\n";
   for (const typeUri of sorted) {
-    for await (const code of generateClass(typeUri, types, moduleVarNames)) {
+    for await (
+      const code of generateClass(
+        typeUri,
+        types,
+        moduleVarNames,
+        decodeActorKeys,
+      )
+    ) {
       yield code;
     }
   }

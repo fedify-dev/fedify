@@ -1,4 +1,4 @@
- -  Security: Fedify now uses the document authenticated by an Object
+ -  Fedify now uses the document authenticated by an Object
     Integrity Proof when processing incoming activities and portable objects.
     Upgrade inbox producers and queue workers together.
 

@@ -31,6 +31,7 @@ export interface TestContext {
 export interface TestDefinition {
   name: string;
   ignore?: boolean;
+  timeout?: number;
   permissions?: Deno.TestDefinition["permissions"];
   sanitizeExit?: Deno.TestDefinition["sanitizeExit"];
   sanitizeOps?: Deno.TestDefinition["sanitizeOps"];
@@ -152,8 +153,8 @@ export function test(
     }
     // @ts-ignore: Bun exists in the global scope in Bun
     const bunTest = Bun.jest(caller()).test;
-    if (def.ignore) bunTest.skip(def.name, fn);
-    else bunTest(def.name, fn);
+    if (def.ignore) bunTest.skip(def.name, fn, def.timeout);
+    else bunTest(def.name, fn, def.timeout);
   } else if (
     typeof process !== "undefined" &&
     process.release?.name === "node" &&
@@ -163,7 +164,7 @@ export function test(
     const { test: nodeTest } = createRequire(process.cwd() + "/")("node:test");
     nodeTest(
       def.name,
-      { skip: def.ignore },
+      { skip: def.ignore, timeout: def.timeout },
       async (t: NodeTestContext) => {
         await def.fn(intoTestContext(def.name, t));
       },

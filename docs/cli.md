@@ -675,6 +675,9 @@ The difference between with and without the `-S`/`--suppress-errors` option is
 that the former will suppress the partial errors during traversal or recursion,
 while the latter will stop on the first such error.
 
+During collection traversal, a document loader timeout is still reported
+with exit status 1.  Items already printed remain on standard output.
+
 ### `-c`/`--compact`: Compact JSON-LD
 
 > [!NOTE]
@@ -1192,14 +1195,17 @@ fedify lookup -o actors.json @fedify@hollo.social @hongminhee@fosstodon.org
 
 *This option is available since Fedify 1.9.0.*
 
-You can specify the request timeout duration by using the `-T`/`--timeout`
-option. The duration should be a number in seconds.  The timeout applies to
-each request, including the redirects it follows.  By default, a request
-times out after 10 seconds (since Fedify 2.4.0; there was no timeout before).
-For example, to set the request timeout to 30 seconds, run the below command:
+Since Fedify 2.0.37, each built-in document or context loader call has a
+10-second timeout.  The `-T`/`--timeout` option takes seconds, including
+fractional values, and overrides this default for both ordinary and
+authenticated fetches.  Redirects and response body reads share the same
+deadline.  The option applies to the document loaders.  WebFinger discovery
+has its own timing.
+
+For example, to allow 20 seconds per loader call, run the following command:
 
 ~~~~ sh
-fedify lookup --timeout 30 @fedify@hollo.social
+fedify lookup --timeout 20 @fedify@hollo.social
 ~~~~
 
 

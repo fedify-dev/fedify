@@ -185,22 +185,139 @@ const federation = createFederation<void>({
 });
 ~~~~
 
-> [!WARNING]
-> When using `PostgresMessageQueue` together with
-> [`ParallelMessageQueue`](#parallel-message-processing)`(queue, N)`,
-> make sure the PostgreSQL connection pool is sized to at least `N` plus a few
-> extra connections.  This is because each parallel worker may hold a database
-> connection, and poll operations also require additional connections for
-> advisory lock management.  If the pool is shared with other parts of your
-> application (e.g., a KV store, HTTP request handlers), increase the pool size
-> accordingly—or use a dedicated pool for the queue.  Using the default pool
-> size of 10 with `ParallelMessageQueue(queue, 10)` can cause connection
-> starvation that makes the application appear hung.  [[#603]]
+PostgreSQL keeps a queued job until its handler succeeds.  If a worker
+stops while processing a job, another worker can pick it up after its lease
+expires.  A job can run more than once, for example if its handler produces
+side effects before the worker can acknowledge it.  Design handlers to
+tolerate repeated delivery.  After a timeout the queue waits 60 seconds before
+offering the job again if it has retries remaining.  A handler that succeeds
+during that delay can still acknowledge it before the listener is aborted.
+Shutdown drains lease writes already in progress.  PostgreSQL's statement
+timeout limits execution on the server.  The listener still needs the
+connection to deliver the outcome or report a failure.  If shutdown skips a
+timed-out handler's deferral while it is waiting for a connection, the existing
+lease expires normally.  A handler that finishes after `listen()` returns
+leaves its job stored and subject to the retry limit.  Once the queue defers a
+failed or timed-out job, other ready jobs with the same ordering key can run.
+
+Use a separate PostgreSQL connection pool for application handlers that can
+hold long-running transactions.  If a handler exhausts the queue's pool,
+a worker waiting for a connection to poll can delay listener shutdown,
+even after that handler times out.
+
+A table lock can also delay an in-flight claim during shutdown.  To limit
+lock waits on the server, set `lock_timeout` for the queue's connection pool,
+for example `postgres(url, { connection: { lock_timeout: 5000 } })` for a
+five-second limit per lock acquisition.  After a claim hits the limit, an
+active listener can retry on the next poll.  This setting applies once
+PostgreSQL receives the query.  Allow separately for connection pool
+acquisition and network delays.
+
+Workers choose the earliest-ready job within each claim path.  A readiness
+index orders jobs with elapsed delays, while delays containing calendar days
+or months use the worker connection's time zone.  A handler error starts an
+exponential retry delay at the larger of one second and `pollInterval`.  The
+delay doubles up to 60 seconds, or stays at the initial delay if it already
+exceeds 60 seconds.  After ten recorded handler errors or timeouts, PostgreSQL
+keeps the job and payload in the table, stops retrying it, and logs the job ID
+and table name.  See the [changelog](../changelog.md) for the SQL to resume a
+parked job after correcting the cause.  A crash or shutdown that leaves a lease
+to expire does not count as a handler failure. Fedify catches inbox listener
+errors and handles them through its inbox retry policy.  When that policy gives
+up, the queue handler returns and PostgreSQL acknowledges the job.
+
+If a notification fails after an enqueue has stored the job, workers can
+still find it by polling.  PostgreSQL stores an unkeyed `enqueueMany()` batch
+in one transaction.  Fedify fans out deliveries with ordering keys by
+enqueueing each destination separately.  If only some of those enqueues
+succeed, retrying the fanout can enqueue deliveries to those inboxes again.
+
+Fedify stores a retry job and acknowledges the original in separate
+operations.  If a connection drops after the retry job is stored but
+before the worker receives the result, both jobs can run.
+
+Same-key exclusion applies while workers can see a live lease.  If renewal
+fails and the lease expires, another worker can start a job with that key
+while the previous handler is still running.  Set
+`handlerTimeout: { seconds: 0 }` to keep a local worker slot occupied until
+its handler settles.  Lease renewal is still required for ordering across
+workers.
+
+Update *@fedify/fedify* and *@fedify/postgres* together when using
+[`ParallelMessageQueue`](#parallel-message-processing).  Pass the
+`PostgresMessageQueue` directly to `ParallelMessageQueue`.  Apply any
+custom decorator outside the resulting parallel queue.  If the decorator wraps
+a handler, have it return the handler's result.  A decorator between
+them that forwards only public queue methods uses the generic parallel
+scheduler, which can acknowledge a job before the handler finishes.
+
+Workers use connections for short database operations and release them during
+handler execution.  The queue also uses a connection for PostgreSQL
+notifications.
+
+#### Upgrading existing PostgreSQL queues
+
+Stop all consumers that share a queue table before upgrading.  By default,
+Fedify adds the queue state columns during initialization.  Start one upgraded
+process to complete the change, then start the remaining consumers.
+The first upgraded producer can also trigger initialization on enqueue.
+Automatic index creation can block writes, so pause producers during
+automatic setup or use the manual migration and concurrent index builds
+described in the [changelog](../changelog.md).
+
+For the manual migration, set `initialized: true` on every upgraded queue
+instance sharing the table, including producers.  This keeps a producer's
+first enqueue from building a second index under the automatic name.
+Before adding columns, restrict dedicated producer roles to column-level
+`INSERT` on `message`, `delay`, and `ordering_key`.  Verify that the roles
+have no table-level `INSERT` or `UPDATE`, including through inherited roles
+or `PUBLIC`.  This applies to automatic setup as well when roles are
+separate.  The [changelog](../changelog.md) provides the grant and
+verification SQL.  Have the table owner apply the migration before starting
+upgraded workers.  Replace `public.fedify_message_v2` with your actual schema
+and queue table.
+
+~~~~ sql
+ALTER TABLE "public"."fedify_message_v2"
+  ADD COLUMN IF NOT EXISTS "lease_token" uuid,
+  ADD COLUMN IF NOT EXISTS "lease_until" timestamp with time zone,
+  ADD COLUMN IF NOT EXISTS "failed_attempts" integer;
+~~~~
+
+All three columns must allow `NULL` and have no defaults or generation
+expressions.  Before starting upgraded workers, verify that each producer-only
+role has no effective `INSERT` or `UPDATE` on these columns.  If broad grants
+were in effect when the columns were added, have the table owner review rows
+written during that interval before starting workers.
+
+The worker role needs `SELECT` and `UPDATE` privileges on the queue state
+columns, in addition to its existing queue permissions.  With row-level
+security, check that each worker's `UPDATE` policy for claiming jobs covers the
+same jobs as its `DELETE` policy for acknowledging them.  Keep existing
+deletion restrictions and narrow the claim policy if needed.  A worker that can
+claim a job it cannot delete can run its handler and leave the job eligible for
+retry.  Workers sharing an ordering key also need visibility into all jobs with
+that key.  When worker roles must keep their jobs private from one another,
+give each visibility group its own queue table.  If you need to order work
+across those groups, coordinate that ordering in the application.
+
+When restricting a worker's permissions after deployment, restrict its
+ability to claim jobs through `UPDATE` as well as its ability to acknowledge
+them through `DELETE`.  Revoking `DELETE` alone can leave the worker able to
+dispatch handlers.  Applications with independent processing restrictions
+should enforce them before passing the payload to the handler.
+
+When a manually managed table is missing the columns or has incompatible
+definitions, the listener logs a warning with the table name and how to fix
+it.  Apply the migration and restart the workers.  See the
+[changelog](../changelog.md) for verification SQL and rollback instructions.
+Build the readiness index after adding the columns.  For queues that use
+ordering keys, also build the live-lease index.  If either concurrent build
+fails, use the changelog's index verification query before rerunning it.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html
 [`NOTIFY`]: https://www.postgresql.org/docs/current/sql-notify.html
-[#603]: https://github.com/fedify-dev/fedify/issues/603
 
 ### `AmqpMessageQueue`
 
@@ -993,6 +1110,17 @@ const federation = createFederation<void>({
 });
 ~~~~
 
+With `PostgresMessageQueue`, a timeout frees the worker slot even if its
+handler is still running.  A subsequent handler can start in that slot, so
+the total number of running handlers can exceed the configured worker count.
+Set `handlerTimeout: { seconds: 0 }` if each slot must wait for its handler to
+settle while the parallel listener is active.  On abort, the parallel
+listener stops waiting for a pending handler regardless of its timeout.  Its
+lease stays in place until it expires, at which point the job can run again.
+The detached handler can still run, and its late result does not acknowledge
+the job.  On abort, a direct PostgreSQL listener waits for its handler to
+settle or reach its configured timeout.
+
 > [!NOTE]
 > The workers do not run in truly parallel, in the sense that they are not
 > running in separate threads or processes.  They are running in the same
@@ -1004,13 +1132,8 @@ const federation = createFederation<void>({
 > running multiple nodes of your application so that each node can process
 > messages in parallel with the shared message queue.
 
-> [!WARNING]
-> When using `ParallelMessageQueue(queue, N)` with [`PostgresMessageQueue`],
-> make sure the PostgreSQL connection pool is sized to at least `N` plus a few
-> extra connections.  If the pool is shared with other parts of your application
-> (e.g., a KV store, HTTP request handlers), increase the pool size
-> accordingly—or use a dedicated pool for the queue.  See the
-> [*`PostgresMessageQueue`* section](#postgresmessagequeue) for details.
+When using `ParallelMessageQueue` with [`PostgresMessageQueue`], update both
+packages together so jobs are acknowledged after their handlers complete.
 
 `ParallelMessageQueue` starts a detached worker and returns from the wrapped
 queue's handler before that worker completes.  The wrapped queue's
@@ -1214,6 +1337,12 @@ server process responsive by offloading message processing to worker nodes.
 > To ensure that messages are enqueued only from the `NODE_TYPE=web` nodes,
 > you should not place the `NODE_TYPE=worker` nodes behind a load balancer.
 
+When upgrading to a Fedify release that accepts unsupported inline assertion
+keys, upgrade all inbox workers before upgrading the web nodes that enqueue
+inbox activities.  An older worker can fail to parse activities containing
+these keys before invoking the inbox listener.  An activity whose retries have
+ended may need to be resent.
+
 
 Native retry mechanisms
 -----------------------
@@ -1361,16 +1490,21 @@ in a specific order.  For example, when a post is created and quickly deleted,
 the `Delete` activity might arrive before the `Create` activity, resulting in
 “zombie posts” that should have been deleted.
 
-To address this, you can use the `~MessageQueueEnqueueOptions.orderingKey`
-option when enqueuing messages.  Messages with the same ordering key are
-guaranteed to be processed in the order they were enqueued.  Messages without
-an ordering key or with different ordering keys can be processed in parallel.
+Use `~MessageQueueEnqueueOptions.orderingKey` to group related messages.
+The guarantees depend on the backend and on how it handles retries.  In
+PostgreSQL, workers that can see a live lease exclude concurrent claims for
+its key.  After a lease expires, another worker can start same-key work
+while the previous handler is still running.  If a job fails and is
+deferred, later ready jobs with the same key can run before its next
+attempt.  Use application-level sequencing when the order of effects must
+hold through failures or across visibility groups.  Messages without an
+ordering key or with different ordering keys can be processed in parallel.
 
 ~~~~ typescript twoslash
 import type { KvStore, MessageQueue } from "@fedify/fedify";
 declare const queue: MessageQueue;
 // ---cut-before---
-// These messages will be processed in order (1, 2, 3)
+// Group these operations under the same ordering key
 await queue.enqueue({ action: "create", noteId: "123" }, { orderingKey: "note:123" });
 await queue.enqueue({ action: "update", noteId: "123" }, { orderingKey: "note:123" });
 await queue.enqueue({ action: "delete", noteId: "123" }, { orderingKey: "note:123" });
@@ -1397,16 +1531,13 @@ The following implementations support ordering keys:
 | [`NetlifyMessageQueue`]  | Yes[^3]              |
 
 > [!NOTE]
-> When using `ParallelMessageQueue`, the ordering guarantee is preserved
-> only if the underlying queue delivers messages in wrapper format with the
-> ordering key embedded (currently `DenoKvMessageQueue` and
-> `WorkersMessageQueue`).  For backends that serialize ordering keys internally,
-> serialization ends when the callback returns, before the detached worker
-> finishes.
-> With PostgreSQL and MySQL, a timed-out handler can continue after its
-> ordering lock is released.  Its side effects may overlap with the next
-> handler for that key.  See
-> [Handler timeouts and application cleanup](#handler-timeouts-and-application-cleanup).
+> `ParallelMessageQueue` uses embedded keys to sequence messages from
+> `DenoKvMessageQueue` and `WorkersMessageQueue`.  PostgreSQL manages ordering
+> through its leases.  With multiple workers, Redis and SQLite release
+> their ordering locks when the wrapper's callback returns, so another
+> handler with the same key can start before the previous one finishes.
+> A timed-out PostgreSQL or MySQL handler can continue producing effects after
+> another worker becomes eligible to process the same ordering key.
 
 [^1]: `AmqpMessageQueue` requires the [`rabbitmq_consistent_hash_exchange`]
       plugin to be enabled on the RabbitMQ server.  This is a Tier 1 plugin that

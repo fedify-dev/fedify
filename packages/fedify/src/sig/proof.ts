@@ -94,6 +94,7 @@ const SECURITY_DOMAIN = `${SECURITY_NAMESPACE}domain`;
 const SECURITY_CHALLENGE = `${SECURITY_NAMESPACE}challenge`;
 const SECURITY_NONCE = `${SECURITY_NAMESPACE}nonce`;
 const SECURITY_PREVIOUS_PROOF = `${SECURITY_NAMESPACE}previousProof`;
+const supportedCryptosuite = "eddsa-jcs-2022";
 
 /**
  * Checks if the given JSON-LD document has a DataIntegrityProof-like object,
@@ -2634,9 +2635,10 @@ export interface VerifyObjectOptions extends VerifyProofOptions {
 }
 
 /**
- * Verifies the given object.  It will verify all the proofs in the object,
- * and succeed only if all the proofs are valid and all attributions and
- * actors are authenticated by the proofs.
+ * Verifies the given object. Supported proofs must all be valid and
+ * authenticate every attribution and actor. Proofs that declare an
+ * unsupported cryptosuite for an assertion method are skipped. A proof set
+ * containing only such proofs cannot verify the object.
  * @template T The type of the object to verify.
  * @param cls The class of the object to verify.  It must be a subclass of
  *            the {@link Object}.
@@ -2910,6 +2912,7 @@ async function verifyObjectWithContextLoader<T extends Object>(
     representation: AuthenticatedProofDocument;
   }[] = [];
   const messageDigestCache: ProofMessageDigestCache = { proofContextLoader };
+  let skippedProof = false;
   for await (
     const proof of receivedObject.getProofs({
       ...options,
@@ -2929,6 +2932,16 @@ async function verifyObjectWithContextLoader<T extends Object>(
       proof,
     );
     if (rawProofCandidate == null) return null;
+    const cryptosuite: unknown = proof.cryptosuite;
+    if (
+      typeof cryptosuite === "string" && cryptosuite.trim() !== "" &&
+      cryptosuite !== supportedCryptosuite &&
+      proof.verificationMethodId != null &&
+      proof.proofPurpose === "assertionMethod"
+    ) {
+      skippedProof = true;
+      continue;
+    }
     const result = await verifyProofWithMessageDigestCache(
       jsonLd,
       proof,
@@ -2957,6 +2970,7 @@ async function verifyObjectWithContextLoader<T extends Object>(
     });
   }
   if (
+    (skippedProof && verifiedProofs.length === 0) ||
     acceptedPortableProofs < loadedPortableProofs ||
     rawProofCandidatePool.used.size !== rawProofCandidates.length
   ) {

@@ -376,7 +376,7 @@ section](./context.md#document-loader-vs-context-loader)).
 
 ### `documentLoaderTimeout`
 
-*This API is available since Fedify 2.4.0.*
+*This option is available since Fedify 2.0.37.*
 
 The time limit for each call of the built-in document loader, context loader,
 and authenticated document loader, e.g., when Fedify fetches the key of

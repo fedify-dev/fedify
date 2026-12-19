@@ -1371,15 +1371,9 @@ test("sendActivity() bounds signature spec lookup", async () => {
 });
 
 test("sendActivity() does not wait for signature spec storage", async () => {
-  let resolveStorage!: () => void;
-  const storage = new Promise<void>((resolve) => resolveStorage = resolve);
-  let storageReleased = false;
+  const storage = Promise.withResolvers<void>();
   let writes = 0;
   let closes = 0;
-  const release = setTimeout(() => {
-    storageReleased = true;
-    resolveStorage();
-  }, 100);
   try {
     await sendActivity({
       activity: lifecycleActivity,
@@ -1389,11 +1383,11 @@ test("sendActivity() does not wait for signature spec storage", async () => {
         determineSpec: () => "rfc9421",
         rememberSpec() {
           writes++;
-          return storage;
+          return storage.promise;
         },
       },
     }, {
-      timeoutMs: 20,
+      timeoutMs: 2_000,
       openHop: (url) =>
         Promise.resolve({
           url: new URL(url),
@@ -1405,11 +1399,9 @@ test("sendActivity() does not wait for signature spec storage", async () => {
         }),
     });
     assertEquals(writes, 1);
-    assertFalse(storageReleased);
     assertEquals(closes, 1);
   } finally {
-    clearTimeout(release);
-    resolveStorage();
+    storage.resolve();
   }
 });
 

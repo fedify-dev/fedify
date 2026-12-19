@@ -18,7 +18,10 @@ import {
   parseDidKeyVerificationMethod,
   UrlError,
 } from "@fedify/vocab-runtime";
-import { asCryptoKey } from "@fedify/vocab-runtime/internal";
+import {
+  asCryptoKey,
+  hasOmittedAssertionMethod,
+} from "@fedify/vocab-runtime/internal";
 import { getLogger } from "@logtape/logtape";
 import {
   type MeterProvider,
@@ -763,6 +766,8 @@ export function bypassKeyCacheReads(keyCache?: KeyCache): KeyCache {
     // interpreted as a cached-unavailable result and short-circuit the retry.
     get: () => Promise.resolve(undefined),
     set: async (keyId, key) => await cache?.set(keyId, key),
+    setUnavailableIfAbsent: async (keyId, error) =>
+      await cache?.setUnavailableIfAbsent?.(keyId, error),
     getFetchError: () => Promise.resolve(undefined),
     setFetchError: async (keyId, error) =>
       await cache?.setFetchError?.(keyId, error),
@@ -939,6 +944,15 @@ export async function fetchKeyDetailed<T extends CryptographicKey | Multikey>(
           return { key: null, cached: true };
         },
         async (error, cacheKey, keyId, keyCache, logger) => {
+          if (isKeyLoaderTimeout(error)) {
+            logger.debug("Timed out fetching a key.");
+            cacheKeyTimeout(cacheKey, keyCache, error);
+            return {
+              key: null,
+              cached: false,
+              fetchError: { error },
+            };
+          }
           logger.debug("Failed to fetch key {keyId}.", { keyId, error });
           await keyCache?.set(cacheKey, null);
           if (error instanceof FetchError && error.response != null) {
@@ -1082,6 +1096,26 @@ function attachResolvedKeyOwnerEvidence(
   attachKeyOwnerEvidence(resolution.key, resolution.document, expires);
 }
 
+function isKeyLoaderTimeout(error: unknown): error is FetchError {
+  return error instanceof FetchError && error.cause instanceof Error &&
+    error.cause.name === "TimeoutError";
+}
+
+function cacheKeyTimeout(
+  keyId: URL,
+  keyCache: KeyCache | undefined,
+  error?: Error,
+): void {
+  void Promise.resolve().then(() =>
+    keyCache?.setUnavailableIfAbsent?.(keyId, error)
+  )
+    .catch(() => {
+      getLogger(["fedify", "sig", "key"]).warn(
+        "Failed to cache a key lookup timeout",
+      );
+    });
+}
+
 async function clearFetchErrorMetadata(
   keyId: URL,
   keyCache: KeyCache | undefined,
@@ -1192,16 +1226,35 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
   documentUrl: URL,
   keyId: string,
   cls: FetchableKeyClass<T>,
-  {
-    documentLoader,
-    contextLoader,
-    keyCache,
-    tracerProvider,
-    keyIdBoundByCaller,
-    portableKeyResolvers,
-  }: FetchKeyOptions,
+  options: FetchKeyOptions,
   logger: ReturnType<typeof getLogger>,
 ): Promise<FetchKeyResult<T>> {
+  const { keyCache, tracerProvider, keyIdBoundByCaller, portableKeyResolvers } =
+    options;
+  let timedOut = false;
+  const trackTimeout =
+    (loader: DocumentLoader): DocumentLoader => async (url, loaderOptions) => {
+      try {
+        return await loader(url, loaderOptions);
+      } catch (error) {
+        if (isKeyLoaderTimeout(error)) timedOut = true;
+        throw error;
+      }
+    };
+  const documentLoader = trackTimeout(
+    options.documentLoader ?? getDocumentLoader(),
+  );
+  const contextLoader = trackTimeout(
+    options.contextLoader ?? getDocumentLoader(),
+  );
+  async function cacheFailure(): Promise<void> {
+    if (timedOut) {
+      cacheKeyTimeout(cacheKey, keyCache);
+      return;
+    }
+    await keyCache?.set(cacheKey, null);
+    await clearFetchErrorMetadata(cacheKey, keyCache);
+  }
   let object: Object | T;
   try {
     object = await Object.fromJsonLd(document, {
@@ -1217,8 +1270,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
         "Failed to decode key {keyId}: {error}",
         { keyId, failure, error: e },
       );
-      await keyCache?.set(cacheKey, null);
-      await clearFetchErrorMetadata(cacheKey, keyCache);
+      await cacheFailure();
       return { key: null, cached: false };
     }
     if (!(e instanceof TypeError)) throw e;
@@ -1236,8 +1288,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
           "Failed to decode key {keyId}: {error}",
           { keyId, failure: failure ?? "invalid", error: e },
         );
-        await keyCache?.set(cacheKey, null);
-        await clearFetchErrorMetadata(cacheKey, keyCache);
+        await cacheFailure();
         return { key: null, cached: false };
       }
       throw e;
@@ -1322,13 +1373,13 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
           "the actor {actorId}, which belongs to another origin.",
         { keyId, documentUrl: documentUrl.href, actorId: object.id?.href },
       );
-      await keyCache?.set(cacheKey, null);
+      await cacheFailure();
       return { key: null, cached: false };
     }
     ownerDocument = object;
     // Treat malformed remote actor keys as missing keys.
-    // @ts-ignore: cls is either CryptographicKey or Multikey
-    const keys = cls === CryptographicKey
+    const usesPublicKey = (cls as unknown) === CryptographicKey;
+    const keys = usesPublicKey
       ? object.getPublicKeys({
         documentLoader,
         contextLoader,
@@ -1361,7 +1412,12 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
       );
     }
     const keyIdUrl = new URL(keyId);
-    if (key == null && keyIdUrl.hash === "" && length === 1) {
+    // Omitting an unsupported assertion method must not make a mixed set
+    // qualify for the legacy single-key fallback.
+    if (
+      key == null && keyIdUrl.hash === "" && length === 1 &&
+      (usesPublicKey || !hasOmittedAssertionMethod(object))
+    ) {
       key = lastKey;
     }
     if (key == null) {
@@ -1370,8 +1426,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
           "but has no key matching {keyId}.",
         { keyId, actorType: object.constructor.name },
       );
-      await keyCache?.set(cacheKey, null);
-      await clearFetchErrorMetadata(cacheKey, keyCache);
+      await cacheFailure();
       return { key: null, cached: false };
     }
   } else {
@@ -1379,8 +1434,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
       "Failed to verify; key {keyId} returned an invalid object.",
       { keyId },
     );
-    await keyCache?.set(cacheKey, null);
-    await clearFetchErrorMetadata(cacheKey, keyCache);
+    await cacheFailure();
     return { key: null, cached: false };
   }
   if (key.publicKey == null) {
@@ -1388,8 +1442,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
       "Failed to verify; key {keyId} has no publicKeyPem field.",
       { keyId },
     );
-    await keyCache?.set(cacheKey, null);
-    await clearFetchErrorMetadata(cacheKey, keyCache);
+    await cacheFailure();
     return { key: null, cached: false };
   }
   // Whom the key belongs to has to be settled here, before any caller can act
@@ -1419,8 +1472,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
           "{claimedOwnerId} as its owner, but is not its gateway key.",
         { keyId, claimedOwnerId: claimedOwnerId.href },
       );
-      await keyCache?.set(cacheKey, null);
-      await clearFetchErrorMetadata(cacheKey, keyCache);
+      await cacheFailure();
       return { key: null, cached: false };
     }
     if (ownerDocument != null && claimedOwnerId == null) {
@@ -1454,8 +1506,7 @@ async function resolveFetchedKey<T extends CryptographicKey | Multikey>(
             "claims does not list the key as its own.",
           { keyId, claimedOwnerId: claimedOwnerId.href },
         );
-        await keyCache?.set(cacheKey, null);
-        await clearFetchErrorMetadata(cacheKey, keyCache);
+        await cacheFailure();
         return { key: null, cached: false };
       }
     }
@@ -1924,6 +1975,11 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
           result,
         };
       }
+      if (isKeyLoaderTimeout(error)) {
+        logger.debug("Timed out fetching a key.");
+        cacheKeyTimeout(cacheKey, keyCache, error);
+        return { key: null, cached: false };
+      }
       logger.debug("Failed to fetch key {keyId}.", { keyId, error });
       await keyCache?.set(cacheKey, null);
       if (error instanceof FetchError && error.response != null) {
@@ -1965,4 +2021,16 @@ export interface KeyCache {
    *            (e.g., fetching the key was tried but failed).
    */
   set(keyId: URL, key: CryptographicKey | Multikey | null): Promise<void>;
+
+  /**
+   * Optionally records a timed-out lookup as unavailable.  Implementations
+   * must insert the negative entry atomically and ensure it never overwrites
+   * or hides a cached key.  The entry must have a short lifetime measured from
+   * the start of this operation, even if storage applies the write later.
+   * Fedify can return the lookup result before this operation settles.
+   * @param keyId The key ID.
+   * @param error Timeout details for caches that support them.
+   * @since 2.0.37
+   */
+  setUnavailableIfAbsent?(keyId: URL, error?: Error): Promise<void>;
 }

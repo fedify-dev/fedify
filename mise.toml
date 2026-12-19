@@ -15,12 +15,12 @@ bun = "1.2.22"
 deno = "2.9.7"
 node = "22"
 pnpm = "10.28.0"
-"aqua:dahlia/hongdown" = "0.5.3"
+"aqua:dahlia/hongdown" = "0.5.4"
 # Nushell powers the cross-platform orchestration tasks (prepare-each,
 # check-each, test-each, check-versions) so they run identically on Windows,
 # macOS, and Linux without Bash.
 "aqua:nushell/nushell" = "0.114.0"
-"github:dahlia/sacho" = "0.4.0"
+"github:dahlia/sacho" = "0.4.1"
 
 # Dependency providers <https://mise.jdx.dev/dev-tools/deps.html>
 #
@@ -275,6 +275,13 @@ for pkg in ($env.usage_packages | split row " " | where ($it | is-not-empty)) {
 [tasks."test:pack"]
 description = "Check that Deno preserves pnpm links and package packing"
 run = "node scripts/test_pack.mjs"
+
+[tasks."test:declarations:pack"]
+description = "Check npm declarations in isolated TypeScript consumers"
+run = """
+mise run prepare-each fedify vocab-runtime vocab vocab-tools webfinger
+node scripts/test_declarations_pack.mjs
+"""
 
 [tasks."test:testing:pack"]
 description = "Check @fedify/testing tarballs in isolated Node.js and Bun consumers"

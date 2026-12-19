@@ -735,6 +735,7 @@ export class FederationImpl<TContextData>
   fanoutQueue?: MessageQueue;
   taskQueue?: MessageQueue;
   startedQueues: Set<MessageQueue>;
+  readonly #failedQueueListeners = new Set<MessageQueue>();
   manuallyStartQueue: boolean;
   origin?: FederationOrigin;
   documentLoaderFactory: DocumentLoaderFactory;
@@ -1146,18 +1147,20 @@ export class FederationImpl<TContextData>
     return this.taskQueueResolution === "strict" ? undefined : this.outboxQueue;
   }
 
-  #listenQueue(
+  async #listenQueue(
     queue: MessageQueue,
     ctxData: TContextData,
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      return queue.listen(
+      await queue.listen(
         (msg) => this.processQueuedTask(ctxData, msg),
         { signal },
       );
     } catch (error) {
-      return Promise.reject(error);
+      this.startedQueues.delete(queue);
+      this.#failedQueueListeners.add(queue);
+      throw error;
     }
   }
 
@@ -1165,6 +1168,7 @@ export class FederationImpl<TContextData>
     ctxData: TContextData,
     signal?: AbortSignal,
     queue?: keyof FederationQueueOptions,
+    automatic = false,
   ): Promise<void> {
     // Tasks fall back to the outbox queue and may add per-task queues; the
     // identity Set then starts each instance once even when roles share one.
@@ -1187,7 +1191,10 @@ export class FederationImpl<TContextData>
     const promises: Promise<void>[] = [];
     for (const [role, target] of targets) {
       if (target == null || !(queue == null || queue === role)) continue;
-      if (this.startedQueues.has(target)) continue;
+      if (
+        this.startedQueues.has(target) ||
+        (automatic && this.#failedQueueListeners.has(target))
+      ) continue;
       this.startedQueues.add(target);
       logger.debug("Starting a {role} queue worker.", { role });
       promises.push(this.#listenQueue(target, ctxData, signal));
@@ -1207,14 +1214,16 @@ export class FederationImpl<TContextData>
   #queueStartupFailureReported = false;
 
   _startQueueAutomatically(ctxData: TContextData): void {
-    this._startQueueInternal(ctxData).catch((error) => {
-      if (this.#queueStartupFailureReported) return;
-      this.#queueStartupFailureReported = true;
-      getLogger(["fedify", "federation", "queue"]).warn(
-        "Failed to start queue workers automatically: {error}",
-        { error },
-      );
-    });
+    this._startQueueInternal(ctxData, undefined, undefined, true).catch(
+      (error) => {
+        if (this.#queueStartupFailureReported) return;
+        this.#queueStartupFailureReported = true;
+        getLogger(["fedify", "federation", "queue"]).warn(
+          "Failed to start queue workers automatically: {error}",
+          { error },
+        );
+      },
+    );
   }
 
   processQueuedTask(

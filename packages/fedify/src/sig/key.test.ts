@@ -1519,6 +1519,60 @@ test("fetchKey() records the controller an actor document establishes", async ()
   assert(key?.publicKey != null);
 });
 
+test("fetchKey() does not use omitted actor keys for lookup or fallback", async () => {
+  const actorId = "https://example.com/actor";
+  const supportedId = `${actorId}#current`;
+  const unsupportedId = `${actorId}#future`;
+  const supported = await ed25519Multikey.clone({
+    id: new URL(supportedId),
+    controller: new URL(actorId),
+  }).toJsonLd({ contextLoader: mockDocumentLoader }) as Record<string, unknown>;
+  const unsupported = {
+    ...supported,
+    id: unsupportedId,
+    publicKeyMultibase: "ukCQA",
+  };
+  const optionsFor = (assertionMethod: unknown[]): FetchKeyOptions => ({
+    documentLoader(resource) {
+      if ([actorId, supportedId, unsupportedId].includes(resource)) {
+        return Promise.resolve({
+          contextUrl: null,
+          documentUrl: actorId,
+          document: {
+            "@context": [
+              "https://www.w3.org/ns/activitystreams",
+              "https://w3id.org/security/multikey/v1",
+              "https://www.w3.org/ns/did/v1",
+            ],
+            id: actorId,
+            type: "Person",
+            assertionMethod,
+          },
+        });
+      }
+      return mockDocumentLoader(resource);
+    },
+    contextLoader: mockDocumentLoader,
+  });
+  for (const keys of [[supported, unsupported], [unsupported, supported]]) {
+    const options = optionsFor(keys);
+    assertEquals(
+      (await fetchKey(supportedId, Multikey, options)).key?.id?.href,
+      supportedId,
+    );
+    assertEquals((await fetchKey(unsupportedId, Multikey, options)).key, null);
+    assertEquals((await fetchKey(actorId, Multikey, options)).key, null);
+  }
+  assertEquals(
+    (await fetchKey(unsupportedId, Multikey, optionsFor([unsupported]))).key,
+    null,
+  );
+  assertEquals(
+    (await fetchKey(actorId, Multikey, optionsFor([supported]))).key?.id?.href,
+    supportedId,
+  );
+});
+
 test("fetchKey() rejects a key whose owner redirects to another actor", async () => {
   // Alice's actor id on victim.example redirects to Mallory's actor document
   // on evil.example, which lists Mallory's standalone key.  That key names

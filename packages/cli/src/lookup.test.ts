@@ -22,16 +22,14 @@ import {
   getLookupFailureHint,
   getPrivateUrlCandidate,
   getRecursiveTargetId,
-  isDocumentLoaderTimeoutError,
+  isDocumentLoaderTimeout,
   lookupCommand,
   RecursiveLookupError,
   runLookup,
   shouldPrintLookupFailureHint,
   shouldSuggestSuppressErrorsForLookupFailure,
-  TimeoutError,
   toDocumentLoaderTimeout,
   toPresentationOrder,
-  wrapDocumentLoaderWithTimeout,
   writeObjectToStream,
   writeSeparator,
 } from "./lookup.ts";
@@ -292,72 +290,51 @@ test("writeObjectToStream - rejects when stream emits write error", async () => 
   );
 });
 
-test("toDocumentLoaderTimeout - converts seconds to milliseconds", () => {
-  assert.equal(toDocumentLoaderTimeout(), undefined);
-  assert.equal(toDocumentLoaderTimeout(10), 10_000);
-  assert.equal(toDocumentLoaderTimeout(0.0015), 2);
-  // Zero keeps meaning to time out immediately:
-  assert.equal(toDocumentLoaderTimeout(0), 1);
-  // Too long timeouts are clamped to what timers accept:
-  assert.equal(toDocumentLoaderTimeout(1e12), 2_147_483_647);
+test("lookup converts an explicit timeout without capping it at the default", () => {
+  assert.strictEqual(toDocumentLoaderTimeout(), undefined);
+  assert.strictEqual(toDocumentLoaderTimeout(0), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(0.0001), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(15), 15_000);
+  assert.strictEqual(toDocumentLoaderTimeout(3_000_000), 2_147_483_647);
 });
 
-function createDocumentLoaderTimeoutError(): FetchError {
-  const error = new FetchError(
-    "https://example.com/",
-    "Timed out after 10 ms",
-  );
+test("lookup recognizes a document loader timeout", () => {
+  const error = new FetchError("https://example.com/");
+  assert.strictEqual(isDocumentLoaderTimeout(error), false);
   error.cause = new DOMException("Timed out", "TimeoutError");
-  return error;
-}
-
-test("isDocumentLoaderTimeoutError - recognizes document loader timeouts", () => {
-  assert.ok(isDocumentLoaderTimeoutError(createDocumentLoaderTimeoutError()));
-  assert.ok(
-    !isDocumentLoaderTimeoutError(new FetchError("https://example.com/")),
-  );
-  const httpError = new FetchError(
-    "https://example.com/",
-    "HTTP 504",
-    new Response(null, { status: 504 }),
-  );
-  httpError.cause = new DOMException("Timed out", "TimeoutError");
-  assert.ok(!isDocumentLoaderTimeoutError(httpError));
-  assert.ok(
-    !isDocumentLoaderTimeoutError(
-      new DOMException("Timed out", "TimeoutError"),
-    ),
-  );
+  assert.strictEqual(isDocumentLoaderTimeout(error), true);
+  assert.strictEqual(isDocumentLoaderTimeout(error.cause), false);
 });
 
-test("wrapDocumentLoaderWithTimeout - reports timeouts as TimeoutError", async () => {
-  const timeoutError = createDocumentLoaderTimeoutError();
-  const timingOut = wrapDocumentLoaderWithTimeout(
-    () => Promise.reject(timeoutError),
-    0.5,
+test("lookup recognizes wrapped loader timeouts without masking other errors", () => {
+  const timeout = new FetchError("https://example.com/");
+  timeout.cause = new DOMException("Timed out", "TimeoutError");
+  const wrapContextFailure = (cause: unknown) =>
+    Object.assign(new Error("Could not load context"), {
+      name: "jsonld.InvalidUrl",
+      details: { cause },
+    });
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      new Error("Could not prepare output", {
+        cause: wrapContextFailure(timeout),
+      }),
+    ),
+    true,
   );
-  await assert.rejects(timingOut("https://example.com/"), (error) => {
-    assert.ok(error instanceof TimeoutError);
-    assert.equal(error.message, "Request timed out after 0.5 seconds");
-    assert.equal(error.cause, timeoutError);
-    return true;
-  });
-  const timingOutByDefault = wrapDocumentLoaderWithTimeout(
-    () => Promise.reject(timeoutError),
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      wrapContextFailure(new SyntaxError("Invalid JSON")),
+    ),
+    false,
   );
-  await assert.rejects(timingOutByDefault("https://example.com/"), {
-    name: "TimeoutError",
-    message: "Request timed out after 10 seconds",
-  });
-  const otherError = new FetchError("https://example.com/", "HTTP 500");
-  const failing = wrapDocumentLoaderWithTimeout(
-    () => Promise.reject(otherError),
-    0.5,
+  assert.strictEqual(
+    isDocumentLoaderTimeout(wrapContextFailure(timeout.cause)),
+    false,
   );
-  await assert.rejects(failing("https://example.com/"), (error) => {
-    assert.equal(error, otherError);
-    return true;
-  });
+  const cycle = wrapContextFailure(undefined);
+  cycle.details.cause = cycle;
+  assert.strictEqual(isDocumentLoaderTimeout(cycle), false);
 });
 
 test("authorizedFetchOption - parses successfully without -a flag", () => {
@@ -1173,10 +1150,14 @@ test("runLookup - prints DNS guidance for a thrown recursive lookup failure", as
   await mkdir(testDir, { recursive: true });
   let stderr = "";
   const originalWrite = process.stderr.write;
-  process.stderr.write = (chunk: string | Uint8Array): boolean => {
+  process.stderr.write = ((
+    chunk: string | Uint8Array,
+    callback?: () => void,
+  ): boolean => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+    callback?.();
     return true;
-  };
+  }) as typeof process.stderr.write;
   try {
     const rootUrl = "https://lookup.test/root";
     const root = new Note({
@@ -1214,10 +1195,14 @@ test("runLookup - prints DNS guidance for a thrown recursive lookup failure", as
 test("runLookup - does not treat a DNS UrlError with a private-address message as private during traversal", async () => {
   let stderr = "";
   const originalWrite = process.stderr.write;
-  process.stderr.write = (chunk: string | Uint8Array): boolean => {
+  process.stderr.write = ((
+    chunk: string | Uint8Array,
+    callback?: () => void,
+  ): boolean => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+    callback?.();
     return true;
-  };
+  }) as typeof process.stderr.write;
   try {
     const exitCode = await runLookupAndCaptureExitCode(
       createLookupRunCommand({

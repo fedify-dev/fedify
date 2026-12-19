@@ -50,6 +50,7 @@ export function createLookupDiagnostics(
   documentLoader: DocumentLoader,
   contextLoader: DocumentLoader,
   verifierDocumentLoader?: DocumentLoader,
+  onFailure?: (failure: LookupFailure) => void,
 ) {
   let objectFailure: LookupFailure | undefined;
   let contextFailure: LookupFailure | undefined;
@@ -72,6 +73,7 @@ export function createLookupDiagnostics(
       const failure = { error, source };
       record(failure);
       verificationFailures?.push(failure);
+      onFailure?.(failure);
       throw error;
     }
   };
