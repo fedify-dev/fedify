@@ -1,3 +1,4 @@
+import { trace } from "@opentelemetry/api";
 import { deepStrictEqual, ok, throws } from "node:assert/strict";
 import { test } from "node:test";
 import type { DocumentLoader } from "../docloader.ts";
@@ -6,10 +7,13 @@ import { createScopedContextLoader } from "./jsonld-cache.ts";
 import {
   copyPortableProvenance,
   createSnapshotContextLoader,
+  dereferencePortableIri,
   getPortableGatewayCandidates,
   getReferrerGateways,
   isInPortableChain,
   isPortableIri,
+  type PortableDocumentBinding,
+  portableDocumentBinding,
   recordPortableReferrer,
   retargetPortableReferrer,
 } from "./portable-dereference.ts";
@@ -189,6 +193,37 @@ test("getReferrerGateways() takes gateways from the owner", () => {
     getReferrerGateways({ id: actor.id, gateways: [] }, page),
     undefined,
   );
+});
+
+test("portable dereferencing parses the document supplied by the verifier", async () => {
+  const id = parseIri("ap://did:key:z6Mkabc/objects/1");
+  const received = { "@id": id.href, label: "received" };
+  const authenticated = { "@id": id.href, label: "authenticated" };
+  const refuse: DocumentLoader = (url) =>
+    Promise.reject(new Error(`Unexpected document load: ${url}`));
+  const result = await dereferencePortableIri(id, {
+    documentLoader: refuse,
+    contextLoader: refuse,
+    tracerProvider: trace.getTracerProvider(),
+    response: { contextUrl: null, documentUrl: id.href, document: received },
+    verifyPortableObject(document, options) {
+      deepStrictEqual(document, received);
+      const binding = (
+        options as {
+          [portableDocumentBinding]?: PortableDocumentBinding;
+        }
+      )[portableDocumentBinding];
+      ok(binding);
+      deepStrictEqual(binding.baseUrl.href, id.href);
+      binding.document = authenticated;
+      return Promise.resolve({ verified: true });
+    },
+    parse(document) {
+      deepStrictEqual(document, authenticated);
+      return Promise.resolve({ id });
+    },
+  });
+  deepStrictEqual(result, { id });
 });
 
 test("createSnapshotContextLoader() does not nest released snapshots", async () => {

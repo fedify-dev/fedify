@@ -7,8 +7,8 @@ import {
 } from "@fedify/vocab-runtime/internal";
 import { assertEquals, assertRejects } from "@std/assert";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects } from "node:assert/strict";
-import { verifyRequest } from "../sig/http.ts";
+import { deepStrictEqual, ok, rejects, throws } from "node:assert/strict";
+import { type HttpMessageSignaturesSpec, verifyRequest } from "../sig/http.ts";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { rsaPrivateKey2 } from "../testing/keys.ts";
 import {
@@ -38,6 +38,156 @@ function publicPolicyHop(
 }
 
 const publicLookup = () => Promise.resolve([{ address: "8.8.8.8", family: 4 }]);
+
+test("getAuthenticatedDocumentLoader() validates timeouts", () => {
+  for (const timeout of [0, -1, NaN, Infinity, 2_147_483_648]) {
+    throws(
+      () => getAuthenticatedDocumentLoader(identity, { timeout }),
+      RangeError,
+    );
+  }
+});
+
+test("getAuthenticatedDocumentLoader() closes a hop during signature spec selection", async () => {
+  const url = "https://example.com/deadline";
+  const { promise: selecting, resolve: select } = Promise.withResolvers<void>();
+  const { promise: pending, resolve: resume } =
+    Promise.withResolvers<"rfc9421">();
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>();
+  let fetches = 0;
+  const loader = createAuthenticatedDocumentLoader(
+    identity,
+    {
+      timeout: 100,
+      specDeterminer: {
+        determineSpec() {
+          select();
+          return pending;
+        },
+        rememberSpec() {},
+      },
+    },
+    {
+      openHop: () =>
+        Promise.resolve({
+          url: new URL(url),
+          fetch() {
+            fetches++;
+            return Promise.resolve(Response.json({}));
+          },
+          close() {
+            close();
+            return Promise.resolve();
+          },
+        }),
+    },
+  );
+  const loading = loader(url);
+  try {
+    await selecting;
+    await rejects(
+      loading,
+      (error) =>
+        error instanceof FetchError &&
+        error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+    await closed;
+  } finally {
+    resume("rfc9421");
+  }
+  deepStrictEqual(fetches, 0);
+});
+
+test("authenticated loader retries return while a preference write is pending", async () => {
+  const url = "https://example.com/preference";
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const stalledRead = Promise.withResolvers<"rfc9421">();
+  const writes: string[] = [];
+  const attempts: boolean[] = [];
+  let stallRead = false;
+  let remembered: HttpMessageSignaturesSpec | undefined;
+  const specDeterminer = {
+    determineSpec() {
+      return stallRead ? stalledRead.promise : (remembered ?? "rfc9421");
+    },
+    async rememberSpec(_origin: string, spec: HttpMessageSignaturesSpec) {
+      writes.push(spec);
+      if (writes.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      remembered = spec;
+    },
+  };
+  const deps = {
+    openHop: () =>
+      Promise.resolve({
+        url: new URL(url),
+        fetch(request: Request) {
+          const modern = request.headers.has("Signature-Input");
+          attempts.push(modern);
+          return Promise.resolve(
+            attempts.length > 1 && modern
+              ? new Response(null, { status: 401 })
+              : Response.json({}),
+          );
+        },
+        close: () => Promise.resolve(),
+      }),
+  };
+  const load = createAuthenticatedDocumentLoader(
+    identity,
+    {
+      timeout: 1000,
+      specDeterminer,
+    },
+    deps,
+  );
+  const retry = createAuthenticatedDocumentLoader(
+    identity,
+    {
+      timeout: null,
+      specDeterminer,
+    },
+    deps,
+  );
+  const first = load(url);
+  try {
+    await Promise.race([started.promise, first]);
+    await rejects(
+      first,
+      (error) =>
+        error instanceof FetchError &&
+        error.cause instanceof DOMException &&
+        error.cause.name === "TimeoutError",
+    );
+    const signal = AbortSignal.timeout(1000);
+    deepStrictEqual((await retry(url, { signal })).document, {});
+    deepStrictEqual((await retry(url, { signal })).document, {});
+    // The third load starts with the stored choice despite a deferred value.
+    deepStrictEqual(attempts, [true, true, false, true, false]);
+    stallRead = true;
+    deepStrictEqual((await retry(url, { signal })).document, {});
+    deepStrictEqual(attempts, [true, true, false, true, false, false]);
+    deepStrictEqual(writes, ["rfc9421"]);
+    // A different writer saves a preference before the in-flight write fails.
+    remembered = "rfc9421";
+    release.reject(new Error("Preference write failed"));
+    await release.promise.catch(() => {});
+    await Promise.resolve();
+    deepStrictEqual(writes, ["rfc9421"]);
+    deepStrictEqual(remembered, "rfc9421");
+    stallRead = false;
+    deepStrictEqual((await retry(url, { signal })).document, {});
+    deepStrictEqual(writes, ["rfc9421", "draft-cavage-http-signatures-12"]);
+    deepStrictEqual(remembered, "draft-cavage-http-signatures-12");
+  } finally {
+    stalledRead.resolve("rfc9421");
+    release.resolve();
+  }
+});
 
 test("getAuthenticatedDocumentLoader()", async (t) => {
   fetchMock.spyGlobal();

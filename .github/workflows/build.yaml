@@ -28,6 +28,7 @@ on:
 
 jobs:
   npm-publish:
+    # npm Trusted Publishing requires a GitHub-hosted runner.
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -40,7 +41,7 @@ jobs:
         github-token: ${{ secrets.GITHUB_TOKEN }}
     - run: ls -la
     - name: Setup Node.js
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@v7
       with:
         node-version: lts/*
         registry-url: https://registry.npmjs.org
@@ -89,5 +90,5 @@ jobs:
             echo "ERROR: Failed to publish $PKG_NAME@$PKG_VERSION after 3 attempts"
             exit 1
           fi
-          rm -f *.log
+          rm -f -- *.log
         done

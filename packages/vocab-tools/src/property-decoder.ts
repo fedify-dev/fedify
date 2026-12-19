@@ -90,6 +90,7 @@ export function* generatePropertyDecoder(
   arrayVariable: string,
   moduleVarNames: ReadonlyMap<string, string>,
   cacheCheck?: string,
+  actorKeyProperty?: "assertionMethod" | "multibase",
 ): Iterable<string> {
   if (!isNonFunctionalProperty(property) || property.container !== "list") {
     yield `
@@ -171,7 +172,17 @@ export function* generatePropertyDecoder(
     }
     yield `)) throw new TypeError("Cannot decode a supplied raw property value.");`;
   }
-  yield `
+  if (actorKeyProperty === "assertionMethod") {
+    yield `
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };`;
+  }
+  yield actorKeyProperty === "multibase"
+    ? `
+      let decoded: CryptoKey;
+      try {
+        decoded = `
+    : `
       const decoded =
     `;
   const lenient =
@@ -181,7 +192,13 @@ export function* generatePropertyDecoder(
       yield checkedDecoderInput(property.range[0], types);
       yield " ? ";
     }
-    yield getDecoder(property.range[0], types, "v", "options", propertyBaseUrl);
+    yield getDecoder(
+      property.range[0],
+      types,
+      "v",
+      actorKeyProperty === "assertionMethod" ? "keyOptions" : "options",
+      propertyBaseUrl,
+    );
     if (lenient) yield " : undefined";
   } else {
     for (const typeUri of property.range) {
@@ -192,9 +209,29 @@ export function* generatePropertyDecoder(
     }
     yield "undefined";
   }
-  yield `
+  yield actorKeyProperty === "multibase"
+    ? ";"
+    : `
       ;
     `;
+  if (actorKeyProperty === "multibase") {
+    yield `
+      } catch (error) {
+        if (
+          isRawPropertyWrite(options) || actorKey == null ||
+          !(error instanceof UnsupportedMulticodecError)
+        ) throw error;
+        actorKey.unsupported = true;
+        continue;
+      }`;
+  }
+  if (actorKeyProperty === "assertionMethod") {
+    yield `
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }`;
+  }
   yield `
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");

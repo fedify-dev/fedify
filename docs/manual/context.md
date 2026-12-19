@@ -511,6 +511,22 @@ Sometimes a document loader needs to be authenticated to load a remote document
 which requires authorization, but a context loader mostly needs to be highly
 cached and doesn't require authorization.
 
+### Document loader timeout
+
+Since Fedify 2.0.37, a built-in document or context loader waits up to 10
+seconds per remote call.  The same deadline covers redirects, alternate
+documents, authenticated retries, and reading the response body.  Cache access
+and separate loader calls have their own timing.
+
+Pass the `timeout` option in milliseconds to `getDocumentLoader()` or
+`getAuthenticatedDocumentLoader()` to change the deadline.  Pass `null` to
+disable it.  A deadline raises a `FetchError` whose cause is a `DOMException`
+named `TimeoutError`.  A caller can also cancel with its own `AbortSignal`.
+
+Use [`documentLoaderTimeout`](./federation.md#documentloadertimeout) to
+configure the built-in loaders used by a federation.  Custom loaders manage
+their own deadlines.
+
 ### Response size limits
 
 Since Fedify 2.0.28, the built-in document loaders limit each remote JSON body

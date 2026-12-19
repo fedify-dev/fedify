@@ -1,4 +1,8 @@
 import {
+  markAuthenticatedContextLoader,
+  registerDocumentLoaderWrapper,
+} from "@fedify/vocab-runtime/internal/jsonld-cache";
+import {
   createInboxRequestSource,
   emptyProvenance,
   getOutboundProvenance,
@@ -126,7 +130,10 @@ import {
   type VerifyPortableObjectResult,
 } from "../sig/portable-collection.ts";
 import {
+  authenticatedContextLoader,
   getProofSigner,
+  mayHaveProofProperty,
+  withAuthenticatedProofs,
   hasProofLike,
   verifyObjectDetailed,
 } from "../sig/proof.ts";
@@ -795,6 +802,7 @@ export class FederationImpl<TContextData>
   fanoutQueue?: MessageQueue;
   taskQueue?: MessageQueue;
   startedQueues: Set<MessageQueue>;
+  readonly #failedQueueListeners = new Set<MessageQueue>();
   manuallyStartQueue: boolean;
   origin?: FederationOrigin;
   documentLoaderFactory: DocumentLoaderFactory;
@@ -1210,17 +1218,19 @@ export class FederationImpl<TContextData>
     return this.taskQueueResolution === "strict" ? undefined : this.outboxQueue;
   }
 
-  #listenQueue(
+  async #listenQueue(
     queue: MessageQueue,
     ctxData: TContextData,
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      return queue.listen((msg) => this.processQueuedTask(ctxData, msg), {
+      await queue.listen((msg) => this.processQueuedTask(ctxData, msg), {
         signal,
       });
     } catch (error) {
-      return Promise.reject(error);
+      this.startedQueues.delete(queue);
+      this.#failedQueueListeners.add(queue);
+      throw error;
     }
   }
 
@@ -1228,6 +1238,7 @@ export class FederationImpl<TContextData>
     ctxData: TContextData,
     signal?: AbortSignal,
     queue?: keyof FederationQueueOptions,
+    automatic = false,
   ): Promise<void> {
     // Tasks fall back to the outbox queue and may add per-task queues; the
     // identity Set then starts each instance once even when roles share one.
@@ -1252,7 +1263,11 @@ export class FederationImpl<TContextData>
     const promises: Promise<void>[] = [];
     for (const [role, target] of targets) {
       if (target == null || !(queue == null || queue === role)) continue;
-      if (this.startedQueues.has(target)) continue;
+      if (
+        this.startedQueues.has(target) ||
+        (automatic && this.#failedQueueListeners.has(target))
+      )
+        continue;
       this.startedQueues.add(target);
       logger.debug("Starting a {role} queue worker.", { role });
       promises.push(this.#listenQueue(target, ctxData, signal));
@@ -1263,14 +1278,16 @@ export class FederationImpl<TContextData>
   #queueStartupFailureReported = false;
 
   _startQueueAutomatically(ctxData: TContextData): void {
-    this._startQueueInternal(ctxData).catch((error) => {
-      if (this.#queueStartupFailureReported) return;
-      this.#queueStartupFailureReported = true;
-      getLogger(["fedify", "federation", "queue"]).warn(
-        "Failed to start queue workers automatically: {error}",
-        { error },
-      );
-    });
+    this._startQueueInternal(ctxData, undefined, undefined, true).catch(
+      (error) => {
+        if (this.#queueStartupFailureReported) return;
+        this.#queueStartupFailureReported = true;
+        getLogger(["fedify", "federation", "queue"]).warn(
+          "Failed to start queue workers automatically: {error}",
+          { error },
+        );
+      },
+    );
   }
 
   async processQueuedTask(
@@ -3039,13 +3056,38 @@ export class FederationImpl<TContextData>
           parseInput = restored.document;
           parseContextLoader = restored.loader;
           try {
-            activity = await Activity.fromJsonLd(restored.document, {
+            const authenticated =
+              view!.source === "authenticatedDocument"
+                ? message.authenticatedDocument
+                : undefined;
+            if (
+              view!.source === "authenticatedDocument" &&
+              !authenticated?.proofs?.length
+            ) {
+              throw new TypeError("Missing authenticated inbox proofs.");
+            }
+            const parseContext = {
               ...context,
-              contextLoader: replayLoader.loader,
+              contextLoader:
+                authenticated == null
+                  ? replayLoader.loader
+                  : markAuthenticatedContextLoader((url, options) =>
+                      replayLoader.loader(url, options),
+                    ),
               ...(restored.baseUrl == null
                 ? {}
                 : { baseUrl: restored.baseUrl }),
-            });
+            };
+            activity = await Activity.fromJsonLd(
+              restored.document,
+              parseContext,
+            );
+            if (authenticated != null)
+              activity = await withAuthenticatedProofs(
+                activity,
+                authenticated.proofs,
+                parseContext,
+              );
           } catch (error) {
             if (isPermanentInboxParseError(error)) {
               await reportInboxError(error);
@@ -3075,7 +3117,46 @@ export class FederationImpl<TContextData>
         try {
           // Messages without a verified view, e.g., those queued by older
           // versions of Fedify, are parsed as they used to be:
-          if (activity == null) {
+          if (activity == null && "authenticatedDocument" in message) {
+            const authenticated = message.authenticatedDocument;
+            if (authenticated == null || authenticated.proofs.length === 0) {
+              throw new TypeError("Missing authenticated inbox activity.");
+            }
+            const { document, contexts, baseUrl, proofs } = authenticated;
+            parseInput = document;
+            let replayContextLoader: typeof context.contextLoader | undefined =
+              authenticatedContextLoader(contexts);
+            parseContextLoader = replayContextLoader;
+            const contextState = {
+              base: context.contextLoader,
+              released: false,
+            };
+            const parseContext = {
+              ...context,
+              ...(baseUrl == null ? {} : { baseUrl: new URL(baseUrl) }),
+              contextLoader: markAuthenticatedContextLoader((url, options) =>
+                (replayContextLoader ?? context.contextLoader)(url, options),
+              ),
+            };
+            registerDocumentLoaderWrapper(
+              parseContext.contextLoader,
+              contextState,
+            );
+            try {
+              const verifiedActivity = await Activity.fromJsonLd(
+                document,
+                parseContext,
+              );
+              activity = await withAuthenticatedProofs(
+                verifiedActivity,
+                proofs,
+                parseContext,
+              );
+            } finally {
+              replayContextLoader = undefined;
+              contextState.released = true;
+            }
+          } else if (activity == null) {
             const hasSignatureField = hasSignatureLike(message.activity);
             const shouldParseFromNormalizedSignedPayload =
               message.ldSignatureVerified === true ||
@@ -3121,6 +3202,35 @@ export class FederationImpl<TContextData>
                 ? detachSignature(message.activity)
                 : message.activity;
             activity = await Activity.fromJsonLd(parseInput, parseContext);
+            if (
+              !this.skipSignatureVerification &&
+              !message.independentlyAuthenticated &&
+              !(
+                message.ldSignatureVerified === true &&
+                !hasPortableActor(activity) &&
+                !isPortableId(activity.id ?? "")
+              ) &&
+              (hasProofLike(message.activity) ||
+                activity.proofIds.length > 0 ||
+                (await mayHaveProofProperty(parseInput, parseContextLoader)))
+            ) {
+              // Keep legacy work apart from messages eligible for dispatch.
+              // Redelivery stores the same message under the same key.
+              await this.kv.set(
+                [
+                  ...this.kvPrefixes.activityIdempotence,
+                  "unverified-oip",
+                  message.id,
+                ],
+                message,
+              );
+              logger.warn(
+                "Held queued activity with no authenticated proof document.",
+                { activityId: activity.id?.href, messageId: message.id },
+              );
+              listenerSpan.end();
+              return;
+            }
           }
           activityType = getTypeId(activity).href;
           span.setAttribute("activitypub.activity.type", activityType);
@@ -6965,6 +7075,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     let documentSigners: InboxPrincipal[] = [];
     let originAuthenticated: InboxPrincipal[] = [];
     let viewSource: VerifiedActivityViewSource;
+    let normalizedActivity: unknown;
     let fetchedView:
       | Awaited<ReturnType<typeof buildVerifiedActivityView>>
       | undefined;
@@ -7020,8 +7131,13 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
               createContextSnapshot(accepted.contextLoader),
               {
                 policy: "standard",
-                source: "activity",
-                document: detachSignature(accepted.document),
+                source:
+                  accepted.authenticatedDocument == null
+                    ? "activity"
+                    : "normalizedActivity",
+                document: detachSignature(
+                  accepted.authenticatedDocument ?? accepted.document,
+                ),
                 baseUrl: accepted.baseUrl,
               },
             );
@@ -7081,10 +7197,11 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       activity = fetched;
       json = candidate.document;
       fetchedView = candidateView;
+      normalizedActivity = candidate.authenticatedDocument;
       viewSource = {
         policy: "standard",
-        source: "activity",
-        document: detachSignature(candidate.document),
+        source: normalizedActivity == null ? "activity" : "normalizedActivity",
+        document: detachSignature(normalizedActivity ?? candidate.document),
         baseUrl: candidate.baseUrl,
       };
       if (isPortableId(fetched.id)) {
@@ -7116,8 +7233,11 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       documentSigners = verified.signers.map(toProofPrincipal);
       viewSource = {
         policy: "standard",
-        source: "activity",
-        document,
+        source:
+          verified.authenticatedDocument == null
+            ? "activity"
+            : "authenticatedDocument",
+        document: verified.authenticatedDocument?.document ?? document,
         baseUrl: null,
       };
     }
@@ -7146,6 +7266,12 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       // the worker does not mistake a preserved signature field for verified
       // LDS replay.
       ldSignatureVerified: false,
+      normalizedActivity,
+      authenticatedDocument:
+        verified.status === "verified"
+          ? verified.authenticatedDocument
+          : undefined,
+      independentlyAuthenticated: viewSource.source !== "authenticatedDocument",
       authentication: createAuthenticationEvidence({
         verified: true,
         requestSigners: [],

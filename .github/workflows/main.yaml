@@ -20,13 +20,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [blacksmith-8vcpu-ubuntu-2604, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: jdx/mise-action@v5
       with:
         version: 2026.11.6
@@ -47,7 +47,7 @@ jobs:
         }
 
   test-deno:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-32vcpu-ubuntu-2604
     permissions:
       contents: read
       issues: read
@@ -106,7 +106,7 @@ jobs:
       POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
       REDIS_URL: redis://localhost:6379
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - name: Enable RabbitMQ consistent hash exchange plugin
       run: docker exec ${{ job.services.rabbitmq.id }} rabbitmq-plugins enable rabbitmq_consistent_hash_exchange
@@ -123,12 +123,12 @@ jobs:
     - uses: dorny/test-reporter@v3
       if: success() || failure()
       with:
-        name: "Test Results (${{ matrix.os }})"
+        name: "Deno Test Results (${{ runner.os }})"
         path: .test-report.xml
         reporter: jest-junit
       continue-on-error: true
     - if: '!cancelled()'
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: .test-report.xml
@@ -136,14 +136,14 @@ jobs:
       continue-on-error: true
     - run: deno coverage --lcov .cov > .cov.lcov
       continue-on-error: true
-    - uses: codecov/codecov-action@v6
+    - uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: .cov.lcov
       continue-on-error: true
 
   test-node:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       rabbitmq:
         image: rabbitmq
@@ -198,7 +198,7 @@ jobs:
       POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
       REDIS_URL: redis://localhost:6379
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - name: Enable RabbitMQ consistent hash exchange plugin
       run: docker exec ${{ job.services.rabbitmq.id }} rabbitmq-plugins enable rabbitmq_consistent_hash_exchange
@@ -207,7 +207,7 @@ jobs:
         AMQP_ORDERING_TEST: "true"
 
   test-bun:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       rabbitmq:
         image: rabbitmq
@@ -262,7 +262,7 @@ jobs:
       POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
       REDIS_URL: redis://localhost:6379
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - name: Enable RabbitMQ consistent hash exchange plugin
       run: docker exec ${{ job.services.rabbitmq.id }} rabbitmq-plugins enable rabbitmq_consistent_hash_exchange
@@ -272,7 +272,7 @@ jobs:
 
   test-mariadb-kv:
     name: MariaDB KV (${{ matrix.runtime }})
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
@@ -294,7 +294,7 @@ jobs:
       MISE_DISABLE_TOOLS: ${{ matrix.runtime != 'deno' && 'deno' || '' }}
       MYSQL_URL: mysql://root:mariadb@127.0.0.1:3306/fedify
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - name: Test MariaDB KV on Node.js
       if: matrix.runtime == 'node'
@@ -310,7 +310,7 @@ jobs:
       run: mise run --skip-deps test:deno packages/mysql/src/kv.test.ts packages/mysql/src/atomic-kv.test.ts
 
   test-redis-atomic:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
@@ -342,7 +342,7 @@ jobs:
       REDIS_ATOMIC_CLUSTER_ADMIN_NODES: 127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002
       REDIS_ATOMIC_MIGRATION_NODES: 127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - name: Start a dedicated three-primary Redis Cluster
       env:
@@ -377,29 +377,29 @@ jobs:
     - run: mise run test-each redis
 
   test-cfworkers:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: mise run test:tooling:no-deno -- --workers
 
   test-temporal-polyfill:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: mise run --skip-deps test:temporal-polyfill
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         # '0' as a string: the number 0 is falsy in expressions
         fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
@@ -415,13 +415,13 @@ jobs:
         --pr "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA"
 
   release-test:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: read
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: '[[ "$(jq -r .version deno.json)" = "$(jq -r .version package.json)" ]]'
       working-directory: ${{ github.workspace }}/packages/fedify/
@@ -429,16 +429,27 @@ jobs:
     - run: pnpm publish --recursive --dry-run --no-git-checks --ignore-scripts
 
   release-test-jsr:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       id-token: write
       contents: read
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: mise run codegen
     - run: deno publish --dry-run --allow-slow-types
     - run: mise run test:package-files:jsr
+
+  test-npm-declarations:
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: ./.github/actions/setup-mise
+    - run: mise run test:declarations:pack
 
   # ===========================================================================
   # PR-only jobs: Validate CLI and docs build
@@ -447,9 +458,9 @@ jobs:
   build-cli-pr:
     if: github.event_name == 'pull_request'
     needs: [release-test, release-test-jsr]
-    runs-on: namespace-profile-linux-amd64-32gb
+    runs-on: blacksmith-16vcpu-ubuntu-2604
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - run: mise run codegen
     - run: deno task pack
@@ -466,11 +477,11 @@ jobs:
   build-docs-pr:
     if: github.event_name == 'pull_request'
     needs: [release-test]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - uses: ./.github/actions/cache-docs
     - run: pnpm run build
@@ -488,14 +499,14 @@ jobs:
 
   determine-version:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
       short_version: ${{ steps.version.outputs.short_version }}
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - id: version
       uses: ./.github/actions/determine-version
@@ -513,9 +524,9 @@ jobs:
   build-cli:
     if: github.event_name == 'push'
     needs: [bootstrap, test-deno, test-node, test-bun, test-mariadb-kv, test-redis-atomic, test-cfworkers, test-temporal-polyfill, lint, release-test, release-test-jsr, determine-version]
-    runs-on: namespace-profile-linux-amd64-32gb
+    runs-on: blacksmith-16vcpu-ubuntu-2604
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - uses: ./.github/actions/determine-version
     - run: mise run codegen
@@ -533,11 +544,11 @@ jobs:
   build-packages:
     if: github.event_name == 'push'
     needs: [bootstrap, test-deno, test-node, test-bun, test-mariadb-kv, test-redis-atomic, test-cfworkers, test-temporal-polyfill, lint, release-test, release-test-jsr, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       MISE_DISABLE_TOOLS: deno
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - uses: ./.github/actions/determine-version
     - run: sudo npm install -g npm@latest && npm --version
@@ -559,13 +570,13 @@ jobs:
   publish-jsr:
     if: github.event_name == 'push'
     needs: [bootstrap, test-deno, test-node, test-bun, test-mariadb-kv, test-redis-atomic, test-cfworkers, test-temporal-polyfill, lint, release-test, release-test-jsr, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 60
     permissions:
       id-token: write
       contents: read
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - uses: ./.github/actions/determine-version
     - run: |
@@ -591,23 +602,30 @@ jobs:
   # ===========================================================================
 
   create-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build-cli, build-packages, publish-jsr]
-    runs-on: ubuntu-latest
+    # Publish the CLI and notes even if the npm declaration check fails.
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.build-cli.result == 'success' &&
+      needs.build-packages.result == 'success' &&
+      needs.publish-jsr.result == 'success'
+    needs: [build-cli, build-packages, publish-jsr, test-npm-declarations]
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       contents: write
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: actions/download-artifact@v8
       with:
         name: cli
         path: cli-artifacts/
     - uses: actions/download-artifact@v8
+      if: needs.test-npm-declarations.result == 'success'
       with:
         name: npm-packages
         path: npm-artifacts/
     - id: extract-changelog
-      uses: dahlia/submark@5a5ff0a58382fb812616a5801402f5aef00f90ce
+      uses: dahlia/submark@cb44ec4506dbbcebb93e78b9b080ef4aa54a42e3 # 0.4.0
       with:
         input-file: CHANGES.md
         heading-level: 2
@@ -622,7 +640,7 @@ jobs:
         body_path: ${{ steps.extract-changelog.outputs.output-file }}
         name: Fedify ${{ github.ref_name }}
         files: |
-          npm-artifacts/fedify-*.tgz
+          ${{ needs.test-npm-declarations.result == 'success' && 'npm-artifacts/fedify-*.tgz' || '' }}
           cli-artifacts/fedify-cli-*.tar.xz
           cli-artifacts/fedify-cli-*.zip
         generate_release_notes: false
@@ -638,8 +656,8 @@ jobs:
   # as the entry point and validates against it.
   publish-npm:
     if: github.event_name == 'push'
-    needs: [build-packages]
-    runs-on: ubuntu-latest
+    needs: [build-packages, test-npm-declarations]
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       actions: write
     steps:
@@ -670,7 +688,7 @@ jobs:
   publish-docs:
     if: github.event_name == 'push'
     needs: [publish-jsr, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     permissions:
       id-token: write
       pages: write
@@ -678,12 +696,11 @@ jobs:
       statuses: write
     env:
       MISE_DISABLE_TOOLS: deno
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: ./.github/actions/setup-mise
     - uses: ./.github/actions/cache-docs
     - run: |
@@ -715,7 +732,7 @@ jobs:
       if: github.ref_type == 'tag'
       uses: actions/deploy-pages@v5
     - if: github.ref == 'refs/heads/main'
-      uses: cloudflare/wrangler-action@v3
+      uses: cloudflare/wrangler-action@v4
       with:
         apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

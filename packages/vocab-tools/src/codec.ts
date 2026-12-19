@@ -1,7 +1,7 @@
 import { generatePropertyDecoder } from "./property-decoder.ts";
 import metadata from "../deno.json" with { type: "json" };
 import { generateField, getFieldName } from "./field.ts";
-import type { TypeSchema } from "./schema.ts";
+import type { PropertySchema, TypeSchema } from "./schema.ts";
 import { isNonFunctionalProperty } from "./schema.ts";
 import {
   generateExpandedPropertyElement,
@@ -15,6 +15,42 @@ import {
   getSubtypes,
   isCompactableType,
 } from "./type.ts";
+
+const multikeyUri = "https://w3id.org/security#Multikey";
+const standardActorUris = new Set(
+  ["Application", "Group", "Organization", "Person", "Service"].map(
+    (name) => "https://www.w3.org/ns/activitystreams#" + name,
+  ),
+);
+
+export function isActorAssertionMethod(
+  typeUri: string,
+  property: PropertySchema,
+) {
+  return (
+    standardActorUris.has(typeUri) &&
+    property.uri === "https://w3id.org/security#assertionMethod" &&
+    property.range.length === 1 &&
+    property.range[0] === multikeyUri
+  );
+}
+
+function isMultibasePublicKey(property: PropertySchema) {
+  return (
+    property.uri === "https://w3id.org/security#publicKeyMultibase" &&
+    property.range.length === 1 &&
+    property.range[0] === "fedify:multibaseKey"
+  );
+}
+
+export function hasActorAssertionMethods(types: Record<string, TypeSchema>) {
+  return (
+    types[multikeyUri]?.properties.some(isMultibasePublicKey) === true &&
+    Object.entries(types).some(([uri, type]) =>
+      type.properties.some((property) => isActorAssertionMethod(uri, property)),
+    )
+  );
+}
 
 export async function* generateEncoder(
   typeUri: string,
@@ -364,8 +400,10 @@ export async function* generateDecoder(
   typeUri: string,
   types: Record<string, TypeSchema>,
   moduleVarNames: ReadonlyMap<string, string>,
+  decodeActorKeys: boolean,
 ): AsyncIterable<string> {
   const type = types[typeUri];
+  const decodeMultikey = decodeActorKeys && typeUri === multikeyUri;
   yield `
   static readonly #knownRawPropertyIris: ReadonlySet<string> = new Set(${JSON.stringify(
     getKnownPropertyIris(typeUri, types),
@@ -434,7 +472,16 @@ export async function* generateDecoder(
       verifyPortableObject?: PortableObjectVerifier,
       baseUrl?: URL,
     } = {},
-  ): Promise<${type.name}> {
+  ): Promise<${type.name}> {`;
+  if (decodeMultikey) {
+    yield `
+    // Only a direct inline actor key may omit unsupported key material.
+    // Consume the option before passing any options to nested decoders.
+    const { [actorKeyDecoding]: actorKey, ...remainingOptions } = options as
+      typeof options & { [actorKeyDecoding]?: { unsupported: boolean } };
+    options = remainingOptions;`;
+  }
+  yield `
     if (typeof json === "undefined") {
       throw new TypeError("Invalid JSON-LD: undefined.");
     }
@@ -576,6 +623,9 @@ export async function* generateDecoder(
     let shouldCacheJsonLd = instance._shouldCacheJsonLd;
   `;
   for (const property of type.properties) {
+    const decodeAssertionMethod =
+      decodeActorKeys && isActorAssertionMethod(typeUri, property);
+    const decodeKeyMaterial = decodeMultikey && isMultibasePublicKey(property);
     yield `if (!isRawPropertyWrite(options) ||
       getRawPropertyDescriptor(instance, ${JSON.stringify(property.uri)}) ===
         rawPropertyDescriptors.get(${type.name}.prototype)?.get(${JSON.stringify(property.uri)})) {`;
@@ -608,6 +658,11 @@ export async function* generateDecoder(
       arrayVariable,
       moduleVarNames,
       "this._shouldCacheDecodedJsonLd(decoded)",
+      decodeAssertionMethod
+        ? "assertionMethod"
+        : decodeKeyMaterial
+          ? "multibase"
+          : undefined,
     );
     yield `
     instance.${await getFieldName(property.uri)} = ${variable};

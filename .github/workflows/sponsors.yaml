@@ -8,7 +8,7 @@ jobs:
   update-sponsors:
     ## Only run on the upstream repository.
     if: github.repository == 'fedify-dev/fedify'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       contents: write
       pull-requests: write
@@ -35,7 +35,7 @@ jobs:
           git add packages/fedify/README.md SPONSORS.md
           git commit -m "Update sponsors" || true
         fi
-    - uses: ad-m/github-push-action@master
+    - uses: ad-m/github-push-action@v1
       with:
         ssh: true
         branch: main

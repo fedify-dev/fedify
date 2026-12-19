@@ -9,6 +9,25 @@ import {
   parseIri,
 } from "../url.ts";
 
+const authenticatedContextLoaders = new WeakSet<DocumentLoader>();
+
+/** Marks an operation-local loader used to parse an authenticated document. @internal */
+export function markAuthenticatedContextLoader(
+  contextLoader: DocumentLoader,
+): DocumentLoader {
+  authenticatedContextLoaders.add(contextLoader);
+  return contextLoader;
+}
+
+/** Whether cached embedded values already use authenticated contexts. @internal */
+export function usesAuthenticatedContextLoader(
+  contextLoader: DocumentLoader | undefined,
+): boolean {
+  return (
+    contextLoader != null && authenticatedContextLoaders.has(contextLoader)
+  );
+}
+
 /**
  * Reads expanded gateways, including an unmapped term on portable actors.
  * The original values and their order are preserved for URL validation by

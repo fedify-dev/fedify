@@ -176,3 +176,31 @@ unknown.  Use application versions for ABA detection and receipts for external
 effects.
 
 [`jsonb` equality]: https://www.postgresql.org/docs/18/datatype-json.html
+
+
+Upgrading PostgreSQL queues
+---------------------------
+
+Stop all consumers sharing a queue table before upgrading.  Fedify adds the
+queue state columns during automatic initialization.  For `initialized: true`,
+have the table owner add nullable `lease_token uuid`,
+`lease_until timestamp with time zone`, and `failed_attempts integer`
+columns without defaults before restarting the workers.  Workers need
+`SELECT` and `UPDATE` on these columns in addition to existing queue
+permissions.  Before adding the queue state columns, restrict each
+producer-only role to column-level `INSERT` on `message`, `delay`, and
+`ordering_key`.  Verify that these roles have no table-level `INSERT` or
+`UPDATE`, including through inherited roles or `PUBLIC`.  The changelog
+also provides SQL for building the readiness and live-lease indexes
+concurrently on manually managed tables.
+
+After ten recorded handler failures, Fedify retains the job and logs its ID
+and table name.  Automatic retries for that job stop.  The [Fedify changelog]
+includes migration SQL, verification steps, instructions for resuming a
+parked job, and a rollback procedure.  Upgrade *@fedify/fedify* and
+*@fedify/postgres* together when using `ParallelMessageQueue` and pass the
+`PostgresMessageQueue` directly to it.  Place custom decorators outside the
+resulting parallel queue.  If a decorator wraps a handler, have it return the
+handler's result.
+
+[Fedify changelog]: https://fedify.dev/changelog

@@ -24,6 +24,6 @@
   },
   "tasks": {
     "check": "deno check src/*.ts",
-    "test": "deno test --allow-net --allow-env"
+    "test": "deno test --allow-net --allow-env --allow-run=deno"
   }
 }

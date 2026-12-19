@@ -9,6 +9,7 @@ import type { DocumentLoader, RemoteDocument } from "../docloader.ts";
 import jsonld from "../jsonld.ts";
 import {
   createScopedContextLoader,
+  markAuthenticatedContextLoader,
   registerDocumentLoaderWrapper,
   unwrapReleasedDocumentLoader,
 } from "./jsonld-cache.ts";
@@ -29,6 +30,17 @@ import {
 } from "../url.ts";
 
 const logger = getLogger(["fedify", "vocab", "gateway"]);
+
+/** Shares the parse input with Fedify's built-in proof verifier. @internal */
+export const portableDocumentBinding: unique symbol = Symbol.for(
+  "@fedify/vocab-runtime/portableDocumentBinding",
+);
+
+/** One handoff per dereference attempt. @internal */
+export interface PortableDocumentBinding {
+  readonly baseUrl: URL;
+  document?: Record<string, unknown>;
+}
 
 /**
  * The maximum number of `@gateway` location hints to try for one reference.
@@ -745,6 +757,8 @@ export interface DereferencePortableIriOptions<T> {
 export interface DereferenceCandidate<T> {
   /** The document as it was retrieved. */
   readonly document: unknown;
+  /** The authenticated document used for parsing, when available. */
+  readonly authenticatedDocument?: unknown;
   /** The URL the document was finally retrieved from. */
   readonly documentUrl: string;
   /** The `baseUrl` option the document was parsed with. */
@@ -981,8 +995,10 @@ export async function dereferencePortableIri<T extends { id: URL | null }>(
           documentUrl = undefined;
         }
         let result: PortableObjectVerification;
+        const binding: PortableDocumentBinding = { baseUrl: url };
         try {
-          result = await verify(document, {
+          const verificationOptions = {
+            [portableDocumentBinding]: binding,
             documentLoader: scopedDocument.loader,
             contextLoader,
             tracerProvider: options.tracerProvider,
@@ -990,7 +1006,8 @@ export async function dereferencePortableIri<T extends { id: URL | null }>(
             ...(explicitGateways == null ? {} : { gateways: explicitGateways }),
             ...(gatewayHints == null ? {} : { gatewayHints }),
             ...(referrer == null ? {} : { referrer }),
-          });
+          };
+          result = await verify(document, verificationOptions);
         } catch (error) {
           throw new PortableObjectRejection(
             "the proof verifier failed: {error}",
@@ -1003,10 +1020,28 @@ export async function dereferencePortableIri<T extends { id: URL | null }>(
             { result },
           );
         }
+        const verifiedDocument = binding.document;
+        let parseContextLoader = contextLoader;
+        if (verifiedDocument != null) {
+          await checkPortableObjectId(
+            verifiedDocument,
+            expectedId,
+            contextLoader,
+          );
+          // Gateway attempts share the verification snapshot, but the
+          // authenticated parse marker belongs only to this attempt.
+          parseContextLoader = markAuthenticatedContextLoader((url, options) =>
+            contextLoader(url, options),
+          );
+          registerDocumentLoaderWrapper(parseContextLoader, {
+            base: contextLoader,
+            released: true,
+          });
+        }
         let object: T;
         try {
-          object = await options.parse(document, {
-            contextLoader,
+          object = await options.parse(verifiedDocument ?? document, {
+            contextLoader: parseContextLoader,
             baseUrl: url,
           });
         } catch (error) {
@@ -1017,9 +1052,12 @@ export async function dereferencePortableIri<T extends { id: URL | null }>(
         if (
           !(await acceptCandidate(options.observer, {
             document,
+            ...(verifiedDocument == null
+              ? {}
+              : { authenticatedDocument: verifiedDocument }),
             documentUrl: remoteDocument.documentUrl,
             baseUrl: url,
-            contextLoader,
+            contextLoader: parseContextLoader,
             object,
           }))
         ) {

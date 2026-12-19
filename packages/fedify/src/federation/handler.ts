@@ -83,6 +83,7 @@ import {
   warnCompatibleId,
 } from "./compatible-id-warning.ts";
 import {
+  type AuthenticatedObjectDocument,
   InvalidPortableObjectIdError,
   type ProofSigner,
   verifyObject,
@@ -2190,6 +2191,7 @@ async function handleInboxInternal<TContextData>(
   let documentSigners: InboxPrincipal[] = [];
   let requestSigners: InboxPrincipal[] = [];
   let viewSource: VerifiedActivityViewSource | undefined;
+  let authenticatedDocument: AuthenticatedObjectDocument | undefined;
   const rawViewSource: VerifiedActivityViewSource = {
     policy: "standard",
     source: "activity",
@@ -2380,7 +2382,15 @@ async function handleInboxInternal<TContextData>(
       } else {
         activity = proofResult.object;
         documentSigners = toProofPrincipals(proofResult.signers);
-        viewSource = rawViewSource;
+        authenticatedDocument = proofResult.authenticatedDocument;
+        viewSource =
+          authenticatedDocument == null
+            ? rawViewSource
+            : {
+                ...rawViewSource,
+                source: "authenticatedDocument",
+                document: authenticatedDocument.document,
+              };
       }
     } else if (proofResult.status === "unavailable") {
       let parsed: Activity | null = null;
@@ -3056,6 +3066,8 @@ async function handleInboxInternal<TContextData>(
       expandedActivity: deepFreeze(view.expanded),
       baseUrl: null,
     }),
+    authenticatedDocument,
+    independentlyAuthenticated: authenticatedDocument == null,
     verifiedView: view.view,
     replayable: view.replayable,
     actorless,
@@ -4390,7 +4402,11 @@ async function verifyPortableActivityId(
     ReturnType<typeof verifyPortableObjectProofWithRoot>
   >;
   try {
-    verification = await verifyPortableObjectProofWithRoot(jsonLd, options);
+    verification = await verifyPortableObjectProofWithRoot(
+      jsonLd,
+      options,
+      true,
+    );
   } catch (error) {
     if (error instanceof InvalidPortableObjectIdError) {
       return { type: "invalidObjectId" };

@@ -460,12 +460,13 @@ export interface SerializedVerifiedActivityView {
   /** The context loader policy the activity was parsed with. */
   readonly policy: EffectiveContextLoaderPolicy;
   /**
-   * Which document the activity was parsed from, with its Linked Data
-   * Signature detached: the `activity` of the message, i.e., the payload as
-   * received, or its `normalizedActivity`, i.e., the payload compacted for
-   * Linked Data Signatures.
+   * Which message field supplied the parsed activity: the original
+   * `activity`, the payload compacted for Linked Data Signatures
+   * (`normalizedActivity`), or the payload covered by Object Integrity
+   * Proofs (`authenticatedDocument`). Linked Data Signatures are detached
+   * before parsing.
    */
-  readonly source: "activity" | "normalizedActivity";
+  readonly source: "activity" | "normalizedActivity" | "authenticatedDocument";
   /** The `baseUrl` option the activity was parsed with. */
   readonly baseUrl: string | null;
   /** The context responses the interpretation used. */
@@ -480,7 +481,7 @@ export interface SerializedVerifiedActivityView {
  */
 export interface VerifiedActivityViewSource {
   readonly policy: EffectiveContextLoaderPolicy;
-  readonly source: "activity" | "normalizedActivity";
+  readonly source: "activity" | "normalizedActivity" | "authenticatedDocument";
   /** The document the activity was parsed from. */
   readonly document: unknown;
   readonly baseUrl: URL | null;
@@ -617,7 +618,9 @@ export function parseSerializedVerifiedActivityView(
   if (
     view.version !== 1 ||
     (view.policy !== "standard" && view.policy !== "normalization") ||
-    (view.source !== "activity" && view.source !== "normalizedActivity") ||
+    (view.source !== "activity" &&
+      view.source !== "normalizedActivity" &&
+      view.source !== "authenticatedDocument") ||
     (view.baseUrl !== null &&
       (typeof view.baseUrl !== "string" || !URL.canParse(view.baseUrl))) ||
     !Array.isArray(view.contexts) ||
@@ -655,6 +658,7 @@ export async function restoreVerifiedActivityView(
   message: {
     readonly activity: unknown;
     readonly normalizedActivity?: unknown;
+    readonly authenticatedDocument?: { readonly document: unknown };
   },
 ): Promise<RestoredVerifiedActivityView> {
   const entries = await deserializeContextSnapshot(view.contexts);
@@ -668,9 +672,20 @@ export async function restoreVerifiedActivityView(
       "the normalized activity is missing",
     );
   }
-  const document = detachSignature(
-    view.source === "activity" ? message.activity : message.normalizedActivity,
-  );
+  const document =
+    view.source === "authenticatedDocument"
+      ? message.authenticatedDocument?.document
+      : detachSignature(
+          view.source === "activity"
+            ? message.activity
+            : message.normalizedActivity,
+        );
+  if (view.source === "authenticatedDocument" && document == null) {
+    throw new ContextSnapshotMissError(
+      "(authenticatedDocument)",
+      "the authenticated activity is missing",
+    );
+  }
   const expanded = await expandDocument(document, loader);
   if ((await digestExpandedDocument(expanded)) !== view.expandedDigest) {
     throw new ContextSnapshotMissError(

@@ -192,24 +192,8 @@ export interface KnownDeclarationProblem {
  * An entry that no longer matches a diagnostic fails the check, so remove it
  * along with the fix.
  */
-export const KNOWN_DECLARATION_PROBLEMS: readonly KnownDeclarationProblem[] = [
-  {
-    file: "packages/fedify/dist/runtime/mod.d.cts",
-    code: "TS2304",
-    message: /Cannot find name '__(?:reExport|exportAll)'/,
-    reason:
-      "The CommonJS declarations of @fedify/fedify/runtime export " +
-      "rolldown's runtime helpers, which they do not declare.",
-  },
-  {
-    file: "packages/vocab-runtime/dist/jsonld.d.*ts",
-    code: "TS7016",
-    message: /declaration file for module 'jsonld'/,
-    reason:
-      "@fedify/vocab-runtime/jsonld's declarations import the jsonld " +
-      "package, which has no type declarations.",
-  },
-];
+export const KNOWN_DECLARATION_PROBLEMS: readonly KnownDeclarationProblem[] =
+  [];
 
 /** Whether an exports target, or any nested condition, has a condition. */
 function hasCondition(target: unknown, condition: string): boolean {

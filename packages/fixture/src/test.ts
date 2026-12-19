@@ -63,6 +63,7 @@ export interface TestContext {
 export interface TestDefinition {
   name: string;
   ignore?: boolean;
+  timeout?: number;
   permissions?: DenoPermissionOptions;
   sanitizeExit?: boolean;
   sanitizeOps?: boolean;
@@ -174,17 +175,21 @@ export function test(
     }
     // @ts-ignore: Bun exists in the global scope in Bun
     const bunTest = Bun.jest(caller()).test;
-    if (def.ignore) bunTest.skip(def.name, fn);
-    else bunTest(def.name, fn);
+    if (def.ignore) bunTest.skip(def.name, fn, def.timeout);
+    else bunTest(def.name, fn, def.timeout);
   } else if (
     typeof process !== "undefined" &&
     process.release?.name === "node" &&
     !("navigator" in globalThis && navigator.userAgent === "Cloudflare-Workers")
   ) {
     const { test: nodeTest } = createRequire(process.cwd() + "/")("node:test");
-    nodeTest(def.name, { skip: def.ignore }, async (t: NodeTestContext) => {
-      await def.fn(intoTestContext(def.name, t));
-    });
+    nodeTest(
+      def.name,
+      { skip: def.ignore, timeout: def.timeout },
+      async (t: NodeTestContext) => {
+        await def.fn(intoTestContext(def.name, t));
+      },
+    );
   }
 }
 

@@ -14,13 +14,13 @@ export interface MessageQueueEnqueueOptions {
   readonly delay?: Temporal.Duration;
 
   /**
-   * An optional key that ensures messages with the same ordering key are
-   * processed sequentially (one at a time).  Messages with different ordering
-   * keys (or no ordering key) may be processed in parallel.
+   * An optional key for grouping messages for sequential processing.
+   * The queue implementation defines the ordering guarantees, including
+   * what happens when work is retried or a lease expires.  Messages with
+   * different ordering keys (or no ordering key) may be processed in parallel.
    *
-   * This is useful for ensuring that related messages are processed in order,
-   * such as ensuring that a `Delete` activity is processed after a `Create`
-   * activity for the same object.
+   * Use it to group related messages, such as `Create` and `Delete`
+   * activities for the same object.
    *
    * @since 2.0.0
    */
@@ -164,9 +164,9 @@ export interface MessageQueue {
    * Listens for messages in the queue.
    * @param handler The handler for messages in the queue.
    * @param options Additional options for listening to the message queue.
-   * @returns A promise that resolves when the listening is done.  It never
-   *          rejects, and is resolved when the signal is aborted.  If no
-   *          signal is provided, it never resolves.
+   * @returns A promise that resolves when the listener finishes shutting
+   *          down after its signal is aborted.  Queue implementations may
+   *          report startup failures by throwing or rejecting.
    */
   listen(
     handler: (message: any) => Promise<void> | void,
@@ -386,10 +386,38 @@ export class InProcessMessageQueue implements MessageQueue {
 
 type Uuid = ReturnType<typeof crypto.randomUUID>;
 
+// PostgreSQL ties acknowledgment to actual handler completion and owns the
+// concurrency limit when it implements this capability.
+const listenInParallel: unique symbol = Symbol.for(
+  "@fedify/fedify/listenInParallel",
+);
+type ParallelConsumer = MessageQueue & {
+  [listenInParallel]?: (
+    workers: number,
+    handler: (message: unknown) => void | Promise<void>,
+    options: MessageQueueListenOptions,
+  ) => Promise<void>;
+};
+
 /**
  * A message queue that processes messages in parallel.  It takes another
  * {@link MessageQueue}, and processes messages in parallel up to a certain
  * number of workers.
+ *
+ * With `PostgresMessageQueue`, a handler timeout frees its worker slot while
+ * the handler can still be running.  A new handler can start in that slot.
+ * Set the PostgreSQL option `handlerTimeout: { seconds: 0 }` to keep the slot
+ * occupied until the handler settles or the listener is aborted.  On abort,
+ * the parallel listener stops waiting for pending handlers, regardless of
+ * their timeout.  Their jobs become available for retry after their leases
+ * expire.  Shutdown still waits for in-flight polls and database writes.
+ * Use a separate database pool for handlers that hold long transactions.
+ *
+ * Pass `PostgresMessageQueue` directly to this wrapper for completion-aware
+ * acknowledgment.  Put custom decorators outside the parallel queue and
+ * return the handler's result if a decorator wraps it.
+ * A decorator between these two queues that forwards only public methods
+ * uses the generic scheduler, which can acknowledge before the handler ends.
  *
  * Actually, it's rather a decorator than a queue itself.
  *
@@ -399,18 +427,12 @@ type Uuid = ReturnType<typeof crypto.randomUUID>;
  * for I/O-bound tasks, but not for CPU-bound tasks, which is okay for Fedify's
  * workloads.
  *
- * When using `ParallelMessageQueue`, the ordering guarantee is preserved
- * *only if* the underlying queue implementation delivers messages in a wrapper
- * format that includes the `__fedify_ordering_key__` property.  Currently,
- * only `DenoKvMessageQueue` and `WorkersMessageQueue` use this format.
- * For other queue implementations (e.g., `InProcessMessageQueue`,
- * `RedisMessageQueue`, `PostgresMessageQueue`, `SqliteMessageQueue`,
- * `AmqpMessageQueue`), the ordering key cannot be detected by
- * `ParallelMessageQueue`, so ordering guarantees are handled by those
- * implementations directly rather than at the `ParallelMessageQueue` level.
- *
- * Messages with the same ordering key will never be processed concurrently
- * by different workers, ensuring sequential processing within each key.
+ * The wrapper sequences messages with an embedded `__fedify_ordering_key__`
+ * from `DenoKvMessageQueue` and `WorkersMessageQueue`.  With multiple workers,
+ * Redis and SQLite can release a key before its user handler finishes.
+ * PostgreSQL excludes concurrent claims for a key while workers can see
+ * its active lease.  If the lease expires, another worker can start while
+ * the previous handler is still running.
  * Messages with different ordering keys (or no ordering key) can still be
  * processed in parallel.
  *
@@ -548,6 +570,10 @@ export class ParallelMessageQueue implements MessageQueue {
     handler: (message: any) => Promise<void> | void,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
+    const queue: ParallelConsumer = this.queue;
+    if (queue[listenInParallel] != null) {
+      return queue[listenInParallel](this.workers, handler, options);
+    }
     const workers = new Map<Uuid, Promise<Uuid>>();
     return this.queue.listen(async (message) => {
       while (workers.size >= this.workers) {

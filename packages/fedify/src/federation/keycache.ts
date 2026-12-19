@@ -4,6 +4,7 @@ import {
   FetchError,
   UrlError,
 } from "@fedify/vocab-runtime";
+import { getLogger } from "@logtape/logtape";
 import type { TracerProvider } from "@opentelemetry/api";
 import type {
   CompatibleKeyCache,
@@ -13,6 +14,7 @@ import type {
   FetchKeyErrorResult,
 } from "../sig/key.ts";
 import { MAX_PORTABLE_KEY_TTL } from "../sig/key-owner-evidence.ts";
+import { readAdvisory } from "../utils/advisory-read.ts";
 import type { KvKey, KvStore } from "./kv.ts";
 
 // Cached keys carry the owner that was verified when they were fetched, so
@@ -27,6 +29,7 @@ import type { KvKey, KvStore } from "./kv.ts";
 // own, so a redirect to another actor could leave a forged owner behind.
 // See GHSA-8863-8468-7hq7.
 const KEY_CACHE_GENERATION = "3";
+const TIMEOUT_KEY_CACHE_TTL = Temporal.Duration.from({ minutes: 5 });
 
 // Keys at FEP-ef61 compatible identifiers are cached apart for each purpose,
 // under this segment; see KvKeyCache.compatibleKeyScope().
@@ -112,6 +115,33 @@ export class KvKeyCache implements FetchErrorMetadataCache {
     return [...this.prefix, KEY_CACHE_GENERATION, keyId.href];
   }
 
+  #timeoutKey(keyId: URL): KvKey {
+    return [...this.#entryKey(keyId), "timeout"];
+  }
+
+  async #readLiveTimeout(keyId: URL) {
+    const marker = await this.kv.get(this.#timeoutKey(keyId));
+    const now = Temporal.Now.instant().epochMilliseconds;
+    // The 2.0 branch stores only the deadline in this slot.
+    if (typeof marker === "number") {
+      return marker > now
+        ? { expiresAt: marker, fetchError: undefined }
+        : undefined;
+    }
+    if (
+      marker == null ||
+      typeof marker !== "object" ||
+      !("expiresAt" in marker) ||
+      typeof marker.expiresAt !== "number" ||
+      marker.expiresAt <= now
+    )
+      return undefined;
+    return {
+      expiresAt: marker.expiresAt,
+      fetchError: "fetchError" in marker ? marker.fetchError : undefined,
+    };
+  }
+
   async get(
     keyId: URL,
   ): Promise<CryptographicKey | Multikey | null | undefined> {
@@ -122,7 +152,30 @@ export class KvKeyCache implements FetchErrorMetadataCache {
       }
       this.nullKeys.delete(keyId.href);
     }
-    const serialized = await this.kv.get(this.#entryKey(keyId));
+    const entryKey = this.#entryKey(keyId);
+    let serialized = await this.kv.get(entryKey);
+    if (serialized === undefined && this.kv.cas != null) {
+      try {
+        serialized = await readAdvisory(async (signal) => {
+          const timeout = await this.#readLiveTimeout(keyId);
+          // A detached write can reach the store after this entry expires.
+          if (timeout == null) return undefined;
+          signal.throwIfAborted();
+          // A verified key may have arrived while reading the timeout slot.
+          const shared = await this.kv.get(entryKey);
+          return shared !== undefined
+            ? shared
+            : Temporal.Now.instant().epochMilliseconds < timeout.expiresAt
+              ? null
+              : undefined;
+        });
+        if (serialized === null) return null;
+      } catch {
+        getLogger(["fedify", "sig", "key"]).warn(
+          "Failed to read a cached key lookup timeout",
+        );
+      }
+    }
     if (serialized === undefined) return undefined;
     if (serialized === null) {
       this.nullKeys.set(
@@ -137,10 +190,30 @@ export class KvKeyCache implements FetchErrorMetadataCache {
       try {
         return await Multikey.fromJsonLd(serialized, this.options);
       } catch {
-        await this.kv.delete(this.#entryKey(keyId));
+        await this.kv.delete(entryKey);
         return undefined;
       }
     }
+  }
+
+  async setUnavailableIfAbsent(keyId: URL, error?: Error): Promise<void> {
+    if (this.kv.cas == null) return;
+    const expiresAt = Temporal.Now.instant().add(
+      TIMEOUT_KEY_CACHE_TTL,
+    ).epochMilliseconds;
+    if ((await this.kv.get(this.#entryKey(keyId))) != null) return;
+    // Older readers use the shared key slot. A concurrent write to that slot
+    // takes precedence over the timeout marker on every subsequent lookup.
+    const inserted = await this.kv.cas(
+      this.#timeoutKey(keyId),
+      undefined,
+      error == null
+        ? { expiresAt }
+        : { expiresAt, fetchError: serializeFetchException(error) },
+      { ttl: TIMEOUT_KEY_CACHE_TTL },
+    );
+    // An older negative entry may still be memoized after it expires in KV.
+    if (inserted) this.nullKeys.delete(keyId.href);
   }
 
   async set(
@@ -282,7 +355,16 @@ export class KvKeyCache implements FetchErrorMetadataCache {
   }
 
   async getFetchError(keyId: URL): Promise<FetchKeyErrorResult | undefined> {
-    const cached = await this.kv.get(this.#getFetchErrorKey(keyId));
+    let cached = await this.kv.get(this.#getFetchErrorKey(keyId));
+    if (cached == null && this.kv.cas != null) {
+      try {
+        cached = await readAdvisory(
+          async () => (await this.#readLiveTimeout(keyId))?.fetchError,
+        );
+      } catch {
+        // Optional timeout details do not affect the lookup result.
+      }
+    }
     if (cached == null || typeof cached !== "object") return undefined;
     if (
       "status" in cached &&
@@ -383,28 +465,32 @@ export class KvKeyCache implements FetchErrorMetadataCache {
       );
       return;
     }
-    const cause = error.error.cause;
     await this.kv.set(
       this.#getFetchErrorKey(keyId),
-      {
-        errorName: error.error.name,
-        errorMessage: error.error.message,
-        ...(error.error instanceof FetchError
-          ? { errorType: "FetchError", errorUrl: error.error.url.href }
-          : error.error instanceof UrlError
-            ? { errorType: "UrlError", errorReason: error.error.reason }
-            : {}),
-        ...(cause instanceof Error || cause instanceof DOMException
-          ? {
-              errorCause: {
-                name: cause.name,
-                message: cause.message,
-                isDomException: cause instanceof DOMException,
-              },
-            }
-          : {}),
-      },
+      serializeFetchException(error.error),
       { ttl: this.unavailableKeyTtl },
     );
   }
+}
+
+function serializeFetchException(error: Error) {
+  const cause = error.cause;
+  return {
+    errorName: error.name,
+    errorMessage: error.message,
+    ...(error instanceof FetchError
+      ? { errorType: "FetchError", errorUrl: error.url.href }
+      : error instanceof UrlError
+        ? { errorType: "UrlError", errorReason: error.reason }
+        : {}),
+    ...(cause instanceof Error || cause instanceof DOMException
+      ? {
+          errorCause: {
+            name: cause.name,
+            message: cause.message,
+            isDomException: cause instanceof DOMException,
+          },
+        }
+      : {}),
+  };
 }

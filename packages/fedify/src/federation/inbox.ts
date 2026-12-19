@@ -1,3 +1,4 @@
+import type { AuthenticatedObjectDocument } from "../sig/proof.ts";
 import {
   getOutboundProvenance,
   serializeProvenance,
@@ -283,6 +284,10 @@ export interface RouteActivityParameters<TContextData> {
    * even though Linked Data Signatures were not the authentication path.
    */
   normalizedActivity?: unknown;
+  /** The authenticated OIP parse input, when this route relied on a proof. */
+  authenticatedDocument?: AuthenticatedObjectDocument;
+  /** The input was accepted through an independent authentication path. */
+  independentlyAuthenticated?: boolean;
   /**
    * Whether the Linked Data Signature was actually verified before queueing.
    * This records authentication provenance separately from the optional
@@ -354,6 +359,8 @@ export async function routeActivity<TContextData>({
   json,
   originalJson,
   normalizedActivity,
+  authenticatedDocument,
+  independentlyAuthenticated,
   ldSignatureVerified,
   authentication,
   verifiedView,
@@ -436,6 +443,8 @@ export async function routeActivity<TContextData>({
       // on external sidecar lifecycles across retries and redeliveries
       // while preserving the original payload for forwarding.
       ...(normalizedActivity == null ? {} : { normalizedActivity }),
+      ...(authenticatedDocument == null ? {} : { authenticatedDocument }),
+      ...(independentlyAuthenticated ? { independentlyAuthenticated } : {}),
       ...(ldSignatureVerified == null ? {} : { ldSignatureVerified }),
       // The interpretation and the principals that were authenticated travel
       // with the message, so that workers and retries neither load contexts

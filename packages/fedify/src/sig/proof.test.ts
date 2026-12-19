@@ -29,6 +29,10 @@ import {
   importMultibaseKey,
   parseIri,
 } from "@fedify/vocab-runtime";
+import {
+  type PortableDocumentBinding,
+  portableDocumentBinding,
+} from "@fedify/vocab-runtime/internal/portable-dereference";
 import jsonld from "@fedify/vocab-runtime/jsonld";
 import {
   assert,
@@ -53,6 +57,7 @@ import { verifyRequest } from "./http.ts";
 import type { KeyCache } from "./key.ts";
 import { detachSignature, signJsonLd, verifySignature } from "./ld.ts";
 import {
+  authenticatedContextLoader,
   createProof,
   hasProofLike,
   signObject,
@@ -61,6 +66,7 @@ import {
   verifyObjectDetailed,
   type VerifyObjectOptions,
   verifyPortableObjectProof,
+  verifyPortableObjectProofWithRoot,
   verifyProof,
   type VerifyProofOptions,
 } from "./proof.ts";
@@ -2958,6 +2964,70 @@ test("verifyObject()", async () => {
   assertEquals(note.content, "Hello world");
 });
 
+test("verifyObjectDetailed() retains the authenticated JSON and context responses", async () => {
+  const document = {
+    "@context": portableContext,
+    id: `ap://did:key:${portableDidMethod}/objects/1`,
+    type: "Note",
+    attributedTo: `ap://did:key:${portableDidMethod}/actor`,
+    content: "Authenticated content",
+    "https://example.org/label": "Verified extension",
+  };
+  const signed = await signPortableJsonLd(document, {
+    proofOptions: { domain: "example.org", expires: "3000-01-01T00:00:00Z" },
+  });
+  const result = await verifyObjectDetailed(Note, signed, {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  });
+  assert(result.status === "verified" && result.authenticatedDocument != null);
+  const authenticated = result.authenticatedDocument;
+  assertEquals(authenticated.document, document);
+  assertEquals(
+    authenticated.proofs.map(({ document }) => document),
+    [signed.proof],
+  );
+  assertEquals(result.object.content, document.content);
+  assertEquals(await result.object.toJsonLd(), {
+    ...signed,
+    id: formatIri(parseIri(document.id)),
+    attributedTo: formatIri(parseIri(document.attributedTo)),
+  });
+  const proofs = await Array.fromAsync(result.object.getProofs());
+  assertEquals(await Promise.all(proofs.map((proof) => proof.toJsonLd())), [
+    signed.proof,
+  ]);
+
+  const contextLoader = authenticatedContextLoader(authenticated.contexts);
+  assertEquals(
+    (await Note.fromJsonLd(authenticated.document, { contextLoader })).content,
+    document.content,
+  );
+  await assertRejects(
+    () => contextLoader("https://example.org/uncaptured-context"),
+    TypeError,
+  );
+
+  const binding: PortableDocumentBinding = { baseUrl: parseIri(document.id) };
+  const portableOptions = {
+    [portableDocumentBinding]: binding,
+    contextLoader: mockDocumentLoader,
+  };
+  const portableVerification = await verifyPortableObjectProofWithRoot(
+    signed,
+    portableOptions,
+  );
+  assert(portableVerification.result.verified);
+  assertEquals(binding.document, {
+    ...document,
+    "https://w3id.org/security#proof": [{ "@graph": [signed.proof] }],
+  });
+  const portable = await Note.fromJsonLd(binding.document, {
+    contextLoader: mockDocumentLoader,
+  });
+  assertEquals((await Array.fromAsync(portable.getProofs())).length, 1);
+});
+
 test("verifyObject() accepts did:key proofs for matching portable attribution origin", async () => {
   const did = await exportDidKey(ed25519PublicKey.publicKey);
   const keyId = new URL(`${did}#${did.substring("did:key:".length)}`);
@@ -3819,6 +3889,74 @@ test("verifyObject() and FEP-6757 licenses that cannot be preserved", async () =
   const json = (await parsed.toJsonLd()) as Record<string, unknown>;
   assertEquals(json.license, license);
   assertEquals(await verifyObject(Note, json, licenseVerifyOptions), null);
+});
+
+test("verifyObject() skips only explicitly unsupported assertion proofs", async () => {
+  const options = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signObject(
+    fep8b32TestVectorActivity,
+    fep8b32TestVectorPrivateKey,
+    fep8b32TestVectorKeyId,
+    options,
+  );
+  const json = (await signed.toJsonLd(options)) as Record<string, unknown>;
+  const proof = json.proof as Record<string, unknown>;
+  const unsupported = {
+    ...proof,
+    cryptosuite: "mldsa44-jcs-2024",
+    verificationMethod: "https://server.example/users/alice#future-key",
+  };
+  assertInstanceOf(await verifyObject(Create, json, options), Create);
+  for (const proofs of [
+    [proof, unsupported],
+    [unsupported, proof],
+  ]) {
+    const input = { ...json, proof: proofs };
+    const verified = await verifyObject(Create, input, options);
+    assertInstanceOf(verified, Create);
+    assertEquals(await verified.toJsonLd(options), json);
+  }
+  assertEquals(
+    await verifyObject(Create, { ...json, proof: unsupported }, options),
+    null,
+  );
+  const unattributed = {
+    "@context": json["@context"],
+    type: "Note",
+    content: "A note without an attribution",
+  };
+  assertInstanceOf(await verifyObject(Note, unattributed, options), Note);
+  assertEquals(
+    await verifyObject(Note, { ...unattributed, proof: unsupported }, options),
+    null,
+  );
+  const invalid = { ...proof, created: "2024-01-01T00:00:00Z" };
+  for (const proofs of [
+    [proof, invalid],
+    [invalid, proof],
+    [proof, { ...proof, cryptosuite: undefined }],
+    [proof, { ...unsupported, verificationMethod: undefined }],
+    [proof, { ...unsupported, proofPurpose: "authentication" }],
+  ]) {
+    assertEquals(
+      await verifyObject(Create, { ...json, proof: proofs }, options),
+      null,
+    );
+  }
+  assertEquals(
+    await verifyProof(
+      json,
+      await DataIntegrityProof.fromJsonLd(
+        { "@context": json["@context"], ...unsupported },
+        options,
+      ),
+      options,
+    ),
+    null,
+  );
 });
 
 test("verifyObject() rejects a key that claims a forged controller", async () => {

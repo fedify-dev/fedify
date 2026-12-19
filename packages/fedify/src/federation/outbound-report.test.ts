@@ -462,7 +462,7 @@ test("outbound unsigned exchanges report only actual submissions and retain rece
 
 test("outbound signed exchanges follow actual challenge, fallback, and redirect submissions", async (t) => {
   const challenge =
-    'sig1=("@method" "@target-uri");created;nonce="observer-nonce"';
+    'sig1=("@method" "@target-uri" "content-digest");created;nonce="observer-nonce"';
   for (const mode of [
     "success",
     "fallback",
@@ -484,7 +484,8 @@ test("outbound signed exchanges follow actual challenge, fallback, and redirect 
                   {
                     status: 401,
                     headers: {
-                      "Accept-Signature": 'sig1=("@method" "x-absent");created',
+                      "Accept-Signature":
+                        'sig1=("@method" "@target-uri" "content-digest" "x-absent");created',
                     },
                   },
                   { status: 202 },
@@ -700,7 +701,7 @@ test("outbound signed exchanges preserve earlier responses when subsequent opera
                           : phase === "handled-signing"
                             ? {
                                 "Accept-Signature":
-                                  'sig1=("@method" "x-absent");created',
+                                  'sig1=("@method" "@target-uri" "content-digest" "x-absent");created',
                               }
                             : {},
                     }),
@@ -974,7 +975,7 @@ test("outbound attempt finality follows branch decisions rather than status or l
                         : mode === "challenge-cache" || mode === "undetermined"
                           ? {
                               "Accept-Signature":
-                                'sig1=("@method" "@target-uri");created',
+                                'sig1=("@method" "@target-uri" "content-digest");created',
                             }
                           : {},
                     }),
@@ -6425,7 +6426,7 @@ test("outbound header snapshots follow signed challenge and redirect requests", 
       status: 401,
       headers: {
         "Accept-Signature":
-          'sig1=("@method" "@target-uri");created;nonce="observer-nonce"',
+          'sig1=("@method" "@target-uri" "content-digest");created;nonce="observer-nonce"',
       },
     },
     { status: 307, headers: { Location: next } },
@@ -6658,7 +6659,7 @@ test("outbound capture settles before exchanges without changing signed negotiat
             status: 401,
             headers: {
               "Accept-Signature":
-                'sig1=("@method" "@target-uri");created;nonce="capture-nonce"',
+                'sig1=("@method" "@target-uri" "content-digest");created;nonce="capture-nonce"',
             },
           },
           { status: 307, headers: { Location: next } },
@@ -6856,7 +6857,7 @@ test("outbound capture deadlines select each real exchange without changing HTTP
                   status: 401,
                   headers: {
                     "Accept-Signature":
-                      'sig1=("@method" "@target-uri");created;nonce="deadline-nonce"',
+                      'sig1=("@method" "@target-uri" "content-digest");created;nonce="deadline-nonce"',
                   },
                 },
                 { status: 307, headers: { Location: next } },

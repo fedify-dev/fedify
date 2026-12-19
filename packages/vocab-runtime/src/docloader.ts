@@ -7,6 +7,10 @@ import {
   readBoundedBytes,
   readBoundedText,
 } from "./body.ts";
+import {
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
+} from "./docloader-timeout.ts";
 import preloadedContexts from "./contexts.ts";
 import { HttpHeaderLink } from "./link.ts";
 import {
@@ -23,13 +27,15 @@ import {
 import { UrlError } from "./url.ts";
 
 const logger = getLogger(["fedify", "runtime", "docloader"]);
+// Preserve the public exports while using the shared cancellation implementation.
+export {
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
+} from "./docloader-timeout.ts";
+
 const DEFAULT_MAX_REDIRECTION = 20;
 const MAX_HTML_SIZE = 1024 * 1024; // 1MB
 const MAX_ERROR_BODY_SIZE = 1024 * 1024; // 1MB
-const DEFAULT_TIMEOUT = 10_000; // 10 seconds
-// The maximum delay setTimeout() accepts; larger values fire immediately
-// on some runtimes:
-const MAX_TIMEOUT = 2_147_483_647;
 
 /**
  * A remote JSON-LD document and its context fetched by
@@ -190,7 +196,7 @@ async function bufferErrorResponse(
     // the original to the end so that the clone's body is buffered too:
     const clone = response.clone();
     try {
-      await readBoundedBytes(response, MAX_ERROR_BODY_SIZE, url);
+      await readBoundedBytes(response, MAX_ERROR_BODY_SIZE, url, signal);
     } catch (error) {
       // Cancelling a tee branch must not block scoped session cleanup.
       clone.body?.cancel().catch(() => {});
@@ -208,7 +214,7 @@ async function bufferErrorResponse(
   }
   let body: Uint8Array<ArrayBuffer>;
   try {
-    body = await readBoundedBytes(response, MAX_ERROR_BODY_SIZE, url);
+    body = await readBoundedBytes(response, MAX_ERROR_BODY_SIZE, url, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     logger.debug("Failed to read the error response body from {url}: {error}", {
@@ -246,6 +252,7 @@ export async function getRemoteDocument(
   options?: DocumentLoaderOptions,
 ): Promise<RemoteDocument> {
   const result = await parseRemoteDocument(url, response, options);
+  options?.signal?.throwIfAborted();
   if ("alternate" in result) return await fetch(result.alternate, options);
   return result.document;
 }
@@ -291,8 +298,10 @@ async function parseRemoteDocument(
   response: Response,
   options?: DocumentLoaderOptions,
 ): Promise<ParsedRemoteDocument> {
+  const signal = options?.signal;
   // Since the response URL is an IP address URL on runtimes that pin
   // connections, the request URL is used instead:
+  signal?.throwIfAborted();
   const documentUrl = url;
   const docUrl = new URL(documentUrl);
   if (!response.ok) {
@@ -376,7 +385,12 @@ async function parseRemoteDocument(
     const errorResponse = createResponseMetadata(response);
     let html: string;
     try {
-      html = await readBoundedText(response, MAX_HTML_SIZE, documentUrl);
+      html = await readBoundedText(
+        response,
+        MAX_HTML_SIZE,
+        documentUrl,
+        signal,
+      );
     } catch (error) {
       if (!(error instanceof BodyTooLargeError)) throw error;
       logger.warn(
@@ -439,9 +453,14 @@ async function parseRemoteDocument(
       );
     }
   } else {
-    document = JSON.parse(
-      await readBoundedText(response, MAX_BODY_SIZE, documentUrl),
+    const body = await readBoundedText(
+      response,
+      MAX_BODY_SIZE,
+      documentUrl,
+      signal,
     );
+    signal?.throwIfAborted();
+    document = JSON.parse(body);
   }
   logger.debug("Fetched document: {status} {url} {headers}", {
     status: response.status,
@@ -449,106 +468,6 @@ async function parseRemoteDocument(
     headers: Object.fromEntries(response.headers.entries()),
   });
   return { document: { contextUrl, document, documentUrl } };
-}
-
-/**
- * Resolves {@link DocumentLoaderFactoryOptions.timeout} into milliseconds.
- * @param timeout The timeout option.  `undefined` means the default timeout,
- *                and `null` means no timeout.
- * @returns The timeout in milliseconds, or `null` if it is turned off.
- * @throws {RangeError} If the timeout is invalid.
- * @internal
- */
-export function resolveDocumentLoaderTimeout(
-  timeout: number | null | undefined,
-): number | null {
-  if (timeout === undefined) return DEFAULT_TIMEOUT;
-  if (timeout === null) return null;
-  if (
-    typeof timeout !== "number" ||
-    !Number.isFinite(timeout) ||
-    timeout <= 0
-  ) {
-    throw new RangeError(
-      `The document loader timeout must be a positive finite number of ` +
-        `milliseconds, but got ${String(timeout)}.`,
-    );
-  }
-  const ms = Math.ceil(timeout);
-  if (ms > MAX_TIMEOUT) {
-    throw new RangeError(
-      `The document loader timeout must not be greater than ${MAX_TIMEOUT} ` +
-        `milliseconds, but got ${timeout}.`,
-    );
-  }
-  return ms;
-}
-
-/**
- * Bounds each call of the given document loader by the given timeout.
- * The timeout is combined with the caller's `signal`, and the combined
- * signal is passed to the loader.  The call settles no later than the
- * timeout even if the loader is stuck in a step that cannot be aborted,
- * e.g., a DNS lookup.
- *
- * A timed-out call throws a {@link FetchError} without a response, whose
- * `cause` is a `DOMException` named `"TimeoutError"`.  If the caller's
- * signal is aborted, its reason is thrown instead.
- * @param loader The document loader to bound.
- * @param timeout The timeout in milliseconds, or `null` for no timeout.
- *                It is assumed to have been resolved by
- *                {@link resolveDocumentLoaderTimeout}.
- * @returns The bounded document loader.
- * @internal
- */
-export function withDocumentLoaderTimeout(
-  loader: DocumentLoader,
-  timeout: number | null,
-): DocumentLoader {
-  if (timeout == null) return loader;
-  return async (url, options) => {
-    const callerSignal = options?.signal;
-    callerSignal?.throwIfAborted();
-    const controller = new AbortController();
-    const timeoutReason = new DOMException(
-      `The document loader timed out after ${timeout} ms.`,
-      "TimeoutError",
-    );
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(timeoutReason);
-    }, timeout);
-    const onCallerAbort = () => controller.abort(callerSignal?.reason);
-    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(controller.signal.reason);
-      controller.signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const loading = loader(url, { ...options, signal: controller.signal });
-    // If the abort wins the race, the loader's late rejection is ignored:
-    loading.catch(() => {});
-    try {
-      return await Promise.race([loading, aborted]);
-    } catch (error) {
-      if (callerSignal?.aborted) throw callerSignal.reason;
-      if (!timedOut) throw error;
-      logger[options?.suppressError ? "warn" : "error"](
-        "Timed out after {timeout} ms while fetching document: {url}",
-        { timeout, url },
-      );
-      const fetchError = new FetchError(url, `Timed out after ${timeout} ms`);
-      fetchError.cause = timeoutReason;
-      throw fetchError;
-    } finally {
-      clearTimeout(timer);
-      callerSignal?.removeEventListener("abort", onCallerAbort);
-      if (onAbort != null) {
-        controller.signal.removeEventListener("abort", onAbort);
-      }
-    }
-  };
 }
 
 /**
@@ -587,6 +506,7 @@ export interface GetDocumentLoaderOptions extends DocumentLoaderFactoryOptions {
  * - <http://schema.org/>
  * @param options Options for the document loader.
  * @returns The document loader.
+ * @throws {RangeError} If the timeout is outside the supported timer range.
  * @since 1.3.0
  */
 export function getDocumentLoader(
@@ -640,6 +560,7 @@ export function createDocumentLoader(
     options?: DocumentLoaderOptions,
   ): Promise<PublicFetchSession> {
     try {
+      options?.signal?.throwIfAborted();
       const session =
         deps.openHop != null
           ? await deps.openHop(url)
@@ -673,6 +594,7 @@ export function createDocumentLoader(
     options?: DocumentLoaderOptions,
   ): Promise<HopOutcome> {
     try {
+      options?.signal?.throwIfAborted();
       const request = createActivityPubRequest(url, { userAgent });
       logRequest(logger, request);
       const response = await session.fetch(request, {

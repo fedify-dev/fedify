@@ -39,7 +39,8 @@ import {
     getJsonLdContext,
     getPortableActorGateways,
     isTrustedIriOrigin,
-    normalizeJsonLdIris
+    normalizeJsonLdIris,
+    usesAuthenticatedContextLoader
 } from "@fedify/vocab-runtime/internal/jsonld-cache";
 import {
     copyPortableProvenance,
@@ -81,10 +82,15 @@ import {
     retainedSignedValueRef
 } from "@fedify/vocab-runtime/internal/signed-representation";
 import {
+      markOmittedAssertionMethod,
+      UnsupportedMulticodecError,
+    } from "@fedify/vocab-runtime/internal";
+import {
     isTemporalDuration,
     isTemporalInstant,
     normalizeDateTimeLiteral,
 } from "@fedify/vocab-runtime/temporal";
+const actorKeyDecoding = Symbol("actorKeyDecoding");
 
 function canDecodeIri(iri: string): boolean {
   try { parseIri(iri); return true; } catch { return iri.startsWith("at://"); }
@@ -88136,6 +88142,11 @@ rawPropertyDescriptors.set(this.prototype, descriptors);
       baseUrl?: URL,
     } = {},
   ): Promise<Multikey> {
+    // Only a direct inline actor key may omit unsupported key material.
+    // Consume the option before passing any options to nested decoders.
+    const { [actorKeyDecoding]: actorKey, ...remainingOptions } = options as
+      typeof options & { [actorKeyDecoding]?: { unsupported: boolean } };
+    options = remainingOptions;
     if (typeof json === "undefined") {
       throw new TypeError("Invalid JSON-LD: undefined.");
     }
@@ -88406,10 +88417,17 @@ rawPropertyDescriptors.set(this.prototype, descriptors);
   if (isRawPropertyWrite(options) && !((typeof v === "object" && "@value" in v
         && typeof v["@value"] === "string") && (!isRawPropertyWrite(options) || "@value" in v ||
     globalThis.Object.keys(v).every(key => key === "@id" || key === "@type" || key === "@index")))) throw new TypeError("Cannot decode a supplied raw property value.");
-      const decoded =
-    await importMultibaseKey(v["@value"])
-      ;
-    
+      let decoded: CryptoKey;
+      try {
+        decoded = await importMultibaseKey(v["@value"]);
+      } catch (error) {
+        if (
+          isRawPropertyWrite(options) || actorKey == null ||
+          !(error instanceof UnsupportedMulticodecError)
+        ) throw error;
+        actorKey.unsupported = true;
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;
@@ -110924,11 +110942,13 @@ get controlledOrigins(): (string)[] {
       }
       if (isRawPropertyWrite(options) && !(typeof v === "object" && "@type" in v
       && Array.isArray(v["@type"])&& v["@type"].includes("https://w3id.org/security#Multikey") || (typeof v === "object" && !("@value" in v) && !("@list" in v) && !("@type" in v)))) throw new TypeError("Cannot decode a supplied raw property value.");
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
       {
-        ...options,
+        ...keyOptions,
         baseUrl: options.baseUrl,
         // @ts-ignore: an internal option
         _retainsRawProperties: true,
@@ -110938,6 +110958,10 @@ get controlledOrigins(): (string)[] {
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;
@@ -143671,11 +143695,13 @@ get controlledOrigins(): (string)[] {
       }
       if (isRawPropertyWrite(options) && !(typeof v === "object" && "@type" in v
       && Array.isArray(v["@type"])&& v["@type"].includes("https://w3id.org/security#Multikey") || (typeof v === "object" && !("@value" in v) && !("@list" in v) && !("@type" in v)))) throw new TypeError("Cannot decode a supplied raw property value.");
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
       {
-        ...options,
+        ...keyOptions,
         baseUrl: options.baseUrl,
         // @ts-ignore: an internal option
         _retainsRawProperties: true,
@@ -143685,6 +143711,10 @@ get controlledOrigins(): (string)[] {
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;
@@ -174696,11 +174726,13 @@ get controlledOrigins(): (string)[] {
       }
       if (isRawPropertyWrite(options) && !(typeof v === "object" && "@type" in v
       && Array.isArray(v["@type"])&& v["@type"].includes("https://w3id.org/security#Multikey") || (typeof v === "object" && !("@value" in v) && !("@list" in v) && !("@type" in v)))) throw new TypeError("Cannot decode a supplied raw property value.");
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
       {
-        ...options,
+        ...keyOptions,
         baseUrl: options.baseUrl,
         // @ts-ignore: an internal option
         _retainsRawProperties: true,
@@ -174710,6 +174742,10 @@ get controlledOrigins(): (string)[] {
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;
@@ -191681,11 +191717,13 @@ get controlledOrigins(): (string)[] {
       }
       if (isRawPropertyWrite(options) && !(typeof v === "object" && "@type" in v
       && Array.isArray(v["@type"])&& v["@type"].includes("https://w3id.org/security#Multikey") || (typeof v === "object" && !("@value" in v) && !("@list" in v) && !("@type" in v)))) throw new TypeError("Cannot decode a supplied raw property value.");
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
       {
-        ...options,
+        ...keyOptions,
         baseUrl: options.baseUrl,
         // @ts-ignore: an internal option
         _retainsRawProperties: true,
@@ -191695,6 +191733,10 @@ get controlledOrigins(): (string)[] {
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;
@@ -221308,11 +221350,13 @@ get controlledOrigins(): (string)[] {
       }
       if (isRawPropertyWrite(options) && !(typeof v === "object" && "@type" in v
       && Array.isArray(v["@type"])&& v["@type"].includes("https://w3id.org/security#Multikey") || (typeof v === "object" && !("@value" in v) && !("@list" in v) && !("@type" in v)))) throw new TypeError("Cannot decode a supplied raw property value.");
+      const actorKey = { unsupported: false };
+      const keyOptions = { ...options, [actorKeyDecoding]: actorKey };
       const decoded =
     await Multikey.fromJsonLd(
       v,
       {
-        ...options,
+        ...keyOptions,
         baseUrl: options.baseUrl,
         // @ts-ignore: an internal option
         _retainsRawProperties: true,
@@ -221322,6 +221366,10 @@ get controlledOrigins(): (string)[] {
     )
       ;
     
+      if (actorKey.unsupported) {
+        markOmittedAssertionMethod(instance);
+        continue;
+      }
       if (typeof decoded === "undefined") {
         if (isRawPropertyWrite(options)) throw new TypeError("Cannot decode a supplied raw property value.");
         shouldCacheJsonLd = false;

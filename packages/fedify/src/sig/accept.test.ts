@@ -248,11 +248,12 @@ test("validateAcceptSignature(): filters out @status", () => {
     parameters: {},
   };
   const validOnly = [valid];
-  deepStrictEqual(validateAcceptSignature(validOnly), [valid]);
+  const request = new Request("https://example.com/inbox");
+  deepStrictEqual(validateAcceptSignature(validOnly, request), [valid]);
   const invalidOnly = [invalid];
-  deepStrictEqual(validateAcceptSignature(invalidOnly), []);
+  deepStrictEqual(validateAcceptSignature(invalidOnly, request), []);
   const mixed = [valid, invalid];
-  deepStrictEqual(validateAcceptSignature(mixed), [valid]);
+  deepStrictEqual(validateAcceptSignature(mixed, request), [valid]);
 });
 
 test("validateAcceptSignature(): passes entries with parameterized components", () => {
@@ -262,11 +263,15 @@ test("validateAcceptSignature(): passes entries with parameterized components", 
       components: [
         { value: "@query-param", params: { name: "foo" } },
         { value: "@method", params: {} },
+        { value: "@target-uri", params: {} },
       ],
       parameters: {},
     },
   ];
-  deepStrictEqual(validateAcceptSignature(members), members);
+  deepStrictEqual(
+    validateAcceptSignature(members, new Request("https://example.com/")),
+    members,
+  );
 });
 
 // ---------------------------------------------------------------------------
