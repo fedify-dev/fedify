@@ -223,8 +223,12 @@ jobs:
 
   test-npm-declarations:
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      contents: read
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: ./.github/actions/setup-mise
     - run: mise run test:declarations:pack
 
