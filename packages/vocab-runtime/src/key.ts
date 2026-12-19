@@ -23,6 +23,9 @@ const algorithms: Record<
   "1.3.101.112": "Ed25519",
 };
 
+/** @internal */
+export class UnsupportedMulticodecError extends TypeError {}
+
 /**
  * Imports a PEM-SPKI formatted public key.
  * @param pem The PEM-SPKI formatted public key.
@@ -134,7 +137,9 @@ export async function importMultibaseKey(key: string): Promise<CryptoKey> {
       ["verify"],
     );
   } else {
-    throw new TypeError("Unsupported key type: 0x" + code.toString(16));
+    throw new UnsupportedMulticodecError(
+      "Unsupported key type: 0x" + code.toString(16),
+    );
   }
 }
 

@@ -68,6 +68,75 @@ import type { InboxMessage, Message, OutboxMessage } from "./queue.ts";
 import { RouterError } from "./router.ts";
 import { SendActivityError } from "./send.ts";
 
+test("createFederation() applies document loader timeout precedence", async () => {
+  const kv = new MemoryKvStore();
+  for (
+    const duration of [{ seconds: 0 }, { milliseconds: -1 }, { months: 1 }]
+  ) {
+    assertThrows(
+      () => createFederation({ kv, documentLoaderTimeout: duration }),
+      RangeError,
+    );
+  }
+
+  const federation = new FederationImpl({
+    kv,
+    documentLoaderTimeout: { milliseconds: 12 },
+  });
+  const url = "https://www.w3.org/ns/activitystreams";
+  assertEquals(
+    (await federation.contextLoaderFactory({ timeout: null })(url)).documentUrl,
+    url,
+  );
+  for (
+    const factory of [
+      federation.documentLoaderFactory,
+      federation.contextLoaderFactory,
+      (options: { timeout?: number | null }) =>
+        federation.authenticatedDocumentLoaderFactory({
+          keyId: new URL("https://example.com/key"),
+          privateKey: rsaPrivateKey2,
+        }, options),
+    ]
+  ) {
+    assertThrows(() => factory({ timeout: 0 }), RangeError);
+  }
+  const custom = new FederationImpl({
+    kv,
+    documentLoaderTimeout: { milliseconds: 12 },
+    documentLoaderFactory: () => mockDocumentLoader,
+  });
+  assertStrictEquals(custom.contextLoaderFactory(), mockDocumentLoader);
+
+  const remote = "https://example.com/context-timeout";
+  const response = Promise.withResolvers<Response>();
+  fetchMock.mockGlobal();
+  fetchMock.get(remote, () => response.promise);
+  try {
+    const configured = new FederationImpl({
+      kv,
+      allowPrivateAddress: true,
+      documentLoaderTimeout: { milliseconds: 12 },
+    });
+    const failure = await assertRejects(
+      () => configured.contextLoaderFactory()(remote),
+      FetchError,
+    );
+    assertInstanceOf(failure.cause, DOMException);
+    assertEquals(failure.cause.name, "TimeoutError");
+    assertEquals(failure.message, remote + ": Timed out after 12 ms");
+
+    const withoutDeadline = configured.contextLoaderFactory({ timeout: null })(
+      remote,
+    );
+    response.resolve(Response.json({}));
+    assertEquals((await withoutDeadline).document, {});
+  } finally {
+    response.resolve(Response.json({}));
+    fetchMock.hardReset();
+  }
+});
+
 test("createFederation()", async (t) => {
   const kv = new MemoryKvStore();
 
@@ -2965,12 +3034,16 @@ function queueStartupWarnings(
 
 test("Federation.fetch() reports automatic queue startup failures", async (t) => {
   const listenError = new TypeError("simulated listen() failure");
+  let recovered = false;
+  let listenCalls = 0;
   const queue: MessageQueue = {
     enqueue() {
       return Promise.resolve();
     },
     listen() {
-      throw listenError;
+      listenCalls++;
+      if (!recovered) throw listenError;
+      return Promise.resolve();
     },
   };
   const capture = captureUnhandledRejections();
@@ -3021,6 +3094,9 @@ test("Federation.fetch() reports automatic queue startup failures", async (t) =>
         "the warning must be logged only once per federation instance",
       );
       assertEquals(capture.reasons, []);
+      recovered = true;
+      await federation.startQueue(undefined);
+      assertEquals(listenCalls, 2);
     });
 
     await t.step("asynchronous failure", async () => {
@@ -3086,6 +3162,7 @@ test("Federation.fetch() reports automatic queue startup failures", async (t) =>
 
 test("Federation.startQueue() rejects when a queue cannot listen", async () => {
   const listenError = new TypeError("simulated listen() failure");
+  let listenCalls = 0;
   const federation = createFederation<void>({
     kv: new MemoryKvStore(),
     queue: {
@@ -3093,13 +3170,16 @@ test("Federation.startQueue() rejects when a queue cannot listen", async () => {
         return Promise.resolve();
       },
       listen() {
-        throw listenError;
+        if (++listenCalls === 1) throw listenError;
+        return Promise.resolve();
       },
     },
     manuallyStartQueue: true,
   });
   const error = await assertRejects(() => federation.startQueue(undefined));
   assertStrictEquals(error, listenError);
+  await federation.startQueue(undefined);
+  assertEquals(listenCalls, 2);
 });
 
 test("Federation.startQueue() keeps other queue workers running", async () => {
@@ -7806,10 +7886,47 @@ test("InboxContextImpl.forwardActivity()", async (t) => {
   fetchMock.hardReset();
 });
 
-test("InboxContextImpl.forwardActivity() without created", async (t) => {
-  for (const immediate of [true, false]) {
+test("InboxContextImpl.forwardActivity() preserves signed representations", async (t) => {
+  const options = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signObject(
+    new vocab.Create({
+      id: new URL("https://example.com/mixed-proof-activity"),
+      actor: ed25519Multikey.controllerId,
+    }),
+    ed25519PrivateKey,
+    ed25519Multikey.id!,
+    options,
+  );
+  const json = await signed.toJsonLd(options) as {
+    id: string;
+    proof: Record<string, unknown>;
+  };
+  const mixed = {
+    ...json,
+    proof: [
+      {
+        ...json.proof,
+        cryptosuite: "mldsa44-jcs-2024",
+        verificationMethod: "https://example.com/person2#future-key",
+      },
+      json.proof,
+    ],
+  };
+  assert(await verifyObject(vocab.Activity, mixed, options) != null);
+  assert(await verifyJsonLd(ldSignatureWithoutCreated, options));
+  for (
+    const [description, activity, immediate] of [
+      ["LD signature without created", ldSignatureWithoutCreated, true],
+      ["LD signature without created", ldSignatureWithoutCreated, false],
+      ["mixed proof set", mixed, true],
+      ["mixed proof set", mixed, false],
+    ] as const
+  ) {
     await t.step(
-      immediate ? "immediate delivery" : "queued delivery",
+      `${description}: ${immediate ? "immediate delivery" : "queued delivery"}`,
       async () => {
         const delivered: unknown[] = [];
         const queued: Message[] = [];
@@ -7833,13 +7950,6 @@ test("InboxContextImpl.forwardActivity() without created", async (t) => {
               },
             },
           });
-          const activity = structuredClone(ldSignatureWithoutCreated);
-          assert(
-            await verifyJsonLd(activity, {
-              documentLoader: mockDocumentLoader,
-              contextLoader: mockDocumentLoader,
-            }),
-          );
           const ctx = new InboxContextImpl(
             null,
             activity,

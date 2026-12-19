@@ -5,11 +5,12 @@ import {
 } from "@fedify/vocab-runtime";
 import { getKvStore } from "#kv";
 
-const documentLoaders: Record<string, DocumentLoader> = {};
+const documentLoaders = new Map<string, DocumentLoader>();
 
 export interface DocumentLoaderOptions {
   userAgent?: string;
   allowPrivateAddress?: boolean;
+  timeout?: number;
 }
 
 /**
@@ -30,12 +31,14 @@ export function getDocumentLoaderCachePrefix(
 }
 
 export async function getDocumentLoader(
-  { userAgent, allowPrivateAddress = false }: DocumentLoaderOptions = {},
+  { userAgent, allowPrivateAddress = false, timeout }: DocumentLoaderOptions =
+    {},
 ): Promise<DocumentLoader> {
-  const cacheKey = `${userAgent ?? ""}:${allowPrivateAddress}`;
-  if (documentLoaders[cacheKey]) return documentLoaders[cacheKey];
+  const cacheKey = JSON.stringify([userAgent, allowPrivateAddress, timeout]);
+  const cached = documentLoaders.get(cacheKey);
+  if (cached != null) return cached;
   const kv = await getKvStore();
-  return documentLoaders[cacheKey] = kvCache({
+  const loader = kvCache({
     kv,
     prefix: getDocumentLoaderCachePrefix(userAgent, allowPrivateAddress),
     rules: [
@@ -76,8 +79,11 @@ export async function getDocumentLoader(
     loader: getDefaultDocumentLoader({
       allowPrivateAddress,
       userAgent,
+      timeout,
     }),
   });
+  documentLoaders.set(cacheKey, loader);
+  return loader;
 }
 
 export function getContextLoader(

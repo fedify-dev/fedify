@@ -1,5 +1,10 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
-import { decodeMultibase, LanguageString } from "@fedify/vocab-runtime";
+import {
+  decodeMultibase,
+  exportMultibaseKey,
+  LanguageString,
+} from "@fedify/vocab-runtime";
+import { hasOmittedAssertionMethod } from "@fedify/vocab-runtime/internal";
 import {
   areAllScalarTypes,
   loadSchemaFiles,
@@ -808,6 +813,138 @@ test({
           "}",
     );
   },
+});
+
+test("actors preserve unsupported inline keys in the original JSON-LD", async () => {
+  const options = {
+    contextLoader: mockDocumentLoader,
+    documentLoader: mockDocumentLoader,
+  };
+  const { publicKey } = await crypto.subtle.generateKey(
+    { name: "Ed25519" },
+    true,
+    ["sign", "verify"],
+  ) as CryptoKeyPair;
+  const actorId = "https://example.com/actor";
+  const supported = {
+    "@context": "https://w3id.org/security/multikey/v1",
+    id: `${actorId}#current`,
+    type: "Multikey",
+    controller: actorId,
+    publicKeyMultibase: await exportMultibaseKey(publicKey),
+  };
+  const unsupported = {
+    ...supported,
+    id: `${actorId}#future`,
+    // The ML-DSA-44 multicodec prefix with synthetic key bytes.
+    publicKeyMultibase: "ukCQA",
+  };
+  const reference = `${actorId}#reference`;
+  const context = [
+    "https://www.w3.org/ns/activitystreams",
+    "https://w3id.org/security/multikey/v1",
+    "https://www.w3.org/ns/did/v1",
+  ];
+  for (
+    const cls of [
+      vocab.Application,
+      vocab.Group,
+      vocab.Organization,
+      Person,
+      vocab.Service,
+    ]
+  ) {
+    for (
+      const keys of [
+        [unsupported, supported],
+        [supported, unsupported],
+        [null, unsupported, supported],
+        [supported, null, unsupported],
+        [unsupported, null, supported],
+        [[], unsupported, supported],
+        [[null, unsupported], [[supported]]],
+        [[[supported]], [], [unsupported, null]],
+      ]
+    ) {
+      const input = {
+        "@context": context,
+        id: actorId,
+        type: cls.typeId.href,
+        assertionMethod: [...keys, reference],
+      };
+      const actor = await cls.fromJsonLd(input, options);
+      strictEqual(hasOmittedAssertionMethod(actor), true);
+      strictEqual(hasOmittedAssertionMethod({ ...actor }), false);
+      deepStrictEqual(actor.assertionMethodIds, [
+        new URL(supported.id),
+        new URL(reference),
+      ]);
+      strictEqual(
+        (await actor.getAssertionMethod(options))?.id?.href,
+        supported.id,
+      );
+      deepStrictEqual(await actor.toJsonLd(options), input);
+      const methods = await Array.fromAsync(
+        actor.getAssertionMethods({ ...options, suppressError: true }),
+      );
+      deepStrictEqual(methods.map((key) => key.id?.href), [supported.id]);
+    }
+  }
+  const second = { ...supported, id: `${actorId}#second` };
+  for (
+    const assertionMethod of [
+      [unsupported, supported, second],
+      [{ "@set": [unsupported, supported] }, second],
+      [{ "@set": [[null, unsupported], [supported]] }, second],
+      [
+        { "@context": { keySet: "@set" }, keySet: [unsupported, supported] },
+        second,
+      ],
+      [unsupported, {
+        "@set": [{ ...unsupported, id: `${actorId}#other` }, supported],
+      }, second],
+    ]
+  ) {
+    const input = {
+      "@context": context,
+      id: actorId,
+      type: "Person",
+      assertionMethod,
+    };
+    const actor = await Person.fromJsonLd(input, options);
+    deepStrictEqual(actor.assertionMethodIds, [
+      new URL(supported.id),
+      new URL(second.id),
+    ]);
+    strictEqual(
+      (await actor.getAssertionMethod(options))?.id?.href,
+      supported.id,
+    );
+    const methods = await Array.fromAsync(actor.getAssertionMethods(options));
+    deepStrictEqual(methods.map((key) => key.id?.href), [
+      supported.id,
+      second.id,
+    ]);
+    deepStrictEqual(await actor.toJsonLd(options), input);
+  }
+  await rejects(
+    vocab.Multikey.fromJsonLd({ ...unsupported, "@context": context }, options),
+    new TypeError("Unsupported key type: 0x1210"),
+  );
+  await rejects(
+    vocab.DataIntegrityProof.fromJsonLd({
+      "@context": [...context, "https://w3id.org/security/data-integrity/v1"],
+      type: "DataIntegrityProof",
+      verificationMethod: unsupported,
+    }, options),
+    new TypeError("Unsupported key type: 0x1210"),
+  );
+  await rejects(Person.fromJsonLd({
+    "@context": context,
+    id: actorId,
+    type: "Person",
+    assertionMethod: [{ ...supported, publicKeyMultibase: "uhSQA" }],
+  }, options));
 });
 
 test("Person.fromJsonLd()", async () => {

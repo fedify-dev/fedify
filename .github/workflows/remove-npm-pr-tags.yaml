@@ -7,11 +7,11 @@ on:
 
 jobs:
   remove-pr-tags:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-node-and-pnpm
 

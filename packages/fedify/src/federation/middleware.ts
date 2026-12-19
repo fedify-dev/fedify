@@ -17,7 +17,10 @@ import {
   traverseCollection,
 } from "@fedify/vocab";
 import type { CryptoKeyLike, CryptoKeyPairLike } from "@fedify/vocab-runtime";
-import { asCryptoKey } from "@fedify/vocab-runtime/internal";
+import {
+  asCryptoKey,
+  resolveDocumentLoaderTimeout,
+} from "@fedify/vocab-runtime/internal";
 import type {
   AuthenticatedDocumentLoaderFactory,
   DocumentLoader,
@@ -344,6 +347,7 @@ export class FederationImpl<TContextData>
   inboxQueueStarted: boolean;
   outboxQueueStarted: boolean;
   fanoutQueueStarted: boolean;
+  readonly #failedQueueListeners = new Set<keyof FederationQueueOptions>();
   manuallyStartQueue: boolean;
   origin?: FederationOrigin;
   documentLoaderFactory: DocumentLoaderFactory;
@@ -463,7 +467,12 @@ export class FederationImpl<TContextData>
         );
       }
     }
-    const { allowPrivateAddress, userAgent } = options;
+    const { allowPrivateAddress, userAgent, documentLoaderTimeout } = options;
+    const loaderTimeout = resolveDocumentLoaderTimeout(
+      documentLoaderTimeout == null
+        ? documentLoaderTimeout
+        : Temporal.Duration.from(documentLoaderTimeout).total("milliseconds"),
+    );
     this.allowPrivateAddress = allowPrivateAddress ?? false;
     this.documentLoaderFactory = options.documentLoaderFactory ??
       ((opts) => {
@@ -472,6 +481,7 @@ export class FederationImpl<TContextData>
             allowPrivateAddress: opts?.allowPrivateAddress ??
               allowPrivateAddress,
             userAgent: opts?.userAgent ?? userAgent,
+            timeout: opts?.timeout === undefined ? loaderTimeout : opts.timeout,
           }),
           kv: options.kv,
           prefix: this.kvPrefixes.remoteDocument,
@@ -479,17 +489,19 @@ export class FederationImpl<TContextData>
       });
     this.contextLoaderFactory = options.contextLoaderFactory ??
       this.documentLoaderFactory;
+    const authenticatedSpecDeterminer = new KvSpecDeterminer(
+      this.kv,
+      this.kvPrefixes.httpMessageSignaturesSpec,
+      options.firstKnock,
+    );
     this.authenticatedDocumentLoaderFactory =
       options.authenticatedDocumentLoaderFactory ??
-        ((identity) =>
+        ((identity, opts) =>
           getAuthenticatedDocumentLoader(identity, {
             allowPrivateAddress,
             userAgent,
-            specDeterminer: new KvSpecDeterminer(
-              this.kv,
-              this.kvPrefixes.httpMessageSignaturesSpec,
-              options.firstKnock,
-            ),
+            timeout: opts?.timeout === undefined ? loaderTimeout : opts.timeout,
+            specDeterminer: authenticatedSpecDeterminer,
             tracerProvider: this.tracerProvider,
           }));
     this.userAgent = userAgent;
@@ -526,24 +538,27 @@ export class FederationImpl<TContextData>
    * Starts listening on a queue, converting a synchronous throw into
    * a rejected promise.
    *
-   * `MessageQueue.listen()` is documented to never reject, but some
-   * implementations (e.g., `WorkersMessageQueue`) throw synchronously.  Without
-   * this normalization, one such throw aborts {@link _startQueueInternal} while
+   * Implementations can fail during startup, including by throwing
+   * synchronously.  Without this normalization, one such throw aborts
+   * {@link _startQueueInternal} while
    * it is still collecting listener promises, so listeners started earlier are
    * never awaited and later queues are never started.
    */
-  #listenQueue(
+  async #listenQueue(
+    kind: keyof FederationQueueOptions,
     queue: MessageQueue,
     ctxData: TContextData,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     try {
-      return queue.listen(
+      await queue.listen(
         (msg) => this.processQueuedTask(ctxData, msg),
         { signal },
       );
     } catch (error) {
-      return Promise.reject(error);
+      this[`${kind}QueueStarted`] = false;
+      this.#failedQueueListeners.add(kind);
+      throw error;
     }
   }
 
@@ -551,6 +566,7 @@ export class FederationImpl<TContextData>
     ctxData: TContextData,
     signal?: AbortSignal,
     queue?: keyof FederationQueueOptions,
+    automatic = false,
   ): Promise<void> {
     if (
       this.inboxQueue == null && this.outboxQueue == null &&
@@ -562,32 +578,41 @@ export class FederationImpl<TContextData>
     const promises: Promise<void>[] = [];
     if (
       this.inboxQueue != null && (queue == null || queue === "inbox") &&
-      !this.inboxQueueStarted
+      !this.inboxQueueStarted &&
+      (!automatic || !this.#failedQueueListeners.has("inbox"))
     ) {
       logger.debug("Starting an inbox task worker.");
       this.inboxQueueStarted = true;
-      promises.push(this.#listenQueue(this.inboxQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("inbox", this.inboxQueue, ctxData, signal),
+      );
     }
     if (
       this.outboxQueue != null &&
       this.outboxQueue !== this.inboxQueue &&
       (queue == null || queue === "outbox") &&
-      !this.outboxQueueStarted
+      !this.outboxQueueStarted &&
+      (!automatic || !this.#failedQueueListeners.has("outbox"))
     ) {
       logger.debug("Starting an outbox task worker.");
       this.outboxQueueStarted = true;
-      promises.push(this.#listenQueue(this.outboxQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("outbox", this.outboxQueue, ctxData, signal),
+      );
     }
     if (
       this.fanoutQueue != null &&
       this.fanoutQueue !== this.inboxQueue &&
       this.fanoutQueue !== this.outboxQueue &&
       (queue == null || queue === "fanout") &&
-      !this.fanoutQueueStarted
+      !this.fanoutQueueStarted &&
+      (!automatic || !this.#failedQueueListeners.has("fanout"))
     ) {
       logger.debug("Starting a fanout task worker.");
       this.fanoutQueueStarted = true;
-      promises.push(this.#listenQueue(this.fanoutQueue, ctxData, signal));
+      promises.push(
+        this.#listenQueue("fanout", this.fanoutQueue, ctxData, signal),
+      );
     }
     await Promise.all(promises);
   }
@@ -602,12 +627,14 @@ export class FederationImpl<TContextData>
    * callers that start workers deliberately.
    */
   _startQueueAutomatically(ctxData: TContextData): void {
-    this._startQueueInternal(ctxData).catch((error) => {
-      getLogger(["fedify", "federation", "queue"]).warn(
-        "Failed to start queue workers automatically: {error}",
-        { error },
-      );
-    });
+    this._startQueueInternal(ctxData, undefined, undefined, true).catch(
+      (error) => {
+        getLogger(["fedify", "federation", "queue"]).warn(
+          "Failed to start queue workers automatically: {error}",
+          { error },
+        );
+      },
+    );
   }
 
   processQueuedTask(

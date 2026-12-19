@@ -12,7 +12,15 @@ import {
   Object as APObject,
   traverseCollection,
 } from "@fedify/vocab";
-import { type DocumentLoader, UrlError } from "@fedify/vocab-runtime";
+import {
+  type DocumentLoader,
+  FetchError,
+  UrlError,
+} from "@fedify/vocab-runtime";
+import {
+  DEFAULT_DOCUMENT_LOADER_TIMEOUT,
+  MAX_DOCUMENT_LOADER_TIMEOUT,
+} from "@fedify/vocab-runtime/internal";
 import type { ResourceDescriptor } from "@fedify/webfinger";
 import { getLogger } from "@logtape/logtape";
 import { bindConfig } from "@optique/config";
@@ -315,17 +323,6 @@ The arguments can be either URLs or actor handles (e.g., ${"@username@domain"}),
   },
 );
 
-export class TimeoutError extends Error {
-  override name = "TimeoutError";
-  constructor(message: string) {
-    super(message);
-    this.name = "TimeoutError";
-  }
-}
-
-/**
- * Error thrown when a recursive lookup target cannot be fetched.
- */
 export class RecursiveLookupError extends Error {
   target: string;
   constructor(target: string) {
@@ -438,7 +435,7 @@ export async function writeObjectToStream(
     await endWritableStream(localFileStream);
   }
 
-  if (object instanceof APObject) {
+  if (localStream === process.stdout && object instanceof APObject) {
     imageUrls = await findAllImages(object);
   }
   if (localStream === process.stdout && imageUrls.length > 0) {
@@ -480,53 +477,39 @@ export async function collectAsyncItems<T>(
   }
 }
 
-const signalTimers = new WeakMap<AbortSignal, ReturnType<typeof setTimeout>>();
-
-export function createTimeoutSignal(
-  timeoutSeconds?: number,
-): AbortSignal | undefined {
-  if (timeoutSeconds == null) return undefined;
-  const controller = new AbortController();
-  const timerId = setTimeout(() => {
-    controller.abort(
-      new TimeoutError(`Request timed out after ${timeoutSeconds} seconds`),
-    );
-  }, timeoutSeconds * 1000);
-
-  signalTimers.set(controller.signal, timerId);
-
-  return controller.signal;
+/** Converts the CLI's seconds to an explicit loader deadline in milliseconds. */
+export function toDocumentLoaderTimeout(seconds?: number): number | undefined {
+  if (seconds == null) return undefined;
+  return Math.min(
+    MAX_DOCUMENT_LOADER_TIMEOUT,
+    Math.max(1, Math.ceil(seconds * 1000)),
+  );
 }
 
-export function clearTimeoutSignal(signal?: AbortSignal): void {
-  if (!signal) return;
-  const timerId = signalTimers.get(signal);
-  if (timerId !== undefined) {
-    clearTimeout(timerId);
-    signalTimers.delete(signal);
+export function isDocumentLoaderTimeout(error: unknown): boolean {
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (
+      error instanceof FetchError && error.cause instanceof Error &&
+      error.cause.name === "TimeoutError"
+    ) return true;
+
+    // jsonld stores remote context loader failures in details.cause.
+    const details = error.name === "jsonld.InvalidUrl" && "details" in error
+      ? error.details
+      : undefined;
+    error = typeof details === "object" && details != null &&
+        "cause" in details
+      ? details.cause ?? error.cause
+      : error.cause;
   }
-}
-
-function wrapDocumentLoaderWithTimeout(
-  loader: DocumentLoader,
-  timeoutSeconds?: number,
-): DocumentLoader {
-  if (timeoutSeconds == null) return loader;
-
-  return (url: string, options?) => {
-    const signal = createTimeoutSignal(timeoutSeconds);
-    return loader(url, { ...options, signal }).catch((error) => {
-      // Some runtimes report a truncated JSON body instead of the abort reason.
-      // Preserve the actual timeout when it interrupted the document loader.
-      if (signal?.aborted) throw signal.reason;
-      throw error;
-    }).finally(() => clearTimeoutSignal(signal));
-  };
+  return false;
 }
 
 function handleTimeoutError(
   spinner: { fail: (text: string) => void },
-  timeoutSeconds?: number,
+  timeoutSeconds: number,
   url?: string,
 ): void {
   const urlText = url ? ` for: ${colors.red(url)}` : "";
@@ -777,36 +760,43 @@ export async function runLookup(
   // against private addresses, while recursive fetches always disallow
   // private addresses regardless of the option (see the --recurse branch
   // below, which hardcodes `allowPrivateAddress: false`).
-  const initialBaseDocumentLoader = await getDocumentLoader({
-    userAgent: command.userAgent,
-    allowPrivateAddress: true,
-  });
-  const initialDocumentLoader = wrapDocumentLoaderWithTimeout(
-    initialBaseDocumentLoader,
-    command.timeout,
+  const timeout = toDocumentLoaderTimeout(command.timeout);
+  const timeoutSeconds = (timeout ?? DEFAULT_DOCUMENT_LOADER_TIMEOUT) / 1000;
+  const loaderOptions = { userAgent: command.userAgent, timeout };
+  let loaderTimedOut = false;
+  const trackTimeout =
+    (loader: DocumentLoader): DocumentLoader => async (url, options) => {
+      try {
+        return await loader(url, options);
+      } catch (error) {
+        if (isDocumentLoaderTimeout(error)) loaderTimedOut = true;
+        throw error;
+      }
+    };
+  const initialDocumentLoader = trackTimeout(
+    await getDocumentLoader({
+      ...loaderOptions,
+      allowPrivateAddress: true,
+    }),
   );
-  const baseDocumentLoader = await getDocumentLoader({
-    userAgent: command.userAgent,
-    allowPrivateAddress: command.allowPrivateAddress,
-  });
-  const documentLoader = wrapDocumentLoaderWithTimeout(
-    baseDocumentLoader,
-    command.timeout,
+  const documentLoader = trackTimeout(
+    await getDocumentLoader({
+      ...loaderOptions,
+      allowPrivateAddress: command.allowPrivateAddress,
+    }),
   );
-  const baseContextLoader = await getContextLoader({
-    userAgent: command.userAgent,
-    allowPrivateAddress: command.allowPrivateAddress,
-  });
-  const contextLoader = wrapDocumentLoaderWithTimeout(
-    baseContextLoader,
-    command.timeout,
+  const contextLoader = trackTimeout(
+    await getContextLoader({
+      ...loaderOptions,
+      allowPrivateAddress: command.allowPrivateAddress,
+    }),
   );
 
   let authLoader: DocumentLoader | undefined = undefined;
   let initialAuthLoader: DocumentLoader | undefined = undefined;
-  let authIdentity:
-    | { keyId: URL; privateKey: CryptoKey }
-    | undefined = undefined;
+  let createAuthLoader:
+    | ((allowPrivateAddress: boolean) => DocumentLoader)
+    | undefined;
   let outputStream: WriteStream | undefined;
   let outputStreamError: Error | undefined;
   const getOutputStream = (): WriteStream | undefined => {
@@ -841,6 +831,13 @@ export async function runLookup(
         {
           error,
         },
+      );
+    }
+    if (code !== 0 || cleanupFailed || loaderTimedOut) {
+      await Promise.all(
+        [process.stdout, process.stderr].map((stream) =>
+          new Promise<void>((resolve) => stream.write("", () => resolve()))
+        ),
       );
     }
     effectiveDeps.exit(cleanupFailed && code === 0 ? 1 : code);
@@ -884,46 +881,22 @@ export async function runLookup(
         { contextLoader },
       );
     }, { service: command.tunnelService });
-    authIdentity = {
+    const identity = {
       keyId: new URL("#main-key", server.url),
       privateKey: key.privateKey,
     };
-    const baseAuthLoader = getAuthenticatedDocumentLoader(
-      authIdentity,
-      {
-        allowPrivateAddress: command.allowPrivateAddress,
-        userAgent: command.userAgent,
+    const firstKnock = command.firstKnock;
+    createAuthLoader = (allowPrivateAddress: boolean) =>
+      trackTimeout(getAuthenticatedDocumentLoader(identity, {
+        ...loaderOptions,
+        allowPrivateAddress,
         specDeterminer: {
-          determineSpec() {
-            return command.firstKnock;
-          },
-          rememberSpec() {
-          },
+          determineSpec: () => firstKnock,
+          rememberSpec() {},
         },
-      },
-    );
-    authLoader = wrapDocumentLoaderWithTimeout(
-      baseAuthLoader,
-      command.timeout,
-    );
-    const initialBaseAuthLoader = getAuthenticatedDocumentLoader(
-      authIdentity,
-      {
-        allowPrivateAddress: true,
-        userAgent: command.userAgent,
-        specDeterminer: {
-          determineSpec() {
-            return command.firstKnock;
-          },
-          rememberSpec() {
-          },
-        },
-      },
-    );
-    initialAuthLoader = wrapDocumentLoaderWithTimeout(
-      initialBaseAuthLoader,
-      command.timeout,
-    );
+      }));
+    authLoader = createAuthLoader(command.allowPrivateAddress);
+    initialAuthLoader = createAuthLoader(true);
   }
 
   spinner.text = `Looking up the ${
@@ -937,42 +910,14 @@ export async function runLookup(
   }...`;
 
   if (command.recurse != null) {
-    const recursiveBaseDocumentLoader = await getDocumentLoader({
-      userAgent: command.userAgent,
-      allowPrivateAddress: false,
-    });
-    const recursiveDocumentLoader = wrapDocumentLoaderWithTimeout(
-      recursiveBaseDocumentLoader,
-      command.timeout,
+    const recursiveOptions = { ...loaderOptions, allowPrivateAddress: false };
+    const recursiveDocumentLoader = trackTimeout(
+      await getDocumentLoader(recursiveOptions),
     );
-    const recursiveBaseContextLoader = await getContextLoader({
-      userAgent: command.userAgent,
-      allowPrivateAddress: false,
-    });
-    const recursiveContextLoader = wrapDocumentLoaderWithTimeout(
-      recursiveBaseContextLoader,
-      command.timeout,
+    const recursiveContextLoader = trackTimeout(
+      await getContextLoader(recursiveOptions),
     );
-    const recursiveAuthLoader = command.authorizedFetch &&
-        authIdentity != null
-      ? wrapDocumentLoaderWithTimeout(
-        getAuthenticatedDocumentLoader(
-          authIdentity,
-          {
-            allowPrivateAddress: false,
-            userAgent: command.userAgent,
-            specDeterminer: {
-              determineSpec() {
-                return command.firstKnock;
-              },
-              rememberSpec() {
-              },
-            },
-          },
-        ),
-        command.timeout,
-      )
-      : undefined;
+    const recursiveAuthLoader = createAuthLoader?.(false);
     const initialLookupDocumentLoader: DocumentLoader = initialAuthLoader ??
       initialDocumentLoader;
     const recursiveLookupDocumentLoader: DocumentLoader = recursiveAuthLoader ??
@@ -996,8 +941,8 @@ export async function runLookup(
           userAgent: command.userAgent,
         });
       } catch (error) {
-        if (error instanceof TimeoutError) {
-          handleTimeoutError(spinner, command.timeout, url);
+        if (isDocumentLoaderTimeout(error)) {
+          handleTimeoutError(spinner, timeoutSeconds, url);
         } else {
           spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
           printLookupFailureHint(authLoader, error);
@@ -1079,14 +1024,9 @@ export async function runLookup(
             return;
           }
         }
-        logger.error(
-          "Failed to recursively fetch an object in chain: {error}",
-          {
-            error,
-          },
-        );
-        if (error instanceof TimeoutError) {
-          handleTimeoutError(spinner, command.timeout);
+        if (isDocumentLoaderTimeout(error)) {
+          logger.error("Recursive lookup timed out");
+          handleTimeoutError(spinner, timeoutSeconds);
         } else if (error instanceof RecursiveLookupError) {
           spinner.fail(
             `Failed to recursively fetch object: ${colors.red(error.target)}.`,
@@ -1184,6 +1124,7 @@ export async function runLookup(
 
   if (command.traverse) {
     let totalItems = 0;
+    let traversalTimedOut = false;
 
     for (let urlIndex = 0; urlIndex < command.urls.length; urlIndex++) {
       const url = command.urls[urlIndex];
@@ -1202,10 +1143,10 @@ export async function runLookup(
       const collection = result.object;
       if (collection == null) {
         if (
-          result.thrownError instanceof TimeoutError ||
-          result.failure?.error instanceof TimeoutError
+          isDocumentLoaderTimeout(result.thrownError) ||
+          isDocumentLoaderTimeout(result.failure?.error)
         ) {
-          handleTimeoutError(spinner, command.timeout, url);
+          handleTimeoutError(spinner, timeoutSeconds, url);
         } else {
           spinner.fail(`Failed to fetch object: ${colors.red(url)}.`);
           const diagnostic = describeLookupFailure(
@@ -1227,9 +1168,13 @@ export async function runLookup(
       }
       spinner.succeed(`Fetched collection: ${colors.green(url)}.`);
 
+      let collectionTimedOut = false;
       const diagnostics = createLookupDiagnostics(
         authLoader ?? documentLoader,
         contextLoader,
+        ({ error }) => {
+          if (isDocumentLoaderTimeout(error)) collectionTimedOut = true;
+        },
       );
       try {
         if (command.reverse) {
@@ -1257,13 +1202,19 @@ export async function runLookup(
                 getOutputStream(),
               );
             } catch (error) {
-              logger.error("Failed to write output for {url}: {error}", {
-                url,
-                error,
-              });
-              if (error instanceof TimeoutError) {
-                handleTimeoutError(spinner, command.timeout, url);
+              if (isDocumentLoaderTimeout(error)) {
+                collectionTimedOut = true;
+                if (command.suppressErrors) {
+                  totalItems++;
+                  continue;
+                }
+                logger.error("Collection item output timed out");
+                handleTimeoutError(spinner, timeoutSeconds, url);
               } else {
+                logger.error("Failed to write output for {url}: {error}", {
+                  url,
+                  error,
+                });
                 spinner.fail(`Failed to write output for: ${colors.red(url)}.`);
                 const diagnostic = describeLookupFailure(
                   { error, source: "other" },
@@ -1299,13 +1250,19 @@ export async function runLookup(
                 getOutputStream(),
               );
             } catch (error) {
-              logger.error("Failed to write output for {url}: {error}", {
-                url,
-                error,
-              });
-              if (error instanceof TimeoutError) {
-                handleTimeoutError(spinner, command.timeout, url);
+              if (isDocumentLoaderTimeout(error)) {
+                collectionTimedOut = true;
+                if (command.suppressErrors) {
+                  totalItems++;
+                  continue;
+                }
+                logger.error("Collection item output timed out");
+                handleTimeoutError(spinner, timeoutSeconds, url);
               } else {
+                logger.error("Failed to write output for {url}: {error}", {
+                  url,
+                  error,
+                });
                 spinner.fail(`Failed to write output for: ${colors.red(url)}.`);
                 const diagnostic = describeLookupFailure(
                   { error, source: "other" },
@@ -1321,17 +1278,19 @@ export async function runLookup(
           }
         }
       } catch (error) {
-        logger.error("Failed to complete the traversal for {url}: {error}", {
-          url,
-          error,
-        });
         const failure = diagnostics.getContextFailure() ??
           diagnostics.getObjectFailure() ?? { error, source: "other" as const };
         if (
-          error instanceof TimeoutError || failure.error instanceof TimeoutError
+          isDocumentLoaderTimeout(error) ||
+          isDocumentLoaderTimeout(failure.error)
         ) {
-          handleTimeoutError(spinner, command.timeout, url);
+          logger.error("Collection traversal timed out");
+          handleTimeoutError(spinner, timeoutSeconds, url);
         } else {
+          logger.error("Failed to complete the traversal for {url}: {error}", {
+            url,
+            error,
+          });
           spinner.fail(
             `Failed to complete the traversal for: ${colors.red(url)}.`,
           );
@@ -1355,10 +1314,15 @@ export async function runLookup(
         await finalizeAndExit(1);
         return;
       }
+      if (collectionTimedOut) {
+        handleTimeoutError(spinner, timeoutSeconds, url);
+        traversalTimedOut = true;
+      }
     }
-    spinner.succeed("Successfully fetched all items in the collection.");
-
-    await finalizeAndExit(0);
+    if (!traversalTimedOut) {
+      spinner.succeed("Successfully fetched all items in the collection.");
+    }
+    await finalizeAndExit(traversalTimedOut ? 1 : 0);
     return;
   }
 
@@ -1381,10 +1345,10 @@ export async function runLookup(
     const url = command.urls[i];
     if (obj == null) {
       if (
-        result.thrownError instanceof TimeoutError ||
-        result.failure?.error instanceof TimeoutError
+        isDocumentLoaderTimeout(result.thrownError) ||
+        isDocumentLoaderTimeout(result.failure?.error)
       ) {
-        handleTimeoutError(spinner, command.timeout, url);
+        handleTimeoutError(spinner, timeoutSeconds, url);
       } else {
         spinner.fail(`Failed to fetch ${colors.red(url)}`);
         const diagnostic = describeLookupFailure(
@@ -1412,10 +1376,15 @@ export async function runLookup(
         getOutputStream(),
       );
     } catch (error) {
-      logger.error("Failed to write lookup output: {error}", { error });
-      spinner.fail("Failed to write output.");
-      await finalizeAndExit(1);
-      return;
+      if (isDocumentLoaderTimeout(error)) {
+        handleTimeoutError(spinner, timeoutSeconds, obj.id?.href);
+        success = false;
+      } else {
+        logger.error("Failed to write lookup output: {error}", { error });
+        spinner.fail("Failed to write output.");
+        await finalizeAndExit(1);
+        return;
+      }
     }
     printedCount++;
   }
@@ -1426,8 +1395,8 @@ export async function runLookup(
         : "Successfully fetched the object.",
     );
   }
-  if (!success) {
-    await finalizeAndExit(1);
+  if (!success || loaderTimedOut) {
+    await finalizeAndExit(success ? 0 : 1);
     return;
   }
   try {

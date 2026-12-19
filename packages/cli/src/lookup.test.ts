@@ -1,4 +1,5 @@
 import { Activity, Collection, Note } from "@fedify/vocab";
+import { FetchError } from "@fedify/vocab-runtime";
 import { clearActiveConfig, setActiveConfig } from "@optique/config";
 import { runWithConfig } from "@optique/config/run";
 import { parse } from "@optique/core/parser";
@@ -14,18 +15,17 @@ import { configContext } from "./config.ts";
 import { getContextLoader } from "./docloader.ts";
 import {
   authorizedFetchOption,
-  clearTimeoutSignal,
   collectAsyncItems,
   collectRecursiveObjects,
-  createTimeoutSignal,
   getLookupFailureHint,
   getRecursiveTargetId,
+  isDocumentLoaderTimeout,
   lookupCommand,
   RecursiveLookupError,
   runLookup,
   shouldPrintLookupFailureHint,
   shouldSuggestSuppressErrorsForLookupFailure,
-  TimeoutError,
+  toDocumentLoaderTimeout,
   toPresentationOrder,
   writeObjectToStream,
   writeSeparator,
@@ -263,49 +263,51 @@ test("writeObjectToStream - rejects when stream emits write error", async () => 
   );
 });
 
-test("createTimeoutSignal - returns undefined when no timeout specified", () => {
-  const signal = createTimeoutSignal();
-  assert.strictEqual(signal, undefined);
+test("lookup converts an explicit timeout without capping it at the default", () => {
+  assert.strictEqual(toDocumentLoaderTimeout(), undefined);
+  assert.strictEqual(toDocumentLoaderTimeout(0), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(0.0001), 1);
+  assert.strictEqual(toDocumentLoaderTimeout(15), 15_000);
+  assert.strictEqual(toDocumentLoaderTimeout(3_000_000), 2_147_483_647);
 });
 
-test("createTimeoutSignal - returns undefined when timeout is null", () => {
-  const signal = createTimeoutSignal(undefined);
-  assert.strictEqual(signal, undefined);
+test("lookup recognizes a document loader timeout", () => {
+  const error = new FetchError("https://example.com/");
+  assert.strictEqual(isDocumentLoaderTimeout(error), false);
+  error.cause = new DOMException("Timed out", "TimeoutError");
+  assert.strictEqual(isDocumentLoaderTimeout(error), true);
+  assert.strictEqual(isDocumentLoaderTimeout(error.cause), false);
 });
 
-test("createTimeoutSignal - creates AbortSignal that aborts after timeout", async () => {
-  const signal = createTimeoutSignal(0.1);
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  await new Promise((resolve) => setTimeout(resolve, 150));
-
-  assert.ok(signal.aborted);
-  assert.ok(signal.reason instanceof TimeoutError);
-  assert.equal(
-    (signal.reason as TimeoutError).message,
-    "Request timed out after 0.1 seconds",
+test("lookup recognizes wrapped loader timeouts without masking other errors", () => {
+  const timeout = new FetchError("https://example.com/");
+  timeout.cause = new DOMException("Timed out", "TimeoutError");
+  const wrapContextFailure = (cause: unknown) =>
+    Object.assign(new Error("Could not load context"), {
+      name: "jsonld.InvalidUrl",
+      details: { cause },
+    });
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      new Error("Could not prepare output", {
+        cause: wrapContextFailure(timeout),
+      }),
+    ),
+    true,
   );
-});
-
-test("createTimeoutSignal - signal is not aborted before timeout", () => {
-  const signal = createTimeoutSignal(1); // 1 second timeout
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  clearTimeoutSignal(signal);
-});
-
-test("clearTimeoutSignal - cleans up timer properly", async () => {
-  const signal = createTimeoutSignal(0.05); // 50ms timeout
-  assert.ok(signal);
-  assert.ok(!signal.aborted);
-
-  clearTimeoutSignal(signal);
-
-  await new Promise((resolve) => setTimeout(resolve, 100));
-
-  assert.ok(!signal.aborted);
+  assert.strictEqual(
+    isDocumentLoaderTimeout(
+      wrapContextFailure(new SyntaxError("Invalid JSON")),
+    ),
+    false,
+  );
+  assert.strictEqual(
+    isDocumentLoaderTimeout(wrapContextFailure(timeout.cause)),
+    false,
+  );
+  const cycle = wrapContextFailure(undefined);
+  cycle.details.cause = cycle;
+  assert.strictEqual(isDocumentLoaderTimeout(cycle), false);
 });
 
 test("authorizedFetchOption - parses successfully without -a flag", () => {
@@ -997,10 +999,14 @@ test("runLookup - prints DNS guidance for a thrown recursive lookup failure", as
   await mkdir(testDir, { recursive: true });
   let stderr = "";
   const originalWrite = process.stderr.write;
-  process.stderr.write = (chunk: string | Uint8Array): boolean => {
+  process.stderr.write = ((
+    chunk: string | Uint8Array,
+    callback?: () => void,
+  ): boolean => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+    callback?.();
     return true;
-  };
+  }) as typeof process.stderr.write;
   try {
     const rootUrl = "https://lookup.test/root";
     const root = new Note({
@@ -1038,10 +1044,14 @@ test("runLookup - prints DNS guidance for a thrown recursive lookup failure", as
 test("runLookup - does not treat a DNS UrlError with a private-address message as private during traversal", async () => {
   let stderr = "";
   const originalWrite = process.stderr.write;
-  process.stderr.write = (chunk: string | Uint8Array): boolean => {
+  process.stderr.write = ((
+    chunk: string | Uint8Array,
+    callback?: () => void,
+  ): boolean => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+    callback?.();
     return true;
-  };
+  }) as typeof process.stderr.write;
   try {
     const exitCode = await runLookupAndCaptureExitCode(
       createLookupRunCommand({

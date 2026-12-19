@@ -1134,6 +1134,8 @@ async function verifyRequestDraft(
           keyCache: {
             get: () => Promise.resolve(undefined),
             set: async (keyId, key) => await keyCache?.set(keyId, key),
+            setUnavailableIfAbsent: async (keyId, error) =>
+              await keyCache?.setUnavailableIfAbsent?.(keyId, error),
           },
         },
       );
@@ -1499,6 +1501,8 @@ async function verifyRequestRfc9421(
             keyCache: {
               get: () => Promise.resolve(undefined),
               set: async (keyId, key) => await keyCache?.set(keyId, key),
+              setUnavailableIfAbsent: async (keyId, error) =>
+                await keyCache?.setUnavailableIfAbsent?.(keyId, error),
             },
             spec: "rfc9421",
           },
@@ -1635,6 +1639,12 @@ async function fetchDoubleKnockRequest(
     ? 2
     : 1;
   for (let attempt = 1;; attempt++) {
+    const alreadyAborted = getAbortedSignal(
+      signal,
+      request.signal,
+      signedRequest.signal,
+    );
+    if (alreadyAborted != null) throw getAbortReason(alreadyAborted);
     try {
       return await session.fetch(signedRequest, {
         // Since Bun has a bug that ignores the `Request.redirect` option,

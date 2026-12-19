@@ -2,6 +2,7 @@
 // TODO(Jiwon Kwon): Consolidate the duplicated body helpers in @fedify/vocab-runtime,
 // @fedify/webfinger, and @fedify/fedify into a shared implementation.
 import { getLogger } from "@logtape/logtape";
+import { raceWithDocumentLoaderAbort } from "./docloader-timeout.ts";
 import { FetchError } from "./request.ts";
 
 /** Decoded JSON body limit: 16 MiB.  @internal */
@@ -31,6 +32,7 @@ function validateBodySizeLimit(maxBytes: number): void {
  * @param message The response or request to read.
  * @param maxBytes The maximum number of decoded bytes to read.
  * @param url The URL to include in errors and logs.
+ * @param signal An optional signal for cancelling the read.
  * @returns The decoded body text.
  * @throws {BodyTooLargeError} If the body exceeds the limit.
  * @internal
@@ -39,6 +41,7 @@ export async function readBoundedText(
   message: Pick<Request, "body" | "headers">,
   maxBytes: number,
   url: string | URL,
+  signal?: AbortSignal,
 ): Promise<string> {
   validateBodySizeLimit(maxBytes);
   const reader = message.body?.getReader();
@@ -50,6 +53,7 @@ export async function readBoundedText(
     throw new BodyTooLargeError(url, maxBytes);
   };
   try {
+    signal?.throwIfAborted();
     // Content-Length describes the encoded body when compression is used.
     // Only use it as an early rejection for an unencoded body.
     const length = message.headers.get("Content-Length");
@@ -76,7 +80,10 @@ export async function readBoundedText(
     try {
       const chunks: string[] = [];
       while (true) {
-        const { done, value } = await textReader.read();
+        const reading = textReader.read();
+        const { done, value } = signal == null
+          ? await reading
+          : await raceWithDocumentLoaderAbort(reading, signal);
         if (done) break;
         chunks.push(value);
       }
