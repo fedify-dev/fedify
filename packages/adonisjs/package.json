@@ -1,6 +1,6 @@
 {
   "name": "@fedify/adonisjs",
-  "version": "2.4.7",
+  "version": "2.4.8",
   "description": "Integration package for Fedify with AdonisJS",
   "keywords": [
     "Fedify",
