@@ -204,6 +204,26 @@ federation.setOutboxListeners("/users/{identifier}/outbox")
   );
 }
 
+for (const assignment of ["", "if (false) run = otherFn;", "run = otherFn;"]) {
+  test(
+    `${ruleName}: known completion helper after ${assignment || "no reassignment"}`,
+    lintTest({
+      code: `
+import { Activity } from "@fedify/vocab";
+federation.setOutboxListeners("/users/{identifier}/outbox")
+  .on(Activity, async (ctx, activity) => {
+    let run = async () => { await ${arrayHelperDelivery}; };
+    ${assignment}
+    run();
+  });
+`,
+      rule,
+      ruleName,
+      expectedError: "Delivery is not awaited",
+    }),
+  );
+}
+
 for (const [producer, definition] of [
   ["map", `const deliverAll = () => ${arrayHelperMap};`],
   [

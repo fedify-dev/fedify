@@ -123,11 +123,12 @@ for (const [body, candidates] of [
   });
 }
 
-test("unknown writes also disqualify completion alternatives", () => {
+test("unknown writes only disqualify array inference", () => {
   const { index, reference } = inspect(`
     let probe = () => delivery();
     const unused = () => { probe = external; };
     probe();
   `);
-  equal(index.completionCandidates(reference).length, 0);
+  equal(index.resolve(reference), null);
+  equal(index.completionCandidates(reference).length, 1);
 });

@@ -10,7 +10,6 @@ interface Binding {
   initializers: FunctionLikeNode[] | null | undefined;
   written: boolean;
   replacements: FunctionLikeNode[];
-  unknownWrite: boolean;
 }
 
 interface Scope {
@@ -149,7 +148,6 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
           initializers: candidates,
           written: false,
           replacements: [],
-          unknownWrite: false,
         });
     });
   };
@@ -297,7 +295,6 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
           isFunctionLikeNode(fn)
         )
           binding.replacements.push(fn);
-        else binding.unknownWrite = true;
       });
   }
 
@@ -314,9 +311,9 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
       reference = unwrap(reference);
       if (reference.type !== "Identifier") return [];
       const binding = lookup(scopes.get(reference), reference.name);
-      // Preserve legacy may-carry-completion evidence for known literal
-      // alternatives. Never use this union to certify an array return shape.
-      return binding?.initializers != null && !binding.unknownWrite
+      // Completion evidence is additive across writes. Array inference
+      // separately requires an unwritten binding.
+      return binding?.initializers != null
         ? [...binding.initializers, ...binding.replacements]
         : [];
     },
