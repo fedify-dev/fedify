@@ -1114,6 +1114,25 @@ federation.setOutboxListeners("/users/{identifier}/outbox")
   }),
 );
 
+test(
+  `${ruleName}: a class decorator reassignment invalidates array inference`,
+  lintTest({
+    code: `
+import { Activity } from "@fedify/vocab";
+federation.setOutboxListeners("/users/{identifier}/outbox")
+  .on(Activity, async (ctx, activity) => {
+    let run = () => [${arrayHelperDelivery}];
+    await Promise.all(run());
+    @decorate(run = () => [])
+    class Decorated {}
+    await run();
+  });
+`,
+    rule,
+    ruleName,
+  }),
+);
+
 for (const replacement of [
   "([run!] = [finish]);",
   "({ run: run! } = { run: finish });",

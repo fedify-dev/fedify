@@ -220,6 +220,7 @@ export function indexHelperBindings(listener: FunctionLikeNode): {
     if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
       if (node.type === "ClassDeclaration")
         bind(scope, asNode(get(node, "id")));
+      visit(get(node, "decorators"), scope);
       visit(get(node, "superClass"), scope);
       const inner = makeScope(scope);
       bind(inner, asNode(get(node, "id")));

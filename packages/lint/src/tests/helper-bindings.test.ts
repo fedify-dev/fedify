@@ -44,6 +44,12 @@ for (const [body, stable] of [
     "let probe = () => []; const unused = { get value() { probe = () => []; } }; probe();",
     false,
   ],
+  [
+    // Deno's AST omits class-expression decorators. The parser used here
+    // exposes them, including writes outside the class name's scope.
+    "let probe = () => []; const C = @decorate(probe = () => []) class probe {}; probe();",
+    false,
+  ],
   ["const probe = () => []; probe.extra = () => {}; probe();", true],
   [
     "const probe = () => []; for ([probe.extra = () => {}] of [[]]) {} probe();",
