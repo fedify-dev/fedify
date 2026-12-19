@@ -6,7 +6,7 @@ Fedify changelog
 Version 2.1.33
 --------------
 
-To be released.
+Released on December 20, 2026.
 
 ### @fedify/fedify
 
