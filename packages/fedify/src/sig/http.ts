@@ -266,7 +266,7 @@ export function createRfc9421SignatureBase(
     } else if (component === "@path") {
       value = url.pathname;
     } else if (component === "@query") {
-      value = url.search.startsWith("?") ? url.search.slice(1) : url.search;
+      value = url.search || "?";
     } else if (component === "@query-param") {
       throw new Error("@query-param requires a parameter name");
     } else if (component === "@status") {
@@ -305,9 +305,9 @@ export function formatRfc9421Signature(
   components: string[],
   parameters: string,
 ): [string, string] {
-  const signatureInputValue = `sig1=("${
-    components.join('" "')
-  }");${parameters}`;
+  const signatureInputValue = `sig1=(${
+    components.map((component) => `"${component}"`).join(" ")
+  });${parameters}`;
   const signatureValue = `sig1=:${encodeBase64(signature)}:`;
   return [signatureInputValue, signatureValue];
 }
@@ -1075,6 +1075,25 @@ async function verifyRequestRfc9421(
       logger.debug(
         "Failed to verify; missing created timestamp in signature {signatureName}.",
         { signatureName: sigName, signatureInput: signatureInputHeader },
+      );
+      continue;
+    }
+
+    const covered = new Set(sigInput.components);
+    const hasSearch = new URL(request.url).search !== "";
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
+    if (
+      !(
+        covered.has("@method") &&
+        (covered.has("@target-uri") ||
+          (covered.has("@authority") && covered.has("@path") &&
+            (covered.has("@query") || !hasSearch))) &&
+        (covered.has("content-digest") || !hasBody)
+      )
+    ) {
+      logger.debug(
+        "Failed to verify; signature does not cover the required request components.",
+        { components: sigInput.components },
       );
       continue;
     }

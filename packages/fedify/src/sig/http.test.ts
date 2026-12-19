@@ -478,6 +478,27 @@ test("createRfc9421SignatureBase()", () => {
   assertEquals(signatureBase, expected);
 });
 
+test("createRfc9421SignatureBase() formats @query per RFC 9421", () => {
+  const parameters = formatRfc9421SignatureParameters({
+    algorithm: "rsa-v1_5-sha256",
+    keyId: new URL("https://example.com/key"),
+    created: 1709626184,
+  });
+  for (
+    const [url, expectedQuery] of [
+      ["https://example.com/path?query=value", `"@query": ?query=value`],
+      ["https://example.com/path", `"@query": ?`],
+    ]
+  ) {
+    const signatureBase = createRfc9421SignatureBase(
+      new Request(url),
+      ["@query"],
+      parameters,
+    );
+    assertEquals(signatureBase.split("\n")[0], expectedQuery);
+  }
+});
+
 test("formatRfc9421Signature()", () => {
   const signature = new Uint8Array([1, 2, 3, 4]);
   const keyId = new URL("https://example.com/key");
@@ -497,6 +518,22 @@ test("formatRfc9421Signature()", () => {
   );
   // cSpell: disable-next-line
   assertEquals(signatureHeader, `sig1=:AQIDBA==:`);
+});
+
+test("formatRfc9421Signature() formats an empty component list", () => {
+  const [signatureInput] = formatRfc9421Signature(
+    new Uint8Array([1]),
+    [],
+    formatRfc9421SignatureParameters({
+      algorithm: "rsa-v1_5-sha256",
+      keyId: new URL("https://example.com/key"),
+      created: 1709626184,
+    }),
+  );
+  assertEquals(
+    signatureInput,
+    `sig1=();alg="rsa-v1_5-sha256";keyid="https://example.com/key";created=1709626184`,
+  );
 });
 
 test("parseRfc9421SignatureInput()", () => {
@@ -653,6 +690,47 @@ for (
     );
   });
 }
+
+test("verifyRequest() [rfc9421] rejects missing request coverage before key lookup", async () => {
+  const cases = [
+    {
+      missing: "content-digest",
+      components: '"@method" "@target-uri"',
+      method: "POST",
+      body: "Hello, world!",
+    },
+    { missing: "@method", components: '"@target-uri"', method: "GET" },
+    { missing: "target", components: '"@method"', method: "GET" },
+    {
+      missing: "@query",
+      components: '"@method" "@authority" "@path"',
+      method: "GET",
+    },
+  ];
+  for (const { missing, components, method, body } of cases) {
+    const request = new Request("https://example.com/inbox?mode=test", {
+      method,
+      body,
+      headers: {
+        "Signature-Input":
+          `sig1=(${components});created=1709626184;keyid="https://example.com/key2"`,
+        Signature: "sig1=:AAAAAA==:",
+      },
+    });
+    const loaded: string[] = [];
+    const key = await verifyRequest(request, {
+      spec: "rfc9421",
+      currentTime: Temporal.Instant.from("2024-03-05T08:09:44Z"),
+      contextLoader: mockDocumentLoader,
+      documentLoader: (url, options) => {
+        loaded.push(url);
+        return mockDocumentLoader(url, options);
+      },
+    });
+    assertEquals(key, null, `Missing ${missing}`);
+    assertEquals(loaded, [], `Missing ${missing} should skip key lookup`);
+  }
+});
 
 test("verifyRequest() [rfc9421] manual POST verification", async () => {
   // We can't easily test full POST verification due to body consumption issues,
