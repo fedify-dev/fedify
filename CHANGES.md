@@ -16,6 +16,9 @@ To be released.
     disable the deadline.  The default key cache can record a timeout for an
     uncached key without overwriting a concurrent lookup's verified result.
     [[#1441], [#1489] by Hong Minhee\]
+ -  Fixed the CommonJS declarations for `@fedify/fedify/runtime` so TypeScript
+    can check the legacy runtime import with `skipLibCheck` disabled.
+    [[#1425], [#1491] by Hong Minhee\]
  -  Object Integrity Proof verification now skips proofs that declare an
     unsupported cryptosuite while still validating supported proofs and their
     authorship.  An unsupported-only proof set cannot authenticate an object.
@@ -24,10 +27,12 @@ To be released.
     containing embedded actors with unsupported inline assertion keys.
     [[#1476], [#1486] by Hong Minhee\]
 
+[#1425]: https://github.com/fedify-dev/fedify/issues/1425
 [#1441]: https://github.com/fedify-dev/fedify/issues/1441
 [#1476]: https://github.com/fedify-dev/fedify/issues/1476
 [#1486]: https://github.com/fedify-dev/fedify/pull/1486
 [#1489]: https://github.com/fedify-dev/fedify/pull/1489
+[#1491]: https://github.com/fedify-dev/fedify/pull/1491
 
 ### @fedify/cli
 
@@ -348,6 +353,9 @@ To be released.
     deadline covers redirects, alternate documents, and response bodies.
     Pass a `timeout` in milliseconds to change it, or `null` to disable it.
     [[#1441], [#1489] by Hong Minhee\]
+ -  Fixed TypeScript declaration checking for `@fedify/vocab-runtime/jsonld`.
+    The package continues to use the JSON-LD types already available to the
+    consumer.  [[#1425], [#1491] by Hong Minhee\]
 
 
 Version 2.0.36
