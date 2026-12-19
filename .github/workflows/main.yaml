@@ -220,6 +220,12 @@ jobs:
     - run: mise run codegen
     - run: deno publish --dry-run --allow-slow-types
     - run: pnpm publish --recursive --dry-run --no-git-checks --ignore-scripts
+
+  test-npm-declarations:
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    steps:
+    - uses: actions/checkout@v7
+    - uses: ./.github/actions/setup-mise
     - run: mise run test:declarations:pack
 
   # ===========================================================================
@@ -303,7 +309,7 @@ jobs:
 
   build-packages:
     if: github.event_name == 'push'
-    needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, determine-version]
+    needs: [test, test-node, test-bun, test-cfworkers, lint, release-test, test-npm-declarations, determine-version]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v7
