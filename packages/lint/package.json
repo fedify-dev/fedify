@@ -1,6 +1,6 @@
 {
   "name": "@fedify/lint",
-  "version": "2.0.37",
+  "version": "2.0.38",
   "description": "Fedify linting rules and plugins",
   "keywords": [
     "Fedify",
