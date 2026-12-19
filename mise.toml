@@ -173,6 +173,13 @@ done
 description = "Check that Deno preserves pnpm links and package packing"
 run = "node scripts/test_pack.mjs"
 
+[tasks."test:declarations:pack"]
+description = "Check npm declarations in isolated TypeScript consumers"
+run = """
+mise run prepare-each fedify vocab-runtime vocab vocab-tools webfinger
+node scripts/test_declarations_pack.mjs
+"""
+
 [tasks."test:testing:pack"]
 description = "Check @fedify/testing tarballs in isolated Node.js and Bun consumers"
 run = """

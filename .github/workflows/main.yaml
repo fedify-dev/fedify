@@ -220,6 +220,7 @@ jobs:
     - run: mise run codegen
     - run: deno publish --dry-run --allow-slow-types
     - run: pnpm publish --recursive --dry-run --no-git-checks --ignore-scripts
+    - run: mise run test:declarations:pack
 
   # ===========================================================================
   # PR-only jobs: Validate CLI and docs build
