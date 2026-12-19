@@ -33,7 +33,7 @@ import { readAdvisory } from "./advisory-read.ts";
 const logger = getLogger(["fedify", "utils", "docloader"]);
 const DEFAULT_MAX_REDIRECTION = 20;
 interface PendingSpecWrite {
-  latest?: { spec: HttpMessageSignaturesSpec };
+  latest?: HttpMessageSignaturesSpec;
 }
 const pendingSpecWrites = new WeakMap<
   HttpMessageSignaturesSpecDeterminer,
@@ -50,37 +50,16 @@ async function rememberAuthenticatedSpec(
   pendingSpecWrites.set(determiner, writes);
   const active = writes.get(origin);
   if (active != null) {
-    active.latest = { spec };
+    active.latest = spec;
     return;
   }
 
-  const state: PendingSpecWrite = {};
-  writes.set(origin, state);
+  writes.set(origin, {});
   try {
     await determiner.rememberSpec(origin, spec);
   } finally {
-    // The caller owns only its first write.  Later loads can finish while
-    // storage is pending, and their latest preference is persisted in order.
-    void flush();
-  }
-
-  async function flush(): Promise<void> {
-    let attempted: PendingSpecWrite["latest"];
-    try {
-      while (state.latest != null && state.latest !== attempted) {
-        attempted = state.latest;
-        try {
-          await determiner.rememberSpec(origin, attempted.spec);
-        } catch (error) {
-          logger.debug(
-            "Failed to save the HTTP signature preference for {origin}: {error}",
-            { origin, error },
-          );
-        }
-      }
-    } finally {
-      writes.delete(origin);
-    }
+    // Another writer may have saved a newer preference while this write waited.
+    writes.delete(origin);
   }
 }
 
@@ -96,9 +75,10 @@ export interface GetAuthenticatedDocumentLoaderOptions
    * It determines the spec to use for signing requests.
    * It is used for double-knocking
    * (see <https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions>).
-   * Authenticated loaders sharing a determiner serialize preference writes
-   * for each origin.  While a write is pending, later loads give the persisted
-   * preference a short time to load and can fall back to a deferred one.
+   * Authenticated loaders sharing a determiner keep at most one preference
+   * write in flight per origin.  While that write is pending, later loads
+   * prefer the stored value and keep newly learned preferences in memory as
+   * a fallback until the write settles.
    * @since 1.6.0
    */
   specDeterminer?: HttpMessageSignaturesSpecDeterminer;
@@ -217,12 +197,12 @@ export function createAuthenticatedDocumentLoader(
               : readAdvisory(
                 () => Promise.resolve(specDeterminer.determineSpec(origin)),
                 resolvedTimeout == null ? undefined : resolvedTimeout / 10,
-              ).then((stored) => stored ?? deferred.spec, (error) => {
+              ).then((stored) => stored ?? deferred, (error) => {
                 logger.debug(
                   "Failed to read the HTTP signature preference for {origin}: {error}",
                   { origin, error },
                 );
-                return deferred.spec;
+                return deferred;
               });
             return signal == null
               ? read

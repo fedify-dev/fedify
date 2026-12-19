@@ -9,7 +9,7 @@ import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { assertEquals, assertRejects } from "@std/assert";
 import fetchMock from "fetch-mock";
 import { deepStrictEqual, ok, rejects, throws } from "node:assert/strict";
-import { verifyRequest } from "../sig/http.ts";
+import { type HttpMessageSignaturesSpec, verifyRequest } from "../sig/http.ts";
 import { rsaPrivateKey2 } from "../testing/keys.ts";
 import {
   createAuthenticatedDocumentLoader,
@@ -99,24 +99,22 @@ test("authenticated loader retries return while a preference write is pending", 
   const url = "https://example.com/preference";
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const savedLatest = Promise.withResolvers<void>();
   const stalledRead = Promise.withResolvers<"rfc9421">();
   const writes: string[] = [];
   const attempts: boolean[] = [];
   let stallRead = false;
-  let remembered: string | undefined;
+  let remembered: HttpMessageSignaturesSpec | undefined;
   const specDeterminer = {
     determineSpec() {
-      return stallRead ? stalledRead.promise : "rfc9421" as const;
+      return stallRead ? stalledRead.promise : remembered ?? "rfc9421";
     },
-    async rememberSpec(_origin: string, spec: string) {
+    async rememberSpec(_origin: string, spec: HttpMessageSignaturesSpec) {
       writes.push(spec);
       if (writes.length === 1) {
         started.resolve();
         await release.promise;
       }
       remembered = spec;
-      if (spec === "draft-cavage-http-signatures-12") savedLatest.resolve();
     },
   };
   const deps = {
@@ -161,8 +159,15 @@ test("authenticated loader retries return while a preference write is pending", 
     deepStrictEqual((await retry(url, { signal })).document, {});
     deepStrictEqual(attempts, [true, true, false, true, false, false]);
     deepStrictEqual(writes, ["rfc9421"]);
-    release.resolve();
-    await savedLatest.promise;
+    // A different writer saves a preference before the in-flight write fails.
+    remembered = "rfc9421";
+    release.reject(new Error("Preference write failed"));
+    await release.promise.catch(() => {});
+    await Promise.resolve();
+    deepStrictEqual(writes, ["rfc9421"]);
+    deepStrictEqual(remembered, "rfc9421");
+    stallRead = false;
+    deepStrictEqual((await retry(url, { signal })).document, {});
     deepStrictEqual(writes, ["rfc9421", "draft-cavage-http-signatures-12"]);
     deepStrictEqual(remembered, "draft-cavage-http-signatures-12");
   } finally {
