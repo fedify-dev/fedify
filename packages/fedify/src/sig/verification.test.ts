@@ -411,19 +411,19 @@ test("signature evidence excludes keys loaded before canonicalization errors", a
     loaders,
   );
   const json = (await signed.toJsonLd(loaders)) as Record<string, unknown>;
+  // JSON allows a number beyond the double range, which the JSON
+  // Canonicalization Scheme rejects, so no proof can sign the document
+  // (https://github.com/fedify-dev/fedify/issues/1483):
   json.extra = JSON.parse("1e400");
   const evidence = observation();
-  let thrown = false;
-  try {
+  strictEqual(
     await verifyObject(Activity, json, {
       ...loaders,
       [verificationObservation]: evidence,
-    });
-  } catch {
-    thrown = true;
-  }
-  strictEqual(thrown, true);
+    }),
+    null,
+  );
   const check = evidence.attempts[0].checks[0];
-  strictEqual(check.status, "error");
+  strictEqual(check.status, "rejected");
   deepStrictEqual(check.triedKeys, []);
 });

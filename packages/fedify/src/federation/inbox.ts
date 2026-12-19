@@ -452,11 +452,13 @@ export async function routeActivity<TContextData>({
     const maxMessageSize = queue.maxMessageSize;
     if (replayable === false) {
       // A worker could not interpret the activity the way it was
-      // authenticated, so it is processed while that interpretation is at
-      // hand:
+      // authenticated, because it uses a JSON-LD context that cannot be kept
+      // for the queue, or holds a number that JSON text cannot represent.
+      // It is processed while that interpretation is at hand:
       logger.warn(
-        "The incoming activity {activityId} uses a JSON-LD context that " +
-          "cannot be kept for the queue; processing it immediately instead.",
+        "The incoming activity {activityId} cannot be replayed from " +
+          "the queue as it was authenticated; processing it immediately " +
+          "instead.",
         { activityId: activity.id?.href, recipient },
       );
       message = undefined;
