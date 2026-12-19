@@ -46,7 +46,7 @@ function openUnpinnedHop(url: string): Promise<PublicFetchSession> {
 }
 
 test("getDocumentLoader() defaults to a deadline while opening a hop", async () => {
-  const url = "https://example.com/deadline";
+  const url = "https://example.com/deadline?token=fixture-value";
   const { promise, resolve } = Promise.withResolvers<PublicFetchSession>();
   const { promise: closed, resolve: close } = Promise.withResolvers<void>();
   const loader = createDocumentLoader({}, { openHop: () => promise });
@@ -68,13 +68,27 @@ test("getDocumentLoader() defaults to a deadline while opening a hop", async () 
   try {
     deepStrictEqual(delay, 10_000);
     ok(expire != null);
-    expire();
-    await rejects(
-      loading,
-      (error) =>
-        error instanceof FetchError && error.url.href === url &&
-        error.cause instanceof DOMException &&
-        error.cause.name === "TimeoutError",
+    const { records } = await captureDocumentLoaderLogs(async () => {
+      expire?.();
+      await rejects(
+        loading,
+        (error) =>
+          error instanceof FetchError && error.url.href === url &&
+          error.cause instanceof DOMException &&
+          error.cause.name === "TimeoutError",
+      );
+    });
+    deepStrictEqual(
+      records.map(({ level, rawMessage, properties }) => ({
+        level,
+        rawMessage,
+        properties,
+      })),
+      [{
+        level: "error",
+        rawMessage: "Timed out after {timeout} ms while fetching a document",
+        properties: { timeout: 10_000 },
+      }],
     );
   } finally {
     resolve({

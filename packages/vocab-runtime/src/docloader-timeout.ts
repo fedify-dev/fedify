@@ -85,8 +85,8 @@ export function withDocumentLoaderTimeout(
     } catch (error) {
       if (error !== timeoutReason) throw error;
       getLogger(["fedify", "runtime", "docloader"]).error(
-        "Timed out after {timeout} ms while fetching document: {url}",
-        { timeout, url },
+        "Timed out after {timeout} ms while fetching a document",
+        { timeout },
       );
       const failure = new FetchError(url, `Timed out after ${timeout} ms`);
       failure.cause = timeoutReason;
