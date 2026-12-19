@@ -26,7 +26,16 @@ import {
   type RemoteDocument,
 } from "@fedify/vocab-runtime";
 import { asCryptoKey } from "@fedify/vocab-runtime/internal";
-import { getPortableActorGateways } from "@fedify/vocab-runtime/internal/jsonld-cache";
+import {
+  getPortableActorGateways,
+  markAuthenticatedContextLoader,
+  registerDocumentLoaderWrapper,
+} from "@fedify/vocab-runtime/internal/jsonld-cache";
+import {
+  createSnapshotContextLoader,
+  type PortableDocumentBinding,
+  portableDocumentBinding,
+} from "@fedify/vocab-runtime/internal/portable-dereference";
 import {
   isPlainJsonTree,
   retainSignedRepresentation,
@@ -645,7 +654,8 @@ export type VerifyPortableObjectProofResult =
  * @param jsonLd The JSON-LD object to verify the proof for.  Its proof
  *               properties are excluded from the message, but matching proof
  *               occurrences are used to authenticate the received proof
- *               configuration.
+ *               configuration. An explicit proof context must match the
+ *               complete document context because this API returns only the key.
  * @param proof The proof to verify.
  * @param options Additional options.  See also {@link VerifyProofOptions}.
  * @returns The public key that was used to sign the proof, or `null` if the
@@ -658,7 +668,15 @@ export async function verifyProof(
   proof: DataIntegrityProof,
   options: VerifyProofOptions = {},
 ): Promise<Multikey | null> {
-  return await verifyProofWithMessageDigestCache(jsonLd, proof, options);
+  const result = await verifyProofWithMessageDigestCache(
+    jsonLd,
+    proof,
+    options,
+    {
+      requireDocumentContext: true,
+    },
+  );
+  return result?.key ?? null;
 }
 
 /**
@@ -710,13 +728,14 @@ export async function verifyMapLocalProof(
       proofContextLoader,
     );
     if (candidate.proof == null) return await malformed();
-    return await verifyProofWithMessageDigestCache(
+    const result = await verifyProofWithMessageDigestCache(
       jsonLd,
       candidate.proof,
       options,
       { proofContextLoader, proofPropertyMode: "literal" },
       candidate,
     );
+    return result?.key ?? null;
   } catch {
     if (
       previousChecks != null &&
@@ -753,7 +772,7 @@ async function verifyProofWithMessageDigestCache(
   rawProofCandidate?: RawProofCandidate,
   // See the call in verifyPortableObjectProof() for why this exists.
   keyIdBoundByCaller = false,
-): Promise<Multikey | null> {
+): Promise<VerifiedProof | null> {
   if (options[verificationObservation] == null) {
     return await verifyProofWithMessageDigestCache(
       jsonLd,
@@ -775,7 +794,8 @@ async function verifyProofWithMessageDigestCache(
     options[verificationObservation]?.attempt != null &&
     options[verificationObservation]?.check == null
   ) {
-    return await observeCheck(
+    let result: VerifiedProof | null = null;
+    await observeCheck(
       options,
       {
         mechanism: "objectIntegrity",
@@ -785,16 +805,19 @@ async function verifyProofWithMessageDigestCache(
       rawProofCandidate?.declaredKeyId ??
         getDeclaredProofKeyId(rawProofCandidate?.value) ??
         proof.verificationMethodId?.href ?? null,
-      (observation) =>
-        verifyProofWithMessageDigestCache(
+      async (observation) => {
+        result = await verifyProofWithMessageDigestCache(
           jsonLd,
           proof,
           { ...options, [verificationObservation]: observation },
           messageDigestCache,
           rawProofCandidate,
           keyIdBoundByCaller,
-        ),
+        );
+        return result?.key ?? null;
+      },
     );
+    return result;
   }
   const tracerProvider = options.tracerProvider ?? trace.getTracerProvider();
   const tracer = tracerProvider.getTracer(metadata.name, metadata.version);
@@ -830,7 +853,7 @@ async function verifyProofWithMessageDigestCache(
         }
       }
       try {
-        const key = await verifyProofInternal(
+        const result = await verifyProofInternal(
           jsonLd,
           proof,
           options,
@@ -838,7 +861,7 @@ async function verifyProofWithMessageDigestCache(
           rawProofCandidate,
           keyIdBoundByCaller,
         );
-        if (key == null) {
+        if (result == null) {
           span.setStatus({ code: SpanStatusCode.ERROR });
           span.setAttribute(
             "activitypub.verification.failure_reason",
@@ -846,7 +869,7 @@ async function verifyProofWithMessageDigestCache(
               "invalidSignature",
           );
         } else verified = true;
-        return key;
+        return result;
       } catch (error) {
         threw = true;
         span.setStatus({
@@ -879,15 +902,27 @@ async function verifyProofWithMessageDigestCache(
   );
 }
 
+interface VerifiedProof {
+  readonly key: Multikey;
+  readonly document: Record<string, unknown>;
+  readonly proofDocument?: Record<string, unknown>;
+}
+
+interface ProofMessageCandidate {
+  readonly document: Record<string, unknown>;
+  readonly digest: ArrayBuffer;
+}
+
 interface ProofMessageDigests {
-  readonly onWire: ArrayBuffer;
-  readonly normalized: () => Promise<ArrayBuffer | null>;
+  readonly onWire: ProofMessageCandidate;
+  readonly normalized: () => Promise<ProofMessageCandidate | null>;
 }
 
 interface ProofMessageDigestCache {
   values?: Map<string, Promise<ProofMessageDigests>>;
   proofContextLoader?: DocumentLoader;
   proofPropertyMode?: "jsonLd" | "literal";
+  requireDocumentContext?: boolean;
   /**
    * The earliest expiration among the proof configurations accepted while
    * verifying one document, so that whatever the document vouches for is
@@ -1006,7 +1041,10 @@ async function createProofMessageDigests(
   context?: unknown,
   proofPropertyMode: "jsonLd" | "literal" = "jsonLd",
 ): Promise<ProofMessageDigests> {
-  const msg = { ...jsonLd };
+  const msg = structuredClone(jsonLd);
+  if (proofPropertyMode === "jsonLd" && context != null) {
+    msg["@context"] = structuredClone(context);
+  }
   if (proofPropertyMode === "literal") {
     delete msg.proof;
   } else {
@@ -1020,16 +1058,18 @@ async function createProofMessageDigests(
       delete msg[property];
     }
   }
-  if (proofPropertyMode === "jsonLd" && context != null) {
-    msg["@context"] = structuredClone(context);
-  }
   const encoder = new TextEncoder();
-  const digest = async (value: unknown): Promise<ArrayBuffer> => {
-    const bytes = encoder.encode(serialize(value));
-    return await crypto.subtle.digest("SHA-256", bytes);
+  const candidate = async (
+    document: Record<string, unknown>,
+  ): Promise<ProofMessageCandidate> => {
+    const bytes = encoder.encode(serialize(document));
+    return {
+      document,
+      digest: await crypto.subtle.digest("SHA-256", bytes),
+    };
   };
-  const onWire = await digest(msg);
-  let normalizedPromise: Promise<ArrayBuffer | null> | undefined;
+  const onWire = await candidate(msg);
+  let normalizedPromise: Promise<ProofMessageCandidate | null> | undefined;
   return {
     onWire,
     normalized() {
@@ -1040,7 +1080,9 @@ async function createProofMessageDigests(
           msg,
           preloadedOnlyDocumentLoader,
         );
-        return normalized === msg ? null : await digest(normalized);
+        return normalized === msg || !isJsonLdNode(normalized)
+          ? null
+          : await candidate(normalized);
       })();
       return normalizedPromise;
     },
@@ -1050,6 +1092,7 @@ async function createProofMessageDigests(
 interface ProofConfiguration {
   readonly value: Record<string, unknown>;
   readonly context: unknown;
+  readonly proofDocument?: Record<string, unknown>;
 }
 
 function contextValues(context: unknown): unknown[] {
@@ -1089,6 +1132,28 @@ function appendProofValues(values: unknown[], value: unknown): void {
   }
 }
 
+/**
+ * Checks for legacy queue entries whose proof provenance is unknown.
+ * An unavailable context cannot establish that the entry has no proof.
+ * @internal
+ */
+export async function mayHaveProofProperty(
+  document: unknown,
+  contextLoader: DocumentLoader,
+): Promise<boolean> {
+  if (!isJsonLdNode(document)) return false;
+  const names = await getJsonLdPropertyNames(
+    document,
+    SECURITY_PROOF,
+    ["proof", SECURITY_PROOF],
+    contextLoader,
+    undefined,
+    true,
+  );
+  return names == null ||
+    [...names].some((name) => globalThis.Object.hasOwn(document, name));
+}
+
 async function getRawProofValues(
   jsonLd: Record<string, unknown>,
   documentLoader: DocumentLoader,
@@ -1126,6 +1191,7 @@ interface RawProofCandidate {
   readonly proof: DataIntegrityProof | null;
   readonly reference?: string;
   readonly declaredKeyId?: string | null;
+  readonly baseUrl?: string;
 }
 
 // Replay contexts already read by the vocabulary parser when resolving raw
@@ -1387,6 +1453,7 @@ async function normalizeProofConfiguration(
   const context = receivedContext ?? documentContext;
   if (context != null) node["@context"] = structuredClone(context);
 
+  const proofDocument = { ...node };
   const proofValueProperties = await getJsonLdPropertyNames(
     node,
     SECURITY_PROOF_VALUE,
@@ -1395,7 +1462,7 @@ async function normalizeProofConfiguration(
     context,
   ) ?? new Set(["proofValue", SECURITY_PROOF_VALUE]);
   for (const property of proofValueProperties) delete node[property];
-  return { value: node, context };
+  return { value: node, context, proofDocument };
 }
 
 async function createProofConfiguration(
@@ -1632,7 +1699,7 @@ async function verifyProofInternal(
   rawProofCandidate?: RawProofCandidate,
   // See the call in verifyPortableObjectProof() for why this exists.
   keyIdBoundByCaller = false,
-): Promise<Multikey | null> {
+): Promise<VerifiedProof | null> {
   if (
     !isJsonLdNode(jsonLd) ||
     proof.cryptosuite !== "eddsa-jcs-2022" ||
@@ -1651,6 +1718,33 @@ async function verifyProofInternal(
     rawProofCandidate,
   );
   if (proofConfiguration == null) return null;
+  const sameContext = equalJsonValues(
+    contextValues(jsonLd["@context"] ?? null),
+    contextValues(proofConfiguration.context ?? null),
+  );
+  if (!sameContext && messageDigestCache.proofPropertyMode !== "literal") {
+    if (
+      messageDigestCache.requireDocumentContext || rawProofCandidate == null
+    ) {
+      return null;
+    }
+    // Authentication also relies on the fields parsed from the proof, such
+    // as its verification method.  Compare them under the authenticated
+    // context before using the received proof to choose a key.
+    const proofParseOptions = rawProofCandidate.baseUrl == null ? options : {
+      ...options,
+      baseUrl: parseIri(rawProofCandidate.baseUrl),
+    };
+    const [candidate] = await parseRawProofCandidates(
+      { "@context": proofConfiguration.context },
+      [rawProofCandidate.value],
+      proofParseOptions,
+      proofContextLoader,
+    );
+    if (candidate.proof == null || !sameProof(candidate.proof, proof)) {
+      return null;
+    }
+  }
   const validProofOptions = await hasValidProofOptions(
     proofConfiguration.value,
     options,
@@ -1775,11 +1869,21 @@ async function verifyProofInternal(
     messageDigestValues.set(messageDigestKey, messageDigestsPromise);
   }
   const messageDigests = await messageDigestsPromise;
-  if (await verifyCandidate(messageDigests.onWire)) return publicKey;
+  if (await verifyCandidate(messageDigests.onWire.digest)) {
+    return {
+      key: publicKey,
+      document: messageDigests.onWire.document,
+      proofDocument: proofConfiguration.proofDocument,
+    };
+  }
   if (messageDigestCache.proofPropertyMode !== "literal") {
-    const normalizedDigest = await messageDigests.normalized();
-    if (normalizedDigest != null && await verifyCandidate(normalizedDigest)) {
-      return publicKey;
+    const normalized = await messageDigests.normalized();
+    if (normalized != null && await verifyCandidate(normalized.digest)) {
+      return {
+        key: publicKey,
+        document: normalized.document,
+        proofDocument: proofConfiguration.proofDocument,
+      };
     }
   }
   if (fetchedKey.cached) {
@@ -1935,6 +2039,7 @@ export function classifyFep2277CoreType(
 async function expandPortableObjectRoot(
   jsonLd: unknown,
   contextLoader: DocumentLoader | undefined,
+  baseUrl?: URL,
 ): Promise<{
   root: Record<string, unknown>;
   proofContextLoader: DocumentLoader;
@@ -1952,6 +2057,7 @@ async function expandPortableObjectRoot(
   };
   const expanded = await jsonld.expand(jsonLd, {
     documentLoader: recordingLoader,
+    base: baseUrl?.href,
     keepFreeFloatingNodes: true,
   });
   if (expanded.length !== 1 || !isJsonLdNode(expanded[0])) {
@@ -2354,7 +2460,11 @@ export interface PortableObjectProofVerification {
 export async function verifyPortableObjectProofWithRoot(
   jsonLd: unknown,
   options: VerifyPortableObjectProofOptions = {},
+  useAuthenticatedRoot = false,
 ): Promise<PortableObjectProofVerification> {
+  const binding = (options as {
+    [portableDocumentBinding]?: PortableDocumentBinding;
+  })[portableDocumentBinding];
   const prepared = await preparePortableObjectProof(jsonLd, options);
   if (!prepared.prepared) {
     return {
@@ -2365,20 +2475,64 @@ export async function verifyPortableObjectProofWithRoot(
         : { objectType: prepared.objectType }),
     };
   }
-  const { root, objectType, proofContextLoader } = prepared;
-  const messageDigestCache: ProofMessageDigestCache = { proofContextLoader };
-  const result = await verifyPreparedPortableObjectProof(
-    jsonLd,
-    prepared,
-    options,
-    messageDigestCache,
+  const { proofContextLoader } = prepared;
+  const messageDigestCache: ProofMessageDigestCache = {
+    proofContextLoader,
+    requireDocumentContext: binding == null && !useAuthenticatedRoot,
+  };
+  const { document, proofDocuments, ...result } =
+    await verifyPreparedPortableObjectProof(
+      jsonLd,
+      prepared,
+      options,
+      messageDigestCache,
+    );
+  if (!result.verified || document == null || proofDocuments == null) {
+    return { result, root: prepared.root, objectType: prepared.objectType };
+  }
+  const { root } = await expandPortableObjectRoot(
+    document,
+    proofContextLoader,
+    binding?.baseUrl,
   );
-  const { expires } = messageDigestCache;
+  const objectType = classifyFep2277CoreType(root);
+  if (root["@id"] !== prepared.root["@id"]) {
+    return {
+      result: {
+        verified: false,
+        reason: { type: "invalidProof", proofIndex: 0 },
+      },
+    };
+  }
+  if (
+    objectType === "verificationMethod" || objectType === "publicKey" ||
+    objectType === "link"
+  ) {
+    return {
+      result: {
+        verified: false,
+        reason: { type: "unsupportedObjectType", objectType },
+      },
+    };
+  }
+  if (objectType === "actor" && !hasValidPortableActorGateways(root, true)) {
+    return { result: { verified: false, reason: { type: "invalidGateways" } } };
+  }
+  if (binding != null) {
+    // The runtime may parse the document again, but it shares the context
+    // snapshot used by this verification and uses the same base URL.
+    binding.document = {
+      ...document,
+      [SECURITY_PROOF]: proofDocuments.map((proof) => ({ "@graph": [proof] })),
+    };
+  }
   return {
     result,
     root,
     objectType,
-    ...(result.verified && expires != null ? { expires } : {}),
+    ...(messageDigestCache.expires == null ? {} : {
+      expires: messageDigestCache.expires,
+    }),
   };
 }
 
@@ -2387,10 +2541,17 @@ async function verifyPreparedPortableObjectProof(
   prepared: PreparedPortableObjectProof,
   options: VerifyPortableObjectProofOptions,
   messageDigestCache: ProofMessageDigestCache,
-): Promise<VerifyPortableObjectProofResult> {
+): Promise<
+  VerifyPortableObjectProofResult & {
+    readonly document?: Record<string, unknown>;
+    readonly proofDocuments?: readonly Record<string, unknown>[];
+  }
+> {
   const { proofs, rawProofValues, proofContextLoader } = prepared;
 
   const keys: Multikey[] = [];
+  const proofDocuments: Record<string, unknown>[] = [];
+  let document: Record<string, unknown> | undefined;
   const rawProofCandidates = await parseRawProofCandidates(
     jsonLd as Record<string, unknown>,
     rawProofValues,
@@ -2412,7 +2573,7 @@ async function verifyPreparedPortableObjectProof(
         reason: { type: "invalidProof", proofIndex },
       };
     }
-    const key = await verifyProofWithMessageDigestCache(
+    const verified = await verifyProofWithMessageDigestCache(
       jsonLd,
       proofs[proofIndex],
       options,
@@ -2438,15 +2599,21 @@ async function verifyPreparedPortableObjectProof(
       // own id is a fragment of; see `FetchKeyOptions.keyIdBoundByCaller`.
       true,
     );
-    if (key == null) {
+    if (
+      verified?.proofDocument == null ||
+      (document != null && document !== verified.document &&
+        !equalJsonValues(document, verified.document))
+    ) {
       return {
         verified: false,
         reason: { type: "invalidProof", proofIndex },
       };
     }
-    keys.push(key);
+    document = verified.document;
+    keys.push(verified.key);
+    proofDocuments.push(verified.proofDocument);
   }
-  return { verified: true, keys };
+  return { verified: true, keys, document, proofDocuments };
 }
 
 /**
@@ -2476,7 +2643,8 @@ export interface VerifyObjectOptions extends VerifyProofOptions {
  * @param jsonLd The JSON-LD object to verify.  It's assumed that the object
  *               is a compacted JSON-LD representation of a `T` with `@context`.
  * @param options Additional options.  See also {@link VerifyObjectOptions}.
- * @returns The object if it's verified, or `null` if it's not.
+ * @returns The object parsed from the authenticated document if the proofs
+ *          verify, or `null` if verification fails.
  * @throws {TypeError} If the object is invalid or unsupported.
  * @since 0.10.0
  */
@@ -2488,6 +2656,97 @@ export async function verifyObject<T extends Object>(
   jsonLd: unknown,
   options: VerifyObjectOptions = {},
 ): Promise<T | null> {
+  return (await verifyObjectWithDocument(cls, jsonLd, options))?.object ?? null;
+}
+
+/** @internal */
+interface VerifiedObject<T> {
+  readonly object: T;
+  readonly authenticatedDocument?: AuthenticatedObjectDocument;
+}
+
+/** The signed content and the context responses used to parse it. @internal */
+export interface AuthenticatedObjectDocument {
+  readonly document: Record<string, unknown>;
+  readonly contexts: readonly (readonly [string, RemoteDocument])[];
+  readonly baseUrl?: string;
+  readonly proofs: readonly AuthenticatedProofDocument[];
+}
+
+interface AuthenticatedProofDocument {
+  readonly document: Record<string, unknown>;
+  readonly baseUrl?: string;
+  readonly reference?: string;
+}
+
+/** Attaches verified proofs and preserves the authenticated JSON-LD. @internal */
+export async function withAuthenticatedProofs<T extends Object>(
+  object: T,
+  proofs: AuthenticatedObjectDocument["proofs"],
+  options: VerifyObjectOptions & { contextLoader: DocumentLoader },
+): Promise<T> {
+  const verified = object.clone({
+    proofs: await Promise.all(
+      proofs.map(({ document, baseUrl }) =>
+        DataIntegrityProof.fromJsonLd(document, {
+          ...options,
+          ...(baseUrl == null ? {} : { baseUrl: parseIri(baseUrl) }),
+        })
+      ),
+    ),
+  }, {
+    ...options,
+    verifyPortableObject: getDefaultPortableObjectVerifier(object),
+  }) as T;
+  // Keep the vocabulary parser's cache eligibility and canonical IRI form.
+  const document: unknown = Reflect.get(object, "_cachedJsonLd");
+  if (!isJsonLdNode(document)) return verified;
+  const compact = !globalThis.Object.hasOwn(document, "proof") &&
+    (await getJsonLdPropertyNames(
+      { ...document, proof: null },
+      SECURITY_PROOF,
+      [],
+      options.contextLoader,
+    ))?.has("proof");
+  const proofValues = proofs.map(({ document, reference }) =>
+    reference == null ? document : { "@id": reference }
+  );
+  const representation = compact
+    ? {
+      ...document,
+      proof: proofValues.length === 1 ? proofValues[0] : proofValues,
+    }
+    : {
+      ...document,
+      [SECURITY_PROOF]: proofValues.map((proof) => ({ "@graph": [proof] })),
+    };
+  // The vocabulary cache accessor preserves fields outside the typed object.
+  Reflect.set(verified, "_cachedJsonLd", structuredClone(representation));
+  return verified;
+}
+
+/** Reuses the context responses from proof verification without network access. @internal */
+export function authenticatedContextLoader(
+  contexts: AuthenticatedObjectDocument["contexts"],
+): DocumentLoader {
+  const resolutions = new Map(contexts);
+  return (url) => {
+    const context = resolutions.get(url);
+    return context == null
+      ? Promise.reject(new TypeError("Missing authenticated JSON-LD context."))
+      : Promise.resolve(structuredClone(context));
+  };
+}
+
+/** @internal */
+export async function verifyObjectWithDocument<T extends Object>(
+  // deno-lint-ignore no-explicit-any
+  cls: (new (...args: any[]) => T) & {
+    fromJsonLd(jsonLd: unknown, options: VerifyObjectOptions): Promise<T>;
+  },
+  jsonLd: unknown,
+  options: VerifyObjectOptions = {},
+): Promise<VerifiedObject<T> | null> {
   if (options[verificationObservation]?.attempt == null) {
     const observedOptions = {
       ...options,
@@ -2504,11 +2763,11 @@ export async function verifyObject<T extends Object>(
             observedOptions,
             "objectIntegrity",
             async (observation) => {
-              const object = await verifyObject(cls, jsonLd, {
+              const result = await verifyObjectWithDocument(cls, jsonLd, {
                 ...options,
                 [verificationObservation]: observation,
               });
-              if (object == null) {
+              if (result == null) {
                 span.setStatus({ code: SpanStatusCode.ERROR });
                 span.setAttribute(
                   "activitypub.verification.failure_reason",
@@ -2516,7 +2775,7 @@ export async function verifyObject<T extends Object>(
                     "signatureVerificationFailed",
                 );
               }
-              return object;
+              return result;
             },
             (value) => value != null,
           );
@@ -2532,19 +2791,36 @@ export async function verifyObject<T extends Object>(
       },
     );
   }
+  const snapshot = createSnapshotContextLoader(
+    options.contextLoader ?? getDocumentLoader(),
+  );
+  try {
+    return await verifyObjectWithContextLoader(cls, jsonLd, {
+      ...options,
+      contextLoader: snapshot.loader,
+    });
+  } finally {
+    snapshot.release();
+  }
+}
+
+async function verifyObjectWithContextLoader<T extends Object>(
+  cls: {
+    fromJsonLd(jsonLd: unknown, options: VerifyObjectOptions): Promise<T>;
+  },
+  jsonLd: unknown,
+  options: VerifyObjectOptions & { contextLoader: DocumentLoader },
+): Promise<VerifiedObject<T> | null> {
   const observation = options[verificationObservation];
   const logger = getLogger(["fedify", "sig", "proof"]);
-  const object = await cls.fromJsonLd(jsonLd, options);
-  observation?.parsedObject?.(object);
+  const receivedObject = await cls.fromJsonLd(jsonLd, options);
+  observation?.parsedObject?.(receivedObject);
   if (observation?.subject != null) {
-    observation.subject.id = object.id == null ? null : new URL(object.id.href);
+    observation.subject.id = receivedObject.id == null
+      ? null
+      : new URL(receivedObject.id.href);
   }
-  const defaultDocumentLoader = getDocumentLoader();
-  const proofContextLoader = options.contextLoader ?? defaultDocumentLoader;
-  const attributions = new Set(object.attributionIds.map((uri) => uri.href));
-  if (object instanceof Activity) {
-    for (const uri of object.actorIds) attributions.add(uri.href);
-  }
+  const proofContextLoader = options.contextLoader;
   const rawProofValues = isJsonLdNode(jsonLd)
     ? await getRawProofValues(
       jsonLd,
@@ -2563,7 +2839,7 @@ export async function verifyObject<T extends Object>(
     candidates: rawProofCandidates,
     used: new Set(),
   };
-  const baseDocumentLoader = options.documentLoader ?? defaultDocumentLoader;
+  const baseDocumentLoader = options.documentLoader ?? getDocumentLoader();
   const hydratedCandidates = new Set<number>();
   // Portable proof references are loaded through the gateway dereferencing
   // path, which rejects a document whose @id does not match the reference
@@ -2615,6 +2891,7 @@ export async function verifyObject<T extends Object>(
         value: structuredClone(remoteDocument.document),
         proof: parsed,
         reference,
+        baseUrl: remoteDocument.documentUrl,
         declaredKeyId: contexts == null
           ? undefined
           : await getAliasedDeclaredProofKeyId(
@@ -2626,8 +2903,15 @@ export async function verifyObject<T extends Object>(
     }
     return remoteDocument;
   };
+  let document: Record<string, unknown> | undefined;
+  const verifiedProofs: {
+    key: Multikey;
+    proof: DataIntegrityProof;
+    representation: AuthenticatedProofDocument;
+  }[] = [];
+  const messageDigestCache: ProofMessageDigestCache = { proofContextLoader };
   for await (
-    const proof of object.getProofs({
+    const proof of receivedObject.getProofs({
       ...options,
       documentLoader: proofDocumentLoader,
       // Keep loading portable proof references through the document loader
@@ -2645,51 +2929,125 @@ export async function verifyObject<T extends Object>(
       proof,
     );
     if (rawProofCandidate == null) return null;
-    const key = await verifyProofWithMessageDigestCache(
+    const result = await verifyProofWithMessageDigestCache(
       jsonLd,
       proof,
       options,
-      {
-        proofContextLoader,
-      },
+      messageDigestCache,
       rawProofCandidate,
     );
-    if (key === null) return null;
-    if (proof.verificationMethodId == null) return null;
-    if (key.controllerId == null) {
-      logger.debug(
-        "Key {keyId} does not have a controller.",
-        { keyId: key.id?.href },
-      );
-      continue;
+    if (result?.proofDocument == null) return null;
+    if (
+      document != null && document !== result.document &&
+      !equalJsonValues(document, result.document)
+    ) {
+      return null;
     }
-    deleteAuthenticatedAttribution(
-      attributions,
-      key.controllerId,
-      proof.verificationMethodId,
-    );
+    document = result.document;
+    verifiedProofs.push({
+      key: result.key,
+      proof,
+      representation: {
+        document: result.proofDocument,
+        baseUrl: rawProofCandidate.baseUrl,
+        reference: rawProofCandidate.baseUrl == null
+          ? undefined
+          : rawProofCandidate.reference,
+      },
+    });
   }
-  if (acceptedPortableProofs < loadedPortableProofs) {
-    logger.debug("Some portable proof references could not be dereferenced.");
+  if (
+    acceptedPortableProofs < loadedPortableProofs ||
+    rawProofCandidatePool.used.size !== rawProofCandidates.length
+  ) {
+    logger.debug("Some proofs could not be verified.");
     return null;
   }
-  if (attributions.size > 0) {
-    if (observation?.attempt != null) {
-      observation.attempt.reason = observation.attempt.checks.length === 0
-        ? { type: "noSignature" }
-        : {
-          type: "uncoveredAttribution",
-          attributionIds: [...attributions].map((id) => new URL(id)),
-        };
-    }
 
-    logger.debug(
-      "Some attributions are not authenticated by the proofs: {attributions}.",
-      { attributions: [...attributions] },
+  const contexts = new Map<string, RemoteDocument>();
+  const contextState = { base: proofContextLoader, released: false };
+  const parsedOptions = {
+    ...options,
+    contextLoader: markAuthenticatedContextLoader(
+      async (url, loaderOptions) => {
+        const remote = await proofContextLoader(url, loaderOptions);
+        if (!contextState.released) contexts.set(url, structuredClone(remote));
+        return remote;
+      },
+    ),
+  };
+  registerDocumentLoaderWrapper(parsedOptions.contextLoader, contextState);
+  try {
+    const object = document == null ? receivedObject : await cls.fromJsonLd(
+      document,
+      parsedOptions,
     );
-    return null;
+    const attributions = new Set(object.attributionIds.map((uri) => uri.href));
+    if (object instanceof Activity) {
+      for (const uri of object.actorIds) attributions.add(uri.href);
+    }
+    for (const { key, proof } of verifiedProofs) {
+      if (proof.verificationMethodId == null) return null;
+      if (key.controllerId == null) {
+        logger.debug(
+          "Key {keyId} does not have a controller.",
+          { keyId: key.id?.href },
+        );
+        continue;
+      }
+      deleteAuthenticatedAttribution(
+        attributions,
+        key.controllerId,
+        proof.verificationMethodId,
+      );
+    }
+    if (attributions.size > 0) {
+      if (observation?.attempt != null) {
+        observation.attempt.reason = observation.attempt.checks.length === 0
+          ? { type: "noSignature" }
+          : {
+            type: "uncoveredAttribution",
+            attributionIds: [...attributions].map((id) => new URL(id)),
+          };
+      }
+
+      logger.debug(
+        "Some attributions are not authenticated by the proofs: {attributions}.",
+        { attributions: [...attributions] },
+      );
+      return null;
+    }
+    if (document == null) return { object };
+    // Parse the proof metadata under the same snapshot as the signed body.
+    // Keep the JSON representations for queue replay, including options that
+    // the typed vocabulary parser does not model as first-class properties.
+    const proofs = verifiedProofs.map(({ representation }) => representation);
+    const verified = await withAuthenticatedProofs(
+      object,
+      proofs,
+      parsedOptions,
+    );
+    observation?.parsedObject?.(verified);
+    if (observation?.subject != null) {
+      observation.subject.id = verified.id == null
+        ? null
+        : new URL(verified.id.href);
+    }
+    return {
+      object: verified,
+      authenticatedDocument: {
+        document,
+        contexts: [...contexts],
+        baseUrl: "baseUrl" in options && options.baseUrl instanceof URL
+          ? options.baseUrl.href
+          : undefined,
+        proofs,
+      },
+    };
+  } finally {
+    contextState.released = true;
+    contexts.clear();
   }
-  return object;
 }
 
 function deleteAuthenticatedAttribution(

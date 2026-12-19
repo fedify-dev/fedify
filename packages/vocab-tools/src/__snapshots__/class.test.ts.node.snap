@@ -34,7 +34,8 @@ import {
     getJsonLdContext,
     getPortableActorGateways,
     isTrustedIriOrigin,
-    normalizeJsonLdIris
+    normalizeJsonLdIris,
+    usesAuthenticatedContextLoader
 } from \\"@fedify/vocab-runtime/internal/jsonld-cache\\";
 import {
     copyPortableProvenance,
@@ -2953,6 +2954,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -3434,6 +3436,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -3596,6 +3599,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -4016,6 +4020,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -4177,6 +4182,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -4650,6 +4656,7 @@ get contents(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -5130,6 +5137,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -5573,6 +5581,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -5735,6 +5744,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -6178,6 +6188,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -6340,6 +6351,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -6775,6 +6787,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -6936,6 +6949,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -7371,6 +7385,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -7532,6 +7547,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -7966,6 +7982,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -8126,6 +8143,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -8559,6 +8577,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -8984,6 +9003,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -9409,6 +9429,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -9828,6 +9849,7 @@ get names(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -10308,6 +10330,7 @@ get summaries(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -10762,6 +10785,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -10923,6 +10947,7 @@ get urls(): ((URL | Link))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -11343,6 +11368,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -11504,6 +11530,7 @@ get urls(): ((URL | Link))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -11924,6 +11951,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -12085,6 +12113,7 @@ get urls(): ((URL | Link))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -12505,6 +12534,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -12666,6 +12696,7 @@ get urls(): ((URL | Link))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -13149,6 +13180,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -13309,6 +13341,7 @@ get urls(): ((URL | Link))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -13768,6 +13801,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -14187,6 +14221,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -14606,6 +14641,7 @@ get urls(): ((URL | Link))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -20329,6 +20365,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -20771,6 +20808,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -22561,6 +22599,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -22723,6 +22762,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -23144,6 +23184,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -23306,6 +23347,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -23730,6 +23772,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -23895,6 +23938,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -24316,6 +24360,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -24478,6 +24523,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -24900,6 +24946,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -25063,6 +25110,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -25483,6 +25531,7 @@ instruments?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -25644,6 +25693,7 @@ instruments?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -29340,6 +29390,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -29758,6 +29809,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -33411,6 +33463,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -33829,6 +33882,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -35463,6 +35517,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -35881,6 +35936,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -37514,6 +37570,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -37932,6 +37989,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -39938,6 +39996,7 @@ urls?: ((URL | Link))[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -40103,6 +40162,7 @@ urls?: ((URL | Link))[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -41701,6 +41761,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -42118,6 +42179,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -44092,6 +44154,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -44511,6 +44574,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -44930,6 +44994,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -45368,6 +45433,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -45787,6 +45853,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -46205,6 +46272,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -46623,6 +46691,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -47041,6 +47110,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -47459,6 +47529,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -47877,6 +47948,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -48295,6 +48367,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -48713,6 +48786,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -51002,6 +51076,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -52817,6 +52892,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -53236,6 +53312,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -57121,6 +57198,7 @@ owner?: Application | Group | Organization | Person | Service | URL | null;publi
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -58439,6 +58517,7 @@ controller?: Application | Group | Organization | Person | Service | URL | null;
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -65762,6 +65841,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -65921,6 +66001,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -66343,6 +66424,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -66506,6 +66588,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -66998,6 +67081,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -67440,6 +67524,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -67862,6 +67947,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -68287,6 +68373,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -68710,6 +68797,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -69131,6 +69219,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -69552,6 +69641,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -69970,6 +70060,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -70392,6 +70483,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -70945,6 +71037,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -71426,6 +71519,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -71589,6 +71683,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -72011,6 +72106,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -72174,6 +72270,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -76537,6 +76634,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -76979,6 +77077,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -80566,6 +80665,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -80983,6 +81083,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -81401,6 +81502,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -87874,6 +87976,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -88033,6 +88136,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -88455,6 +88559,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -88618,6 +88723,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -89110,6 +89216,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -89552,6 +89659,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -89974,6 +90082,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -90399,6 +90508,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -90822,6 +90932,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -91243,6 +91354,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -91664,6 +91776,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -92082,6 +92195,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -92504,6 +92618,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -93057,6 +93172,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -93538,6 +93654,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -93701,6 +93818,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -94123,6 +94241,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -94286,6 +94405,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -98234,6 +98354,7 @@ get names(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -104627,6 +104748,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -105069,6 +105191,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -106368,6 +106491,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -108514,6 +108638,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -108673,6 +108798,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -109095,6 +109221,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -109258,6 +109385,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -109750,6 +109878,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -110192,6 +110321,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -110614,6 +110744,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -111039,6 +111170,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -111462,6 +111594,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -111883,6 +112016,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -112304,6 +112438,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -112722,6 +112857,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -113144,6 +113280,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -113697,6 +113834,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -114178,6 +114316,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -114341,6 +114480,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -114763,6 +114903,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -114926,6 +115067,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -119779,6 +119921,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -119938,6 +120081,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -120360,6 +120504,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -120523,6 +120668,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -121015,6 +121161,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -121457,6 +121604,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -121879,6 +122027,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -122304,6 +122453,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -122727,6 +122877,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -123148,6 +123299,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -123569,6 +123721,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -123987,6 +124140,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -124409,6 +124563,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -124962,6 +125117,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -125443,6 +125599,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -125606,6 +125763,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -126028,6 +126186,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -126191,6 +126350,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -130827,6 +130987,7 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -132073,6 +132234,7 @@ instruments?: (Object | URL)[];exclusiveOptions?: (Object | URL)[];inclusiveOpti
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -132498,6 +132660,7 @@ instruments?: (Object | URL)[];exclusiveOptions?: (Object | URL)[];inclusiveOpti
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -132949,6 +133112,7 @@ instruments?: (Object | URL)[];exclusiveOptions?: (Object | URL)[];inclusiveOpti
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -133391,6 +133555,7 @@ instruments?: (Object | URL)[];exclusiveOptions?: (Object | URL)[];inclusiveOpti
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -135956,6 +136121,7 @@ relationships?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -136374,6 +136540,7 @@ relationships?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -136534,6 +136701,7 @@ relationships?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -136955,6 +137123,7 @@ relationships?: (Object | URL)[];}
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -137117,6 +137286,7 @@ relationships?: (Object | URL)[];}
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -139825,6 +139995,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -139984,6 +140155,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -140406,6 +140578,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -140569,6 +140742,7 @@ get preferredUsernames(): ((string | LanguageString))[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -141061,6 +141235,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -141503,6 +141678,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -141925,6 +142101,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -142350,6 +142527,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -142773,6 +142951,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -143194,6 +143373,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -143615,6 +143795,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -144033,6 +144214,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -144455,6 +144637,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -145008,6 +145191,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -145489,6 +145673,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -145652,6 +145837,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&
@@ -146074,6 +146260,7 @@ get gateways(): (URL)[] {
         }
       
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === \\"object\\" &&
           \\"@context\\" in this._cachedJsonLd &&
@@ -146237,6 +146424,7 @@ get gateways(): (URL)[] {
           }
       
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === \\"object\\" &&
             \\"@context\\" in this._cachedJsonLd &&

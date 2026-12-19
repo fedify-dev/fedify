@@ -477,6 +477,7 @@ async function* generateProperty(
       if (property.compactName != null) {
         yield `
         if (
+          !usesAuthenticatedContextLoader(this._contextLoader) &&
           this._cachedJsonLd != null &&
           typeof this._cachedJsonLd === "object" &&
           "@context" in this._cachedJsonLd &&
@@ -648,6 +649,7 @@ async function* generateProperty(
       if (property.compactName != null) {
         yield `
           if (
+            !usesAuthenticatedContextLoader(this._contextLoader) &&
             this._cachedJsonLd != null &&
             typeof this._cachedJsonLd === "object" &&
             "@context" in this._cachedJsonLd &&

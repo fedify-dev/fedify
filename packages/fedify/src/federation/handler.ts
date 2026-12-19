@@ -83,8 +83,9 @@ import {
   warnCompatibleId,
 } from "./compatible-id-warning.ts";
 import {
+  type AuthenticatedObjectDocument,
   InvalidPortableObjectIdError,
-  verifyObject,
+  verifyObjectWithDocument,
   verifyPortableObjectProof,
   type VerifyPortableObjectProofResult,
   verifyPortableObjectProofWithRoot,
@@ -2138,11 +2139,21 @@ async function handleInboxInternal<TContextData>(
       }
     }
   }
+  function respondMissingActor(): Response {
+    observation.result = { disposition: "rejected", reason: "missingActor" };
+    logger.error("Missing actor.", { activity: json, recipient });
+    span.setStatus({ code: SpanStatusCode.ERROR, message: "Missing actor." });
+    return new Response("Missing actor.", {
+      status: 400,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
   let activity: Activity | null = null;
   let activityVerified = false;
   // Whether the activity is authenticated by its Object Integrity Proofs,
   // as opposed to Linked Data Signatures or HTTP Signatures:
   let proofVerified = false;
+  let authenticatedDocument: AuthenticatedObjectDocument | undefined;
   if (ldSigVerified) {
     logger.debug("Linked Data Signatures are verified.", { recipient, json });
     try {
@@ -2172,14 +2183,24 @@ async function handleInboxInternal<TContextData>(
       // activity, nor a portable activity; only an Object Integrity Proof
       // made by its DID does:
       try {
-        proofVerified = await verifyObject(Activity, jsonWithoutSig, {
-          ...signatureObservation,
-          contextLoader: wrapContextLoaderForJsonLd(ctx.contextLoader),
-          documentLoader: ctx.documentLoader,
-          keyCache,
-          meterProvider,
-          tracerProvider,
-        }) != null;
+        const verification = await verifyObjectWithDocument(
+          Activity,
+          jsonWithoutSig,
+          {
+            ...signatureObservation,
+            contextLoader: wrapContextLoaderForJsonLd(ctx.contextLoader),
+            documentLoader: ctx.documentLoader,
+            keyCache,
+            meterProvider,
+            tracerProvider,
+            verifyPortableObject: ctx.verifyPortableObject,
+          },
+        );
+        if (verification?.authenticatedDocument != null) {
+          authenticatedDocument = verification.authenticatedDocument;
+          activity = observation.activity = verification.object;
+          proofVerified = true;
+        }
       } catch (error) {
         if (!isPermanentActivityParseError(error)) throw error;
         logger.debug(
@@ -2195,15 +2216,25 @@ async function handleInboxInternal<TContextData>(
       { recipient, json },
     );
     try {
-      activity = await verifyObject(Activity, jsonWithoutSig, {
-        ...signatureObservation,
-        contextLoader: wrapContextLoaderForJsonLd(ctx.contextLoader),
-        documentLoader: ctx.documentLoader,
-        keyCache,
-        meterProvider,
-        tracerProvider,
-        verifyPortableObject: ctx.verifyPortableObject,
-      });
+      const verification = await verifyObjectWithDocument(
+        Activity,
+        jsonWithoutSig,
+        {
+          ...signatureObservation,
+          contextLoader: wrapContextLoaderForJsonLd(ctx.contextLoader),
+          documentLoader: ctx.documentLoader,
+          keyCache,
+          meterProvider,
+          tracerProvider,
+          verifyPortableObject: ctx.verifyPortableObject,
+        },
+      );
+      if (verification?.authenticatedDocument != null) {
+        authenticatedDocument = verification.authenticatedDocument;
+        activity = verification.object;
+      } else if (verification?.object.actorId === null) {
+        return respondMissingActor();
+      }
     } catch (error) {
       if (
         error instanceof RangeError &&
@@ -2753,15 +2784,7 @@ async function handleInboxInternal<TContextData>(
       ),
     };
   observation.stage = "dispatch";
-  if (activity.actorId == null) {
-    observation.result = { disposition: "rejected", reason: "missingActor" };
-    logger.error("Missing actor.", { activity: json, recipient });
-    span.setStatus({ code: SpanStatusCode.ERROR, message: "Missing actor." });
-    return new Response("Missing actor.", {
-      status: 400,
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-    });
-  }
+  if (activity.actorId == null) return respondMissingActor();
   const routeResult = await routeActivity({
     context: ctx,
     // Direct handleInbox() consumers may later forward the payload from the
@@ -2785,6 +2808,8 @@ async function handleInboxInternal<TContextData>(
       ? compactedJson
       : undefined,
     ldSignatureVerified: hasLdSignature ? ldSigVerified : undefined,
+    authenticatedDocument,
+    independentlyAuthenticated: authenticatedDocument == null,
     activity,
     recipient,
     inboxListeners,
@@ -4105,7 +4130,11 @@ async function verifyPortableActivityId(
     ReturnType<typeof verifyPortableObjectProofWithRoot>
   >;
   try {
-    verification = await verifyPortableObjectProofWithRoot(jsonLd, options);
+    verification = await verifyPortableObjectProofWithRoot(
+      jsonLd,
+      options,
+      true,
+    );
   } catch (error) {
     if (error instanceof InvalidPortableObjectIdError) {
       return { type: "invalidObjectId" };

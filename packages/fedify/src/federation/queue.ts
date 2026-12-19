@@ -1,3 +1,5 @@
+import type { AuthenticatedObjectDocument } from "../sig/proof.ts";
+
 export interface SenderKeyJwkPair {
   readonly keyId: string;
   readonly privateKey: JsonWebKey;
@@ -135,6 +137,10 @@ export interface InboxMessage {
   readonly id: ReturnType<typeof crypto.randomUUID>;
   readonly baseUrl: string;
   readonly activity: unknown;
+  /** OIP-authenticated parse input, separate from the delivery envelope. @internal */
+  readonly authenticatedDocument?: AuthenticatedObjectDocument;
+  /** Producer verified the activity through another path. @internal */
+  readonly independentlyAuthenticated?: boolean;
   /**
    * The normalized JSON-LD representation of a signed inbox activity that
    * Fedify already compacted successfully while accepting the request.  Queue

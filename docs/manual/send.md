@@ -1166,6 +1166,15 @@ standard options.  When a proof is bound to a security domain or challenge,
 pass the expected `domain` or `challenge` through `VerifyProofOptions`; a
 missing or different value makes verification fail.
 
+When an integrity proof includes a JSON-LD context, the key-only
+`verifyProof()` API requires the complete document context to match it. Use
+`verifyObject()` to obtain the object interpreted under the authenticated
+context. Fedify uses that interpretation for Object Integrity Proof
+authentication in inbox listeners, including delivery through an inbox queue.
+Upgrade inbox producers and their queue workers together. A worker holds
+older queued activities that carry proofs when their authenticated parse
+input and independent authentication cannot be established.
+
 For received portable objects, use `verifyPortableObjectProof()`.  It keeps
 `verifyProof()` focused on cryptographic verification while also enforcing the
 [FEP-ef61] policy: a portable actor, activity, or object must have proofs, every
