@@ -3,6 +3,12 @@
 Fedify changelog
 ================
 
+Version 2.3.18
+--------------
+
+To be released.
+
+
 Version 2.3.17
 --------------
 
