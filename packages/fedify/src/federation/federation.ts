@@ -993,6 +993,18 @@ export interface FederationOptions<TContextData> {
   userAgent?: GetUserAgentOptions | string;
 
   /**
+   * The deadline for one call of the built-in document, context, or
+   * authenticated document loader.  Redirects, alternate documents, retries,
+   * and body reads count toward the same deadline.  Cache access is outside it.
+   * Defaults to ten seconds.  Set to `null` to disable the deadline.
+   * Custom loader factories are unaffected.
+   * @throws {RangeError} If the duration is not positive, uses calendar units
+   *                      such as months, or exceeds the supported timer range.
+   * @since 2.0.37
+   */
+  documentLoaderTimeout?: Temporal.Duration | Temporal.DurationLike | null;
+
+  /**
    * A callback that handles errors during outbox processing.  Note that this
    * callback can be called multiple times for the same activity, because
    * the delivery is retried according to the backoff schedule until it

@@ -1,4 +1,4 @@
-import { glob } from "node:fs/promises";
+import { glob, readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { defineConfig } from "tsdown";
 
@@ -8,6 +8,10 @@ function isTestingHelperImporter(importer: string | undefined): boolean {
   const normalized = importer?.replaceAll(sep, "/");
   return normalized?.includes("/src/testing/") ?? false;
 }
+
+const temporalReference = `/// <reference lib="esnext.temporal" />`;
+const runtimeReexport = `export * from "@fedify/vocab-runtime";`;
+const runtimeDeclaration = `${temporalReference}\n${runtimeReexport}\n`;
 
 export default [
   defineConfig({
@@ -38,8 +42,43 @@ export default [
         ].join("\n");
       return {
         js,
-        dts: `/// <reference lib="esnext.temporal" />`,
+        dts: temporalReference,
       };
+    },
+    hooks: {
+      async "build:done"({ chunks, options }) {
+        if (options.format !== "cjs" || !options.dts) return;
+
+        // When forward-merging, check this branch's declaration path, Temporal
+        // reference, and Rolldown output. Only this pure forwarding entry
+        // should lose the bundler helpers that leaked into its declarations.
+        const fileName = "runtime/mod.d.cts";
+        if (!chunks.some((chunk) => chunk.fileName === fileName)) {
+          throw new Error(`Missing generated declaration: ${fileName}`);
+        }
+        const source = await readFile(
+          join(options.cwd ?? ".", "src/runtime/mod.ts"),
+          "utf8",
+        );
+        if (
+          source.replace(/^\/\*\*[\s\S]*?\*\//, "").trim() !== runtimeReexport
+        ) {
+          throw new Error("Unexpected runtime forwarding source");
+        }
+        const path = join(options.outDir, fileName);
+        const declaration = (await readFile(path, "utf8")).trimEnd();
+        if (declaration === runtimeDeclaration.trimEnd()) return;
+
+        const expected = String.raw`${runtimeDeclaration}
+//#region \0rolldown/runtime.js
+
+//#endregion
+export { __reExport as n, __exportAll as t };`;
+        if (declaration !== expected) {
+          throw new Error(`Unexpected runtime declaration: ${path}`);
+        }
+        await writeFile(path, runtimeDeclaration);
+      },
     },
   }),
   defineConfig({

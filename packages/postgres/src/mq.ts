@@ -5,6 +5,7 @@ import type {
   MessageQueueListenOptions,
 } from "@fedify/fedify";
 import { getLogger } from "@logtape/logtape";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { JSONValue, Parameter, Sql } from "postgres";
 import postgres from "postgres";
 import { driverSerializesJson } from "./utils.ts";
@@ -12,30 +13,70 @@ import { driverSerializesJson } from "./utils.ts";
 const logger = getLogger(["fedify", "postgres", "mq"]);
 const INITIALIZE_MAX_ATTEMPTS = 5;
 const INITIALIZE_BACKOFF_MS = 10;
+const LEASE_DURATION_MS = 60_000;
+const LEASE_RENEWAL_MS = 20_000;
+const LEASE_WRITE_TIMEOUT_MS = 5_000;
+const MAX_HANDLER_FAILURES = 10;
+const MAX_RETRY_DELAY_MS = 60_000;
+
+// Shared with ParallelMessageQueue without exposing a new public queue option.
+const listenInParallel: unique symbol = Symbol.for(
+  "@fedify/fedify/listenInParallel",
+);
+
+// postgres.js 3.4.8 omits the callable overloads on its transaction type,
+// but begin() still passes a query tag at runtime.
+type QueueSql = Sql<Record<never, never>>;
+
+// Read positional rows by index. A row transform can copy them into objects.
+type Claim = [id: string, message: unknown, orderingHash: number | null];
+
+class QueueTimeoutError extends Error {}
+const handlerAborted = Symbol();
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function withTimeout(
-  result: void | Promise<void>,
+async function waitForHandler(
+  pending: Promise<void>,
   timeoutMs: number,
-): Promise<void> {
-  const resolved = Promise.resolve(result);
-  if (timeoutMs <= 0) return resolved;
-  let timer: ReturnType<typeof setTimeout>;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new Error(`Message handler timed out after ${timeoutMs}ms`),
-        ),
-      timeoutMs,
+  signal?: AbortSignal,
+): Promise<void | typeof handlerAborted> {
+  const outcomes: Promise<void | typeof handlerAborted>[] = [pending];
+  const aborted = Promise.withResolvers<typeof handlerAborted>();
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    // A handler may request shutdown as its final action.  Let its result
+    // settle in the same turn before abandoning the lease.
+    abortTimer = setTimeout(() => aborted.resolve(handlerAborted), 0);
+  };
+  if (signal != null) {
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    outcomes.push(aborted.promise);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs > 0) {
+    outcomes.push(
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new QueueTimeoutError(
+              `Message handler timed out after ${timeoutMs}ms`,
+            ),
+          );
+        }, timeoutMs);
+      }),
     );
-  });
-  return Promise.race([resolved, timeoutPromise]).finally(() =>
-    clearTimeout(timer!)
-  );
+  }
+  try {
+    return await Promise.race(outcomes);
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(abortTimer);
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 function isInitializationRaceError(error: unknown): boolean {
@@ -57,14 +98,32 @@ function isConnectionDestroyedError(error: unknown): boolean {
     ("errno" in error && error.errno === "CONNECTION_DESTROYED");
 }
 
-function getCreatedIndexName(tableName: string): string {
+// PostgreSQL uses the session time zone when adding calendar days or months
+// to a timestamptz. Index elapsed delays in UTC, and keep calendar delays
+// in a separate part of the index for sorting with the listening session's
+// time zone.
+function queueClaimIndexKeys(sql: QueueSql) {
+  const orderingKind = sql`CASE WHEN ordering_key IS NULL THEN 0 ELSE 1 END`;
+  const delayKind = sql`CASE WHEN EXTRACT(YEAR FROM delay) <> 0
+    OR EXTRACT(MONTH FROM delay) <> 0 OR EXTRACT(DAY FROM delay) <> 0
+    THEN 1 ELSE 0 END`;
+  const readyAt = sql`CASE WHEN (${delayKind}) = 0 THEN
+    GREATEST((created AT TIME ZONE 'UTC') + delay, lease_until AT TIME ZONE 'UTC')
+    END`;
+  return { orderingKind, delayKind, readyAt };
+}
+
+function getQueueIndexName(
+  tableName: string,
+  column: "created" | "lease" | "ready",
+): string {
   // Keep identifier short and deterministic to avoid PostgreSQL's 63-byte
   // identifier truncation collisions for long/UUID-based table names.
   let hash = 0;
   for (let i = 0; i < tableName.length; i++) {
     hash = (hash * 31 + tableName.charCodeAt(i)) >>> 0;
   }
-  return `idx_fedify_mq_created_${hash.toString(16).padStart(8, "0")}`;
+  return `idx_fedify_mq_${column}_${hash.toString(16).padStart(8, "0")}`;
 }
 
 /**
@@ -90,7 +149,11 @@ export interface PostgresMessageQueueOptions {
    *
    * This skips only the table's schema DDL.  Driver-specific runtime setup,
    * such as detecting whether the driver serializes JSON parameters on its
-   * own, still runs before the first message is enqueued.
+   * own, still runs before the first message is enqueued.  When this option
+   * is enabled, add nullable `lease_token uuid`,
+   * `lease_until timestamp with time zone`, and `failed_attempts integer`
+   * columns without defaults or generation expressions before starting
+   * queue consumers.
    * @default `false`
    */
   readonly initialized?: boolean;
@@ -106,8 +169,13 @@ export interface PostgresMessageQueueOptions {
    * considering it hung.  When a handler exceeds this timeout, it is
    * treated as an error and the poll loop moves on to the next message,
    * preventing a single hung handler from permanently blocking the queue.
+   * A timed-out handler can still acknowledge its job if it succeeds within
+   * 60 seconds of deferral and before the listener stops accepting writes.
+   * Once `listen()` returns, any pending timed-out handler leaves its job
+   * eligible for retry if it has fewer than 10 recorded failures.
+   * A timeout frees the worker slot while the original handler can still run.
    *
-   * Set to zero to disable the timeout (not recommended in production).
+   * Use `{ seconds: 0 }` to disable the timeout (not recommended in production).
    *
    * 60 seconds by default.
    * @default `{ seconds: 60 }`
@@ -141,8 +209,10 @@ export class PostgresMessageQueue implements MessageQueue {
   readonly #pollIntervalMs: number;
   readonly #handlerTimeoutMs: number;
   readonly #skipDdl: boolean;
+  readonly #parallelWorkers = new AsyncLocalStorage<number | undefined>();
   #initialized = false;
   #initPromise?: Promise<void>;
+  #leaseSchema?: Promise<string>;
   #driverSerializesJson = false;
 
   constructor(
@@ -160,6 +230,15 @@ export class PostgresMessageQueue implements MessageQueue {
       options?.handlerTimeout ?? { seconds: 60 },
     ).total("millisecond");
     this.#skipDdl = options?.initialized ?? false;
+    Object.defineProperty(this, listenInParallel, {
+      value: (
+        workers: number,
+        handler: (message: unknown) => void | Promise<void>,
+        options: MessageQueueListenOptions,
+      ) =>
+        // An override may await startup and forward just the public options.
+        this.#parallelWorkers.run(workers, () => this.listen(handler, options)),
+    });
   }
 
   async enqueue(
@@ -188,12 +267,7 @@ export class PostgresMessageQueue implements MessageQueue {
       );
     `;
     logger.debug("Enqueued a message.", { message, orderingKey });
-    await this.#sql.notify(this.#channelName, delay.toString());
-    logger.debug("Notified the message queue channel {channelName}.", {
-      channelName: this.#channelName,
-      message,
-      orderingKey,
-    });
+    await this.#notify(delay);
   }
 
   async enqueueMany(
@@ -214,22 +288,42 @@ export class PostgresMessageQueue implements MessageQueue {
     } else {
       logger.debug("Enqueuing messages...", { messages, orderingKey });
     }
-    for (const message of messages) {
-      await this.#sql`
-        INSERT INTO ${this.#sql(this.#tableName)} (message, delay, ordering_key)
-        VALUES (
-          ${this.#json(message)},
-          ${delay.toString()},
-          ${orderingKey}
-        );
-      `;
+    const insert = async (sql: QueueSql) => {
+      for (const message of messages) {
+        await sql`
+          INSERT INTO ${sql(this.#tableName)} (message, delay, ordering_key)
+          VALUES (
+            ${this.#json(message)},
+            ${delay.toString()},
+            ${orderingKey}
+          );
+        `;
+      }
+    };
+    if (orderingKey == null) {
+      await this.#sql.begin((tx) => insert(tx as unknown as QueueSql));
+    } else {
+      // Keep distinct transaction timestamps for jobs that share a key.
+      await insert(this.#sql);
     }
     logger.debug("Enqueued messages.", { messages, orderingKey });
-    await this.#sql.notify(this.#channelName, delay.toString());
+    await this.#notify(delay);
+  }
+
+  async #notify(delay: Temporal.Duration): Promise<void> {
+    try {
+      await this.#sql.notify(this.#channelName, delay.toString());
+    } catch (error) {
+      // The jobs are already stored.  Rejecting here can cause a caller to
+      // insert them again, while polling can deliver them without a wake-up.
+      logger.warn(
+        "Could not notify PostgreSQL queue channel {channelName} after enqueue. Workers will discover the queued jobs by polling: {error}",
+        { channelName: this.#channelName, error },
+      );
+      return;
+    }
     logger.debug("Notified the message queue channel {channelName}.", {
       channelName: this.#channelName,
-      messages,
-      orderingKey,
     });
   }
 
@@ -239,9 +333,15 @@ export class PostgresMessageQueue implements MessageQueue {
       SELECT
         COUNT(*) AS queued,
         COUNT(*) FILTER (
-          WHERE created + delay <= CURRENT_TIMESTAMP
+          WHERE created + delay <= statement_timestamp()
+            AND (lease_until IS NULL OR lease_until <= statement_timestamp())
         ) AS ready
       FROM ${this.#sql(this.#tableName)}
+      WHERE COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
+        AND (
+          lease_token IS NULL OR lease_until IS NULL
+          OR lease_until <= statement_timestamp()
+        )
     `;
     const queued = Number(result[0].queued);
     const ready = Number(result[0].ready);
@@ -252,175 +352,97 @@ export class PostgresMessageQueue implements MessageQueue {
     };
   }
 
-  async listen(
+  listen(
     // deno-lint-ignore no-explicit-any
     handler: (message: any) => void | Promise<void>,
     options: MessageQueueListenOptions = {},
   ): Promise<void> {
+    const parallelWorkers = this.#parallelWorkers.getStore();
+    // Consume the count here so handlers do not inherit it for new listeners.
+    return this.#parallelWorkers.run(
+      undefined,
+      () => this.#listenInParallel(parallelWorkers, handler, options),
+    );
+  }
+
+  async #listenInParallel(
+    parallelWorkers: number | undefined,
+    handler: (message: unknown) => void | Promise<void>,
+    options: MessageQueueListenOptions,
+  ): Promise<void> {
     await this.initialize();
     const { signal } = options;
+    const abortHandlerWait = parallelWorkers != null;
     if (signal?.aborted) return;
-    const poll = async () => {
-      while (!signal?.aborted) {
-        let processed = false;
+    const relation = await this.#ensureLeaseSchema();
+    if (signal?.aborted) return;
 
-        // Step 1: Try to process messages without ordering key first.
-        // These don't need advisory locks.
-        for (
-          const row of await this.#sql`
-          WITH candidate AS (
-            SELECT id, ordering_key
-            FROM ${this.#sql(this.#tableName)}
-            WHERE created + delay < CURRENT_TIMESTAMP
-              AND ordering_key IS NULL
-            ORDER BY created
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-          )
-          DELETE FROM ${this.#sql(this.#tableName)}
-          WHERE id IN (SELECT id FROM candidate)
-          RETURNING message, ordering_key;
-        `
-        ) {
-          if (signal?.aborted) return;
-          await withTimeout(handler(row.message), this.#handlerTimeoutMs);
-          processed = true;
-        }
-
-        // If we processed a message without ordering key, continue the loop
-        if (processed) continue;
-
-        // Step 2: Try to process a message with an ordering key.
-        // We do this separately to ensure pg_try_advisory_lock is called
-        // exactly once per attempt.
-        // We loop through candidates until we find one we can lock, or run out.
-        //
-        // IMPORTANT: Advisory locks are session-level (i.e., tied to a specific
-        // PostgreSQL connection).  Since the postgres.js driver uses a
-        // connection pool, consecutive queries may run on different pooled
-        // connections.  If pg_try_advisory_lock and pg_advisory_unlock execute
-        // on different connections, the unlock silently fails ("you don't own a
-        // lock of type ExclusiveLock") and the lock leaks permanently, blocking
-        // all future processing of that ordering key.  To prevent this, we use
-        // sql.reserve() to pin a single connection for the entire
-        // lock → delete → handler → unlock sequence.
-        const attemptedOrderingKeys = new Set<string>();
-        while (!signal?.aborted) {
-          // Find a candidate with ordering key that we haven't tried yet
-          const candidateResult = await this.#sql`
-            SELECT id, ordering_key
-            FROM ${this.#sql(this.#tableName)}
-            WHERE created + delay < CURRENT_TIMESTAMP
-              AND ordering_key IS NOT NULL
-              ${
-            attemptedOrderingKeys.size > 0
-              ? this.#sql`AND ordering_key NOT IN ${
-                this.#sql([...attemptedOrderingKeys])
-              }`
-              : this.#sql``
-          }
-            ORDER BY created
-            LIMIT 1
-          `;
-
-          if (candidateResult.length === 0) {
-            // No more candidates to try
-            break;
-          }
-
-          const candidate = candidateResult[0];
-          const candidateId = candidate.id as string;
-          const orderingKey = candidate.ordering_key as string;
-          attemptedOrderingKeys.add(orderingKey);
-
-          // Reserve a dedicated connection so that the advisory lock and
-          // unlock are guaranteed to run on the same connection:
-          const reserved = await this.#sql.reserve();
+    // A wake-up arriving during a poll is coalesced into one extra poll per
+    // worker.  Other slots can pick up new work while a handler is pending.
+    const slots = Array.from({ length: parallelWorkers ?? 1 }, () => ({
+      pending: false,
+      running: undefined as Promise<void> | undefined,
+    }));
+    const acknowledgments = new Set<Promise<void>>();
+    let closed = false;
+    const acknowledgeDeferred = (id: string, deferredUntil: string) => {
+      if (closed) return;
+      const acknowledgment = this.#acknowledgeDeferred(
+        id,
+        deferredUntil,
+        signal,
+      )
+        .catch((error) => {
+          logger.warn(
+            "Could not acknowledge a PostgreSQL queue handler that finished after its timeout for {tableName}: {error}",
+            { tableName: this.#tableName, error },
+          );
+        })
+        .finally(() => {
+          acknowledgments.delete(acknowledgment);
+        });
+      // Track the settled operation separately from the uncancellable handler.
+      acknowledgments.add(acknowledgment);
+    };
+    const requestPoll = (trigger: string) => {
+      if (signal?.aborted) return;
+      for (const slot of slots) {
+        slot.pending = true;
+        slot.running ??= (async () => {
           try {
-            // Try to acquire the advisory lock (exactly once)
-            const lockResult = await reserved`
-              SELECT pg_try_advisory_lock(
-                hashtext(${this.#tableName}),
-                hashtext(${orderingKey})
-              ) AS acquired
-            `;
-
-            if (lockResult[0].acquired) {
-              try {
-                // We have the lock, now delete and process the message
-                const deleteResult = await reserved`
-                  DELETE FROM ${reserved(this.#tableName)}
-                  WHERE id = ${candidateId}
-                  RETURNING message, ordering_key
-                `;
-
-                for (const row of deleteResult) {
-                  if (signal?.aborted) return;
-                  await withTimeout(
-                    handler(row.message),
-                    this.#handlerTimeoutMs,
-                  );
-                  processed = true;
-                }
-              } finally {
-                // Always release the advisory lock on the SAME connection
-                await reserved`
-                  SELECT pg_advisory_unlock(
-                    hashtext(${this.#tableName}),
-                    hashtext(${orderingKey})
-                  )
-                `;
-              }
-              // If we processed a message, continue the outer loop
-              if (processed) break;
+            while (slot.pending && !signal?.aborted) {
+              slot.pending = false;
+              await this.#poll(
+                relation,
+                handler,
+                acknowledgeDeferred,
+                abortHandlerWait,
+                signal,
+              );
             }
+          } catch (error) {
+            logger.error(
+              "Error while polling for messages ({trigger}); will retry on next trigger: {error}",
+              { trigger, error },
+            );
           } finally {
-            reserved.release();
+            slot.running = undefined;
           }
-          // Lock not acquired, try next candidate with different ordering key
-        }
-
-        // If we processed a message, continue the outer loop
-        if (processed) continue;
-
-        // No messages to process, exit the loop
-        break;
-      }
-    };
-    // Serialize poll() so that at most one runs at a time, preventing
-    // concurrent database contention from NOTIFY floods (e.g., 100 bulk
-    // messages each sending a NOTIFY).  Callers that arrive while poll()
-    // is running will wait for the current run to finish and then start a
-    // new one, rather than spawning concurrent poll() calls.
-    let pollLock: Promise<void> = Promise.resolve();
-    const serializedPoll = () => {
-      const next = pollLock.then(poll);
-      pollLock = next.catch(() => {});
-      return next;
-    };
-    const safeSerializedPoll = async (trigger: string) => {
-      try {
-        await serializedPoll();
-      } catch (error) {
-        logger.error(
-          "Error while polling for messages ({trigger}); will retry on next trigger: {error}",
-          { trigger, error },
-        );
+        })();
       }
     };
     const timeouts = new Set<ReturnType<typeof setTimeout>>();
     const listen = await this.#sql.listen(
       this.#channelName,
-      async (delay) => {
+      (delay) => {
         if (signal?.aborted) return;
         try {
-          const duration = Temporal.Duration.from(delay);
-          const durationMs = duration.total("millisecond");
-          if (durationMs < 1) await safeSerializedPoll("notify-immediate");
+          const durationMs = Temporal.Duration.from(delay).total("millisecond");
+          if (durationMs < 1) requestPoll("notify-immediate");
           else {
             const timeout = setTimeout(() => {
               timeouts.delete(timeout);
-              void safeSerializedPoll("notify-delayed");
+              requestPoll("notify-delayed");
             }, durationMs);
             timeouts.add(timeout);
           }
@@ -429,39 +451,27 @@ export class PostgresMessageQueue implements MessageQueue {
             "Error parsing NOTIFY payload {delay}: {error}",
             { delay, error },
           );
-          await safeSerializedPoll("notify-fallback");
+          requestPoll("notify-fallback");
         }
       },
-      () => safeSerializedPoll("subscribe"),
+      () => requestPoll("subscribe"),
     );
-    const clearTimeouts = () => {
-      for (const timeout of timeouts) clearTimeout(timeout);
-      timeouts.clear();
-    };
-    signal?.addEventListener("abort", clearTimeouts, { once: true });
+    const interval = setInterval(
+      () => requestPoll("interval"),
+      this.#pollIntervalMs,
+    );
     try {
-      while (!signal?.aborted) {
-        await new Promise<void>((resolve) => {
-          const onAbort = () => {
-            clearTimeout(timeout);
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          };
-          const timeout = setTimeout(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          }, this.#pollIntervalMs);
-          signal?.addEventListener("abort", onAbort, { once: true });
-        });
-        await safeSerializedPoll("interval");
+      if (!signal?.aborted) {
+        await new Promise<void>((resolve) =>
+          signal?.addEventListener("abort", () => resolve(), { once: true })
+        );
       }
     } finally {
-      signal?.removeEventListener("abort", clearTimeouts);
-      clearTimeouts();
-      // Drain any notification-triggered poll before callers close the client.
-      await pollLock;
-      // Await cleanup here rather than leaving a floating Promise in an abort
-      // handler.  The MessageQueue contract requires listen() not to reject.
+      clearInterval(interval);
+      for (const timeout of timeouts) clearTimeout(timeout);
+      await Promise.all(slots.map((slot) => slot.running));
+      closed = true;
+      await Promise.all(acknowledgments);
       try {
         await listen.unlisten();
       } catch (error) {
@@ -473,6 +483,414 @@ export class PostgresMessageQueue implements MessageQueue {
         }
       }
     }
+  }
+
+  #selectReadyJob(
+    sql: QueueSql,
+    ordered: boolean,
+    filter: postgres.Fragment,
+    lockRows: boolean,
+  ) {
+    const { orderingKind, delayKind, readyAt } = queueClaimIndexKeys(sql);
+    const table = sql(this.#tableName);
+    const eligible = sql`
+      (${orderingKind}) = ${ordered ? 1 : 0}
+      AND created + delay < statement_timestamp()
+      AND COALESCE(failed_attempts, 0) < ${MAX_HANDLER_FAILURES}
+      AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+      ${filter}
+    `;
+    const lock = lockRows ? sql`FOR UPDATE SKIP LOCKED` : sql``;
+    // Limit each branch first so only the calendar subset needs a sort.
+    // Claim queries may briefly lock one candidate from each subset.
+    return sql`
+      SELECT id, ordering_key FROM (
+        SELECT * FROM (
+          SELECT id, ordering_key, created, ${readyAt} AS ready_at
+         FROM ${table}
+         WHERE ${eligible} AND (${delayKind}) = 0
+           AND (${readyAt}) <= statement_timestamp() AT TIME ZONE 'UTC'
+         ORDER BY ready_at, created, id
+         LIMIT 1 ${lock}
+        ) AS elapsed
+        UNION ALL
+        SELECT * FROM (
+          SELECT id, ordering_key, created,
+                GREATEST(created + delay, lease_until) AT TIME ZONE 'UTC' AS ready_at
+         FROM ${table}
+         WHERE ${eligible} AND (${delayKind}) = 1
+         ORDER BY ready_at, created, id
+         LIMIT 1 ${lock}
+        ) AS calendar
+      ) AS ready
+      ORDER BY ready_at, created, id
+      LIMIT 1
+    `;
+  }
+
+  async #poll(
+    relation: string,
+    handler: (message: unknown) => void | Promise<void>,
+    acknowledgeDeferred: (id: string, deferredUntil: string) => void,
+    abortHandlerWait: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    while (!signal?.aborted) {
+      const token = crypto.randomUUID();
+      const [unordered] = await this.#sql`
+        WITH candidate AS (
+          ${this.#selectReadyJob(this.#sql, false, this.#sql``, true)}
+        )
+        UPDATE ${this.#sql(this.#tableName)} AS queue
+        SET lease_token = ${token},
+            lease_until = clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'
+        FROM candidate
+        WHERE queue.id = candidate.id
+        RETURNING queue.id, queue.message, NULL::integer
+      `.values() as unknown as Claim[];
+      const claim = unordered ??
+        await this.#claimOrdered(relation, token, signal);
+      if (claim == null) return;
+      await this.#handleClaim(
+        relation,
+        claim,
+        token,
+        handler,
+        acknowledgeDeferred,
+        abortHandlerWait,
+        signal,
+      );
+    }
+  }
+
+  async #claimOrdered(
+    relation: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<Claim | undefined> {
+    const tried: string[] = [];
+    while (!signal?.aborted) {
+      const [candidate] = await this.#sql<
+        { ordering_key: string; ordering_hash: number }[]
+      >`
+        SELECT ordering_key, pg_catalog.hashtext(ordering_key) AS ordering_hash
+        FROM (${
+        this.#selectReadyJob(
+          this.#sql,
+          true,
+          tried.length > 0
+            ? this.#sql`AND ordering_key NOT IN ${this.#sql(tried)}`
+            : this.#sql``,
+          false,
+        )
+      }) AS candidate
+      `.values() as unknown as [string, number][];
+      if (candidate == null) return;
+      const key = candidate[0];
+      const orderingHash = candidate[1];
+      const claim = await this.#sql.begin(
+        "isolation level read committed",
+        async (connection) => {
+          const tx = connection as unknown as QueueSql;
+          const [lock] = await tx<{ acquired: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtext(${relation}), ${orderingHash}::integer)
+            AS acquired
+        `.values();
+          if (!lock?.[0]) return;
+          // The statement after acquiring the key lock sees claims and renewals
+          // committed by the preceding holder of that lock.
+          const filter = tx`
+            AND ordering_key = ${key}
+            AND NOT EXISTS (
+              SELECT 1 FROM ${tx(this.#tableName)}
+              WHERE pg_catalog.hashtext(ordering_key) = ${orderingHash}::integer
+                AND ordering_key = ${key} AND lease_token IS NOT NULL
+                AND lease_until > statement_timestamp()
+            )
+          `;
+          const [row] = await tx`
+          WITH candidate AS (${this.#selectReadyJob(tx, true, filter, true)})
+          UPDATE ${tx(this.#tableName)} AS queue
+          SET lease_token = ${token},
+              lease_until = clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'
+          FROM candidate
+          WHERE queue.id = candidate.id
+          RETURNING queue.id, queue.message, ${orderingHash}::integer
+        `.values() as unknown as Claim[];
+          return row;
+        },
+      );
+      if (claim != null) return claim;
+      tried.push(key);
+    }
+  }
+
+  async #handleClaim(
+    relation: string,
+    claim: Claim,
+    token: string,
+    handler: (message: unknown) => void | Promise<void>,
+    acknowledgeDeferred: (id: string, deferredUntil: string) => void,
+    abortHandlerWait: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const id = claim[0];
+    const message = claim[1];
+    const orderingHash = claim[2];
+    let renewal: ReturnType<typeof setTimeout> | undefined;
+    let renewing: Promise<void> | undefined;
+    let finished = false;
+    let lost = false;
+    const renewalController = new AbortController();
+    const renew = async () => {
+      try {
+        const count = await this.#withLeaseWrite(async (tx) => {
+          if (finished) return 0;
+          if (orderingHash != null) {
+            await tx`SET LOCAL lock_timeout = '1s'`;
+            await tx`
+              SELECT pg_advisory_xact_lock(
+                hashtext(${relation}), ${orderingHash}::integer
+              )
+            `;
+          }
+          if (finished) return 0;
+          const { count } = await this.#changeLease(tx, id, token, "renew");
+          return count;
+        }, renewalController.signal);
+        if (!finished && count != null) lost = count === 0;
+      } catch (error) {
+        logger.warn(
+          "Could not renew a PostgreSQL queue lease for {tableName}: {error}",
+          { tableName: this.#tableName, error },
+        );
+      }
+      if (!finished && !lost) scheduleRenewal();
+    };
+    const scheduleRenewal = () => {
+      renewal = setTimeout(() => {
+        renewing = renew();
+      }, LEASE_RENEWAL_MS);
+    };
+
+    let completion:
+      | "acknowledge"
+      | "release"
+      | "defer"
+      | "defer-timeout"
+      | "leave-leased" = "release";
+    let pendingHandler: Promise<void> | undefined;
+    try {
+      if (!signal?.aborted) {
+        const started = performance.now();
+        const [remaining] = await this.#sql<
+          { remaining_ms: number }[]
+        >`
+          SELECT EXTRACT(EPOCH FROM (lease_until - clock_timestamp()))::float8
+                 * 1000 AS remaining_ms
+          FROM ${this.#sql(this.#tableName)}
+          WHERE id = ${id} AND lease_token = ${token}
+        `.values();
+        const remainingMs = remaining?.[0] ?? 0;
+        if (
+          !signal?.aborted &&
+          remainingMs - (performance.now() - started) >
+            LEASE_RENEWAL_MS
+        ) {
+          scheduleRenewal();
+          completion = "defer";
+          pendingHandler = Promise.resolve(handler(message));
+          const outcome = await waitForHandler(
+            pendingHandler,
+            this.#handlerTimeoutMs,
+            abortHandlerWait ? signal : undefined,
+          );
+          // The old invocation can still run.  Leave its key leased until
+          // expiry and do not acknowledge a result from the detached handler.
+          completion = outcome === handlerAborted
+            ? "leave-leased"
+            : "acknowledge";
+        }
+      }
+    } catch (error) {
+      if (error instanceof QueueTimeoutError) completion = "defer-timeout";
+      logger.error(
+        "PostgreSQL queue handler or lease check failed for {tableName}: {error}",
+        {
+          tableName: this.#tableName,
+          error,
+        },
+      );
+    } finally {
+      finished = true;
+      clearTimeout(renewal);
+      renewalController.abort();
+      await renewing;
+      if (!lost && completion !== "leave-leased") {
+        const operation = completion;
+        const result = await this.#withLeaseWrite(
+          (tx) => this.#changeLease(tx, id, token, operation),
+          operation === "defer-timeout" ? signal : undefined,
+        );
+        if (result?.failedAttempts === MAX_HANDLER_FAILURES) {
+          logger.warn(
+            "PostgreSQL queue job {jobId} in {tableName} reached {failedAttempts} handler failures. The job remains stored and automatic retries have stopped. Investigate the earlier handler errors, then follow the Fedify changelog to reset this job's retry count after correcting the cause.",
+            {
+              jobId: id,
+              tableName: this.#tableName,
+              failedAttempts: result.failedAttempts,
+            },
+          );
+        }
+        const deferredUntil = result?.deferredUntil;
+        if (deferredUntil != null) {
+          void pendingHandler?.then(
+            () => acknowledgeDeferred(id, deferredUntil),
+            () => {},
+          );
+        }
+      }
+    }
+  }
+
+  async #withLeaseWrite<T>(
+    write: (tx: QueueSql) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T | undefined> {
+    if (signal?.aborted) return;
+    const acquisition = Promise.withResolvers<undefined>();
+    let abandoned = false;
+    const onAbort = () => {
+      abandoned = true;
+      acquisition.resolve(undefined);
+    };
+    const timer = setTimeout(() => {
+      abandoned = true;
+      acquisition.reject(
+        new QueueTimeoutError(
+          "Timed out obtaining a connection for a queue lease write",
+        ),
+      );
+    }, LEASE_WRITE_TIMEOUT_MS);
+    const clearAcquisitionWait = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const transaction = this.#sql.begin(async (connection) => {
+        // postgres.js may enter a queued transaction after we stop waiting.
+        if (abandoned) return;
+        clearAcquisitionWait();
+        const tx = connection as unknown as QueueSql;
+        // Drain the transaction once it starts.  PostgreSQL aborts a slow
+        // statement and the driver waits for the rollback to finish.
+        await tx`SELECT set_config('statement_timeout', ${
+          String(LEASE_WRITE_TIMEOUT_MS)
+        }, true)`;
+        return { result: await write(tx) };
+      });
+      return (await Promise.race([transaction, acquisition.promise]))?.result;
+    } finally {
+      clearAcquisitionWait();
+    }
+  }
+
+  async #acknowledgeDeferred(
+    id: string,
+    deferredUntil: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    // A deferral no longer holds an ordering key.  Only the exact, still
+    // pending deferral may be acknowledged, before another worker can claim it.
+    // Bind the deadline as text so the driver preserves its microseconds.
+    await this.#withLeaseWrite(async (tx) => {
+      const table = tx(this.#tableName);
+      await tx`
+        WITH locked AS MATERIALIZED (
+          SELECT id, lease_until FROM ${table}
+          WHERE id = ${id} AND lease_token IS NULL
+            AND lease_until = ${deferredUntil}::text::timestamp with time zone
+          FOR UPDATE
+        )
+        DELETE FROM ${table}
+        WHERE id IN (SELECT id FROM locked WHERE lease_until > clock_timestamp())
+          AND lease_token IS NULL
+      `;
+    }, signal);
+  }
+
+  async #changeLease(
+    sql: QueueSql,
+    id: string,
+    token: string,
+    operation: "renew" | "acknowledge" | "release" | "defer" | "defer-timeout",
+  ): Promise<
+    { count: number; deferredUntil?: string; failedAttempts?: number }
+  > {
+    // Lock the row before checking the wall clock.  A statement that waited
+    // behind another worker must not act on a lease that expired while waiting.
+    const table = sql(this.#tableName);
+    const owner = sql`
+      WITH locked AS MATERIALIZED (
+        SELECT id, lease_until FROM ${table}
+        WHERE id = ${id} AND lease_token = ${token}
+        FOR UPDATE
+      )
+    `;
+    // Both mutations depend on the materialized row lock above.  A
+    // clock_timestamp() qualification on the outer heap scan could be
+    // evaluated before the lock, so evaluate it on the locked row.
+    const liveOwner = sql`
+      ${owner}, live AS MATERIALIZED (
+        SELECT id FROM locked WHERE lease_until > clock_timestamp()
+      )
+    `;
+    if (operation === "acknowledge") {
+      const result = await sql`
+        ${liveOwner}
+        DELETE FROM ${table}
+        WHERE id IN (SELECT id FROM live) AND lease_token = ${token}
+      `;
+      return { count: result.count };
+    }
+    const deferring = operation === "defer" || operation === "defer-timeout";
+    const baseDelay = Math.max(1000, this.#pollIntervalMs);
+    let until = sql`clock_timestamp() + ${LEASE_DURATION_MS} * interval '1 ms'`;
+    if (operation === "release") until = sql`NULL`;
+    else if (operation === "defer") {
+      until = sql`clock_timestamp() + LEAST(
+        ${Math.max(MAX_RETRY_DELAY_MS, baseDelay)}::float8,
+        ${baseDelay}::float8 * power(2.0::float8, COALESCE(failed_attempts, 0))
+      ) * interval '1 ms'`;
+    }
+    const result = await sql<
+      { lease_until: string | null; failed_attempts: number }[]
+    >`
+      ${liveOwner}
+      UPDATE ${table}
+      SET lease_token = ${operation === "renew" ? token : null},
+          lease_until = ${until}
+          ${
+      deferring
+        ? sql`, failed_attempts = COALESCE(failed_attempts, 0) + 1`
+        : sql``
+    }
+      WHERE id IN (SELECT id FROM live) AND lease_token = ${token}
+      ${deferring ? sql`RETURNING lease_until::text, failed_attempts` : sql``}
+    `.values();
+    const deferredUntil = result[0]?.[0];
+    const failedAttempts = result[0]?.[1];
+    return {
+      count: result.count,
+      deferredUntil: operation === "defer-timeout" &&
+          typeof deferredUntil === "string"
+        ? deferredUntil
+        : undefined,
+      failedAttempts: typeof failedAttempts === "number"
+        ? failedAttempts
+        : undefined,
+    };
   }
 
   /**
@@ -509,7 +927,10 @@ export class PostgresMessageQueue implements MessageQueue {
         message jsonb NOT NULL,
         delay interval DEFAULT '0 seconds',
         created timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
-        ordering_key text
+        ordering_key text,
+        lease_token uuid,
+        lease_until timestamp with time zone,
+        failed_attempts integer
       );
     `;
         // Add ordering_key column if it doesn't exist (for existing tables)
@@ -519,16 +940,43 @@ export class PostgresMessageQueue implements MessageQueue {
     `;
         await this.#sql`
       CREATE INDEX IF NOT EXISTS ${
-          this.#sql(getCreatedIndexName(this.#tableName))
+          this.#sql(getQueueIndexName(this.#tableName, "created"))
         }
       ON ${this.#sql(this.#tableName)} (created);
     `;
+        await this.#ensureLeaseSchema();
+        // Keep the live-lease probe proportional to the number of claims,
+        // rather than scanning the entire backlog for each ordered job.
+        await this.#sql`
+          CREATE INDEX IF NOT EXISTS ${
+          this.#sql(getQueueIndexName(this.#tableName, "lease"))
+        }
+          ON ${
+          this.#sql(this.#tableName)
+        } (pg_catalog.hashtext(ordering_key), lease_until)
+          WHERE lease_token IS NOT NULL
+        `;
+        const { orderingKind, delayKind, readyAt } = queueClaimIndexKeys(
+          this.#sql,
+        );
+        await this.#sql`
+          CREATE INDEX IF NOT EXISTS ${
+          this.#sql(getQueueIndexName(this.#tableName, "ready"))
+        }
+          ON ${this.#sql(this.#tableName)}
+            ((${orderingKind}), (${delayKind}), (${readyAt}), created, id)
+        `;
         break;
       } catch (error) {
         if (
           !isInitializationRaceError(error) ||
           attempt >= INITIALIZE_MAX_ATTEMPTS
         ) {
+          if (
+            error instanceof postgres.PostgresError && error.code === "42501"
+          ) {
+            this.#warnDdlPermission();
+          }
           logger.error(
             "Failed to initialize the message queue table: {error}",
             { error },
@@ -549,6 +997,93 @@ export class PostgresMessageQueue implements MessageQueue {
         await sleep(backoffMs);
       }
     }
+  }
+
+  #ensureLeaseSchema(): Promise<string> {
+    return (this.#leaseSchema ??= this.#prepareLeaseSchema().finally(() => {
+      this.#leaseSchema = undefined;
+    }));
+  }
+
+  async #prepareLeaseSchema(): Promise<string> {
+    // Describe a table column without executing the query.  This applies
+    // driver identifier transforms and resolves the relation afresh.
+    const table = this.#sql(this.#tableName);
+    const { columns: [id] } = await this.#sql`SELECT id FROM ${table}`
+      .describe();
+    if (!id?.table) {
+      throw new Error(
+        `Could not resolve PostgreSQL queue table ${this.#tableName}.`,
+      );
+    }
+    const relation = String(id.table);
+    const inspect = () =>
+      this.#sql<{ name: string; issue: string | null }[]>`
+      SELECT expected.name,
+        CASE
+          WHEN attribute.attname IS NULL THEN 'missing'
+          WHEN attribute.atttypid <> expected.type THEN 'unexpected data type'
+          WHEN attribute.attnotnull THEN 'must allow NULL'
+          WHEN attribute.attgenerated <> '' THEN 'must be writable, without a generation expression'
+          WHEN attribute.atthasdef THEN 'must have no default'
+        END AS issue
+      FROM (VALUES
+        ('lease_token', 'uuid'::regtype),
+        ('lease_until', 'timestamp with time zone'::regtype),
+        ('failed_attempts', 'integer'::regtype)
+      ) AS expected(name, type)
+      LEFT JOIN pg_catalog.pg_attribute AS attribute
+        ON attribute.attrelid = ${relation}::oid
+        AND attribute.attname = expected.name
+        AND attribute.attnum > 0 AND NOT attribute.attisdropped
+      ORDER BY expected.name
+    `.values();
+    let columns = await inspect();
+    if (
+      !this.#skipDdl && columns.some((column) => column[1] === "missing") &&
+      columns.every((column) => column[1] == null || column[1] === "missing")
+    ) {
+      await this.#sql.begin(async (connection) => {
+        const tx = connection as unknown as QueueSql;
+        await tx`SET LOCAL lock_timeout = '5s'`;
+        await tx`
+          ALTER TABLE ${tx(this.#tableName)}
+            ADD COLUMN IF NOT EXISTS lease_token uuid,
+            ADD COLUMN IF NOT EXISTS lease_until timestamp with time zone,
+            ADD COLUMN IF NOT EXISTS failed_attempts integer
+        `;
+      });
+      columns = await inspect();
+    }
+
+    const problems = columns.filter((column) => column[1] != null)
+      .map((column) => `${column[0]}: ${column[1]}`);
+    if (problems.length > 0) {
+      logger.warn(
+        "PostgreSQL queue workers could not start for {tableName}. Schema issues: {columnProblems}. {schemaManagement} Stop consumers for this table and ask the table owner to add or correct the affected queue columns using the Fedify changelog, then restart the workers. Use nullable lease_token (uuid), lease_until (timestamp with time zone), and failed_attempts (integer), all without defaults or generation expressions.",
+        {
+          tableName: this.#tableName,
+          columnProblems: problems.join(", "),
+          initialized: this.#skipDdl,
+          schemaManagement: this.#skipDdl
+            ? "With initialized: true, Fedify relies on your database administrator to update the queue table."
+            : "Fedify adds missing columns automatically when the existing definitions are compatible.",
+        },
+      );
+      throw new Error(
+        `PostgreSQL queue table ${this.#tableName} requires a schema upgrade (${
+          problems.join(", ")
+        }).`,
+      );
+    }
+    return relation;
+  }
+
+  #warnDdlPermission(): void {
+    logger.warn(
+      "PostgreSQL queue schema setup for {tableName} lacks DDL permission. Ask the table owner to apply the schema upgrade in the Fedify changelog. Set initialized: true for workers that use a restricted role and restart them after the upgrade.",
+      { tableName: this.#tableName },
+    );
   }
 
   /**

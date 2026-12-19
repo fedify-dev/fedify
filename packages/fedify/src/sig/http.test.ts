@@ -1076,6 +1076,27 @@ test("createRfc9421SignatureBase()", () => {
   assertEquals(signatureBase, expected);
 });
 
+test("createRfc9421SignatureBase() formats @query per RFC 9421", () => {
+  const parameters = formatRfc9421SignatureParameters({
+    algorithm: "rsa-v1_5-sha256",
+    keyId: new URL("https://example.com/key"),
+    created: 1709626184,
+  });
+  for (
+    const [url, expectedQuery] of [
+      ["https://example.com/path?query=value", `"@query": ?query=value`],
+      ["https://example.com/path", `"@query": ?`],
+    ]
+  ) {
+    const signatureBase = createRfc9421SignatureBase(
+      new Request(url),
+      [{ value: "@query", params: {} }],
+      parameters,
+    );
+    assertEquals(signatureBase.split("\n")[0], expectedQuery);
+  }
+});
+
 test("formatRfc9421Signature()", () => {
   const signature = new Uint8Array([1, 2, 3, 4]);
   const keyId = new URL("https://example.com/key");
@@ -1099,6 +1120,22 @@ test("formatRfc9421Signature()", () => {
   );
   // cSpell: disable-next-line
   assertEquals(signatureHeader, `sig1=:AQIDBA==:`);
+});
+
+test("formatRfc9421Signature() formats an empty component list", () => {
+  const [signatureInput] = formatRfc9421Signature(
+    new Uint8Array([1]),
+    [],
+    formatRfc9421SignatureParameters({
+      algorithm: "rsa-v1_5-sha256",
+      keyId: new URL("https://example.com/key"),
+      created: 1709626184,
+    }),
+  );
+  assertEquals(
+    signatureInput,
+    `sig1=();alg="rsa-v1_5-sha256";keyid="https://example.com/key";created=1709626184`,
+  );
 });
 
 test("parseRfc9421SignatureInput()", () => {
@@ -1255,6 +1292,47 @@ for (
     );
   });
 }
+
+test("verifyRequest() [rfc9421] rejects missing request coverage before key lookup", async () => {
+  const cases = [
+    {
+      missing: "content-digest",
+      components: '"@method" "@target-uri"',
+      method: "POST",
+      body: "Hello, world!",
+    },
+    { missing: "@method", components: '"@target-uri"', method: "GET" },
+    { missing: "target", components: '"@method"', method: "GET" },
+    {
+      missing: "@query",
+      components: '"@method" "@authority" "@path"',
+      method: "GET",
+    },
+  ];
+  for (const { missing, components, method, body } of cases) {
+    const request = new Request("https://example.com/inbox?mode=test", {
+      method,
+      body,
+      headers: {
+        "Signature-Input":
+          `sig1=(${components});created=1709626184;keyid="https://example.com/key2"`,
+        Signature: "sig1=:AAAAAA==:",
+      },
+    });
+    const loaded: string[] = [];
+    const key = await verifyRequest(request, {
+      spec: "rfc9421",
+      currentTime: Temporal.Instant.from("2024-03-05T08:09:44Z"),
+      contextLoader: mockDocumentLoader,
+      documentLoader: (url, options) => {
+        loaded.push(url);
+        return mockDocumentLoader(url, options);
+      },
+    });
+    assertEquals(key, null, `Missing ${missing}`);
+    assertEquals(loaded, [], `Missing ${missing} should skip key lookup`);
+  }
+});
 
 test("verifyRequest() [rfc9421] manual POST verification", async () => {
   // We can't easily test full POST verification due to body consumption issues,
@@ -2775,7 +2853,8 @@ test("doubleKnockScoped() keeps challenge retries and fallback in the validated 
       ? {
         status: 401,
         headers: {
-          "Accept-Signature": 'challenge=("@method");nonce="challenge-nonce"',
+          "Accept-Signature":
+            'challenge=("@method" "@target-uri" "content-digest");nonce="challenge-nonce"',
         },
         body: "Challenge",
       }
@@ -3906,6 +3985,39 @@ test(
 );
 
 test(
+  "doubleKnock(): rejects empty-component Accept-Signature challenge",
+  async () => {
+    fetchMock.spyGlobal();
+    let requestCount = 0;
+    let legacySignatureInput: string | null = null;
+
+    fetchMock.get("https://example.com/inbox-empty-challenge", (cl) => {
+      const req = cl.request!;
+      requestCount++;
+      if (requestCount === 1) {
+        return new Response("Not Authorized", {
+          status: 401,
+          headers: { "Accept-Signature": "sig1=()" },
+        });
+      }
+      legacySignatureInput = req.headers.get("Signature-Input");
+      return new Response("", { status: 200 });
+    });
+
+    const response = await doubleKnock(
+      new Request("https://example.com/inbox-empty-challenge"),
+      { keyId: rsaPublicKey2.id!, privateKey: rsaPrivateKey2 },
+    );
+
+    assertEquals(response.status, 200);
+    assertEquals(requestCount, 2);
+    assertEquals(legacySignatureInput, null);
+
+    fetchMock.hardReset();
+  },
+);
+
+test(
   "doubleKnock(): validates redirects after Accept-Signature challenge retry",
   async () => {
     fetchMock.spyGlobal();
@@ -3978,7 +4090,8 @@ test(
         return new Response("Not Authorized", {
           status: 401,
           headers: {
-            "Accept-Signature": 'sig1=("@method");alg="ecdsa-p256-sha256"',
+            "Accept-Signature":
+              'sig1=("@method" "@target-uri" "content-digest");alg="ecdsa-p256-sha256"',
           },
         });
       }
@@ -4056,7 +4169,8 @@ test(
         return new Response("Not Authorized", {
           status: 401,
           headers: {
-            "Accept-Signature": 'sig1=("@method" "@target-uri");created',
+            "Accept-Signature":
+              'sig1=("@method" "@target-uri" "content-digest");created',
           },
         });
       }
@@ -4109,7 +4223,7 @@ test(
             status: 401,
             headers: {
               "Accept-Signature":
-                'sig1=("@method" "@target-uri");created;nonce="nonce-1"',
+                'sig1=("@method" "@target-uri" "content-digest");created;nonce="nonce-1"',
             },
           });
         }
@@ -4120,7 +4234,7 @@ test(
             status: 401,
             headers: {
               "Accept-Signature":
-                'sig1=("@method" "@target-uri");created;nonce="nonce-2"',
+                'sig1=("@method" "@target-uri" "content-digest");created;nonce="nonce-2"',
             },
           });
         }
@@ -4287,8 +4401,9 @@ test(
           return new Response("Not Authorized", {
             status: 401,
             headers: {
-              "Accept-Signature": 'sig1=("@method" "x-nonexistent");created,' +
-                'sig2=("@method" "@target-uri" "@authority");created',
+              "Accept-Signature":
+                'sig1=("@method" "@target-uri" "content-digest" "x-nonexistent");created,' +
+                'sig2=("@method" "@target-uri" "content-digest");created',
             },
           });
         }
@@ -4341,8 +4456,9 @@ test(
           return new Response("Not Authorized", {
             status: 401,
             headers: {
-              "Accept-Signature": 'sig1=("@method" "@target-uri");created,' +
-                'sig2=("@authority");created;nonce="nonce-for-sig2"',
+              "Accept-Signature":
+                'sig1=("@method" "@target-uri" "content-digest");created,' +
+                'sig2=("@method" "@target-uri" "content-digest");created;nonce="nonce-for-sig2"',
             },
           });
         }

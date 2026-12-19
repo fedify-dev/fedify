@@ -26,7 +26,7 @@ jobs:
   # ===========================================================================
 
   get-pr-info:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
       head_repo: ${{ steps.pr.outputs.head_repo }}
@@ -55,12 +55,12 @@ jobs:
   determine-version:
     if: inputs.publish_packages
     needs: [get-pr-info]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
       short_version: ${{ steps.version.outputs.short_version }}
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -78,12 +78,12 @@ jobs:
   build-packages:
     if: inputs.publish_packages
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       packages_table: ${{ steps.packages-table.outputs.table }}
       packages_links: ${{ steps.packages-table.outputs.links }}
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -125,13 +125,13 @@ jobs:
           echo 'table<<EOFTABLE'
           deno run -A scripts/generate_packages_table.ts --format=table "$VERSION" "$SHORT_VERSION"
           echo 'EOFTABLE'
-        } >> $GITHUB_OUTPUT
+        } >> "$GITHUB_OUTPUT"
 
         {
           echo 'links<<EOFLINKS'
           deno run -A scripts/generate_packages_table.ts --format=links "$VERSION" "$SHORT_VERSION"
           echo 'EOFLINKS'
-        } >> $GITHUB_OUTPUT
+        } >> "$GITHUB_OUTPUT"
 
   # ===========================================================================
   # Publish to JSR
@@ -140,13 +140,13 @@ jobs:
   publish-jsr:
     if: inputs.publish_packages
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 60
     permissions:
       id-token: write
       contents: read
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -190,7 +190,7 @@ jobs:
   publish-npm:
     if: inputs.publish_packages
     needs: [build-packages, publish-jsr]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       actions: write
     steps:
@@ -270,15 +270,13 @@ jobs:
   publish-docs:
     if: inputs.publish_docs
     needs: [get-pr-info, determine-version]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     permissions:
       contents: read
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     outputs:
       deployment_url: ${{ steps.wrangler.outputs.deployment-url }}
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         repository: ${{ needs.get-pr-info.outputs.head_repo }}
         ref: ${{ needs.get-pr-info.outputs.head_sha }}
@@ -296,7 +294,7 @@ jobs:
         UNSTABLE_DOCS_URL: ${{ vars.UNSTABLE_DOCS_URL }}
       working-directory: ${{ github.workspace }}/docs/
     - id: wrangler
-      uses: cloudflare/wrangler-action@v3
+      uses: cloudflare/wrangler-action@v4
       with:
         apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -315,18 +313,18 @@ jobs:
   comment-on-pr:
     needs: [get-pr-info, determine-version, build-packages, publish-npm, publish-docs]
     if: always() && needs.get-pr-info.result == 'success' && (needs.publish-npm.result == 'success' || needs.publish-docs.result == 'success')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
       pull-requests: write
     steps:
     - name: Delete old comment
-      uses: thollander/actions-comment-pull-request@v3
+      uses: thollander/actions-comment-pull-request@v3.0.1
       with:
         pr-number: ${{ inputs.pr_number }}
         comment-tag: publish
         mode: delete
     - name: Post comment
-      uses: thollander/actions-comment-pull-request@v3
+      uses: thollander/actions-comment-pull-request@v3.0.1
       with:
         pr-number: ${{ inputs.pr_number }}
         comment-tag: publish

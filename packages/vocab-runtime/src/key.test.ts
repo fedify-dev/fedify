@@ -143,6 +143,13 @@ test("importMultibase() rejects malformed multicodec prefixes", async () => {
   );
 });
 
+test("importMultibase() rejects unsupported multicodecs", async () => {
+  await rejects(
+    () => importMultibaseKey("ukCQA"),
+    new TypeError("Unsupported key type: 0x1210"),
+  );
+});
+
 test("exportMultibaseKey()", async () => {
   const rsaKey = await importJwk(rsaJwk, "public");
   const rsaMb = await exportMultibaseKey(rsaKey);

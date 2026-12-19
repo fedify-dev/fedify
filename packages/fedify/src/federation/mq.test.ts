@@ -4,11 +4,13 @@ import {
   assertEquals,
   assertFalse,
   assertGreaterOrEqual,
+  assertStrictEquals,
 } from "@std/assert";
 import { delay } from "es-toolkit";
 import {
   InProcessMessageQueue,
   type MessageQueue,
+  type MessageQueueListenOptions,
   ParallelMessageQueue,
 } from "./mq.ts";
 
@@ -592,3 +594,29 @@ async function waitFor(
     }
   }
 }
+
+test("ParallelMessageQueue delegates to a native parallel listener", async () => {
+  const listenInParallel = Symbol.for("@fedify/fedify/listenInParallel");
+  const handler = (_message: unknown) => {};
+  const options = { signal: new AbortController().signal };
+  let nativeCalls = 0;
+  const nativeQueue = {
+    enqueue: () => Promise.resolve(),
+    listen: () => {
+      throw new Error("The serial listener should not run");
+    },
+    [listenInParallel](
+      workers: number,
+      providedHandler: (message: unknown) => void | Promise<void>,
+      providedOptions: MessageQueueListenOptions,
+    ) {
+      nativeCalls++;
+      assertStrictEquals(workers, 5);
+      assertStrictEquals(providedHandler, handler);
+      assertStrictEquals(providedOptions, options);
+      return Promise.resolve();
+    },
+  } satisfies MessageQueue & Record<typeof listenInParallel, unknown>;
+  await new ParallelMessageQueue(nativeQueue, 5).listen(handler, options);
+  assertStrictEquals(nativeCalls, 1);
+});

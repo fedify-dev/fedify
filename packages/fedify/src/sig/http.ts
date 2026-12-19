@@ -41,6 +41,7 @@ import {
 import {
   type AcceptSignatureComponent,
   fulfillAcceptSignature,
+  hasRequiredRfc9421Coverage,
   parseAcceptSignature,
   validateAcceptSignature,
 } from "./accept.ts";
@@ -362,8 +363,7 @@ const derivedComponents: Record<
   "@request-target": (request, url) =>
     `${request.method.toLowerCase()} ${url.pathname}${url.search}`,
   "@path": (_, url) => url.pathname,
-  "@query": (_, { search }) =>
-    search.startsWith("?") ? search.slice(1) : search,
+  "@query": (_, { search }) => search || "?",
   "@query-param": () => {
     throw new Error("@query-param requires a parameter name");
   },
@@ -1237,6 +1237,8 @@ async function verifyRequestDraft(
           keyCache: {
             get: () => Promise.resolve(undefined),
             set: async (keyId, key) => await keyCache?.set(keyId, key),
+            setUnavailableIfAbsent: async (keyId, error) =>
+              await keyCache?.setUnavailableIfAbsent?.(keyId, error),
           },
           meterProvider,
           tracerProvider,
@@ -1443,6 +1445,14 @@ async function verifyRequestRfc9421(
       continue;
     }
 
+    if (!hasRequiredRfc9421Coverage(sigInput.components, request)) {
+      logger.debug(
+        "Failed to verify; signature does not cover the required request components.",
+        { components: sigInput.components },
+      );
+      continue;
+    }
+
     // Check timestamp validity
     const signatureCreated = Temporal.Instant.fromEpochMilliseconds(
       sigInput.created * 1000,
@@ -1635,6 +1645,8 @@ async function verifyRequestRfc9421(
             keyCache: {
               get: () => Promise.resolve(undefined),
               set: async (keyId, key) => await keyCache?.set(keyId, key),
+              setUnavailableIfAbsent: async (keyId, error) =>
+                await keyCache?.setUnavailableIfAbsent?.(keyId, error),
             },
             spec: "rfc9421",
             meterProvider,
@@ -1781,6 +1793,12 @@ async function fetchDoubleKnockRequest(
     ? 2
     : 1;
   for (let attempt = 1;; attempt++) {
+    const alreadyAborted = getAbortedSignal(
+      signal,
+      request.signal,
+      signedRequest.signal,
+    );
+    if (alreadyAborted != null) throw getAbortReason(alreadyAborted);
     try {
       return await session.fetch(signedRequest, {
         // Since Bun has a bug that ignores the `Request.redirect` option,
@@ -2046,6 +2064,7 @@ async function doubleKnockCore(
         if (acceptSigHeader != null) {
           const entries = validateAcceptSignature(
             parseAcceptSignature(acceptSigHeader),
+            request,
           );
           const localKeyId = identity.keyId.href;
           const localAlg = "rsa-v1_5-sha256";

@@ -19,6 +19,7 @@ export interface LookupFailure {
 export function createLookupDiagnostics(
   documentLoader: DocumentLoader,
   contextLoader: DocumentLoader,
+  onFailure?: (failure: LookupFailure) => void,
 ) {
   let objectFailure: LookupFailure | undefined;
   let contextFailure: LookupFailure | undefined;
@@ -33,7 +34,9 @@ export function createLookupDiagnostics(
       record(undefined);
       return document;
     } catch (error) {
-      record({ error, source });
+      const failure = { error, source };
+      record(failure);
+      onFailure?.(failure);
       throw error;
     }
   };
