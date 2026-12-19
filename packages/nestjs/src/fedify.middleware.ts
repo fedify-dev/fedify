@@ -60,8 +60,7 @@ export function integrateFederation<TContextData>(
 
       if (notFound || notAcceptable) return;
       await setEResponse(res, response);
-
-      next();
+      res.end();
     }
   }
 

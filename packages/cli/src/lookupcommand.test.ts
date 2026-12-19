@@ -1,7 +1,7 @@
 import { test } from "@fedify/fixture";
 import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,11 @@ const denoDir = "Deno" in globalThis
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
 
-async function runLookup(args: string[]) {
+async function runLookup(
+  args: string[],
+  nodePreload?: string,
+  logFile?: string,
+) {
   // These diagnostic fixtures serve contexts and collection pages on localhost.
   args = ["--allow-private-address", ...args];
   const cache = await mkdtemp(join(tmpdir(), "fedify-lookup-"));
@@ -35,7 +39,8 @@ async function runLookup(args: string[]) {
       LOCALAPPDATA: cache,
     };
     if (denoDir != null) env.DENO_DIR = denoDir;
-    delete env.FEDIFY_LOG_FILE;
+    if (logFile == null) delete env.FEDIFY_LOG_FILE;
+    else env.FEDIFY_LOG_FILE = logFile;
     for (
       const name of [
         "HTTP_PROXY",
@@ -47,6 +52,12 @@ async function runLookup(args: string[]) {
       ]
     ) delete env[name];
     const deno = "Deno" in globalThis;
+    const nodeArgs = ["dist/mod.js"];
+    if (nodePreload != null) {
+      const preload = join(cache, "pending.cjs");
+      await writeFile(preload, nodePreload);
+      nodeArgs.unshift("--require", preload);
+    }
     const result = await new Promise<{
       code: number | null;
       stdout: string;
@@ -72,7 +83,7 @@ async function runLookup(args: string[]) {
       ];
       const child = spawn(deno ? Deno.execPath() : process.execPath, [
         ...("Bun" in globalThis ? bunArgs : [
-          ...(deno ? ["run", "-A", "src/mod.ts"] : ["dist/mod.js"]),
+          ...(deno ? ["run", "-A", "src/mod.ts"] : nodeArgs),
           "--ignore-config",
           "lookup",
           ...args,
@@ -81,7 +92,7 @@ async function runLookup(args: string[]) {
         cwd: packageDir,
         env,
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: 60_000,
+        timeout: nodePreload != null ? 12_000 : 60_000,
         killSignal: "SIGKILL",
       });
       let stdout = "";
@@ -118,7 +129,7 @@ async function withServer(
         const timer = setTimeout(() => {
           timers.delete(timer);
           resolve();
-        }, 1500);
+        }, path === "/slow-past-default" ? 11_000 : 1500);
         timers.set(timer, resolve);
         res.once("close", () => {
           clearTimeout(timer);
@@ -158,6 +169,13 @@ async function withServer(
         id: url.href,
         ...(path === "/collection-render"
           ? { items: [{ type: "Note", icon: `${origin}/404` }] }
+          : path === "/collection-render-timeout"
+          ? {
+            orderedItems: [
+              { type: "Note", content: "First item", icon: `${origin}/icon` },
+              { type: "Note", content: "Second item" },
+            ],
+          }
           : {
             first: `${origin}/${
               path === "/collection403"
@@ -165,20 +183,36 @@ async function withServer(
                 : path === "/collection-context"
                 ? "page-context"
                 : path === "/collection-timeout"
-                ? "slow"
+                ? "slow?token=fixture-value"
+                : path === "/collection-partial-timeout"
+                ? "first-page"
                 : "500"
             }`,
           }),
       }
+      : path === "/first-page"
+      ? {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        type: "CollectionPage",
+        id: url.href,
+        items: [{ type: "Note", content: "First page item" }],
+        next: `${origin}/slow-next-page`,
+      }
       : {
         "@context": path === "/context-failure" || path === "/page-context"
           ? `${origin}/404`
-          : path === "/context-timeout"
+          : path === "/context-timeout" || path === "/icon"
           ? `${origin}/slow-context`
           : "https://www.w3.org/ns/activitystreams",
-        type: path === "/page-context" ? "CollectionPage" : "Note",
+        type: path === "/page-context"
+          ? "CollectionPage"
+          : path === "/icon"
+          ? "Image"
+          : "Note",
         id: url.href,
-        content: "Successful lookup",
+        ...(path === "/output-context-timeout"
+          ? { content: "Note with a remote icon", icon: `${origin}/icon` }
+          : { content: "Successful lookup" }),
       };
     res.end(JSON.stringify(document));
   });
@@ -308,6 +342,47 @@ for (
     }));
 }
 
+test("lookup command omits nested URLs from traversal timeout errors in logs", () =>
+  withServer(async (origin) => {
+    const dir = await mkdtemp(join(tmpdir(), "fedify-lookup-logs-"));
+    try {
+      const logFile = join(dir, "lookup.log");
+      const result = await runLookup(
+        ["-t", "-T", "0.5", `${origin}/collection-timeout`],
+        undefined,
+        logFile,
+      );
+      equal(result.code, 1, result.stderr);
+      const traversalLogs = (await readFile(logFile, "utf-8")).split("\n")
+        .filter((line) =>
+          line.includes("Collection traversal timed out") ||
+          line.includes("Failed to complete the traversal")
+        );
+      equal(traversalLogs.length, 1);
+      match(traversalLogs[0], /Collection traversal timed out/);
+      equal(traversalLogs[0].includes("fixture-value"), false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }));
+
+test(
+  "lookup command defaults to ten seconds and honors a longer override",
+  { timeout: 60_000 },
+  () =>
+    withServer(async (origin) => {
+      const url = `${origin}/slow-past-default`;
+      const [withDefault, withOverride] = await Promise.all([
+        runLookup([url]),
+        runLookup(["--timeout", "20", url]),
+      ]);
+      equal(withDefault.code, 1, withDefault.stderr);
+      match(withDefault.stderr, /Request timed out after 10 seconds/);
+      equal(withOverride.code, 0, withOverride.stderr);
+      match(withOverride.stdout, /Successful lookup/);
+    }),
+);
+
 test("lookup command retains batch results when another lookup times out", () =>
   withServer(async (origin) => {
     const result = await runLookup([
@@ -320,6 +395,152 @@ test("lookup command retains batch results when another lookup times out", () =>
     match(result.stdout, /Successful lookup/);
     equal(result.stderr.match(/Request timed out after/g)?.length, 1);
     equal(result.stderr.includes("--authorized-fetch"), false);
+  }));
+
+test("lookup command retains later results after an output context timeout", () =>
+  withServer(async (origin) => {
+    const result = await runLookup([
+      "-T",
+      "0.5",
+      `${origin}/output-context-timeout`,
+      `${origin}/success`,
+    ]);
+    equal(result.code, 1, result.stderr);
+    match(result.stdout, /Note with a remote icon/);
+    match(result.stdout, /Successful lookup/);
+    match(result.stderr, /Request timed out after 0.5 seconds/);
+  }));
+
+test("lookup command keeps all successful results in an output file", () =>
+  withServer(async (origin, requests) => {
+    const directory = await mkdtemp(join(tmpdir(), "fedify-lookup-output-"));
+    try {
+      const output = join(directory, "objects.txt");
+      await writeFile(output, "Previous invocation\n");
+      const result = await runLookup([
+        "--output",
+        output,
+        "-T",
+        "0.5",
+        `${origin}/output-context-timeout`,
+        `${origin}/slow`,
+        `${origin}/second-object`,
+      ]);
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /Request timed out/);
+      const content = await readFile(output, "utf8");
+      match(content, /Note with a remote icon[\s\S]*\/second-object/);
+      equal(content.includes("Previous invocation"), false);
+      equal(requests.includes("/icon"), false);
+      equal(result.stderr.match(/Request timed out after/g)?.length, 1);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }));
+
+test(
+  "lookup command exits after a timeout with pending work",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const result = await runLookup(
+        ["-T", "0.5", `${origin}/slow`, `${origin}/success`],
+        "setInterval(() => {}, 1_000);",
+      );
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /Request timed out after 0.5 seconds/);
+      match(result.stdout, /Successful lookup/);
+    }),
+);
+
+test(
+  "lookup command exits after an ordinary failure with pending work",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const result = await runLookup(
+        [`${origin}/500`, `${origin}/success`],
+        "setInterval(() => {}, 1_000);",
+      );
+      equal(result.code, 1, result.stderr);
+      match(result.stderr, /HTTP 500/);
+      match(result.stdout, /Successful lookup/);
+    }),
+);
+
+test(
+  "lookup command exits successfully after recovering a collection timeout",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  async () => {
+    const origin = "https://[2001:db8::1]";
+    const result = await runLookup(
+      ["-t", "-T", "0.5", `${origin}/slow`],
+      `
+      setInterval(() => {}, 1_000);
+      const origin = ${JSON.stringify(origin)};
+      globalThis.fetch = async (input, options) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : input);
+        switch (pathname) {
+          case "/slow": {
+            const signal = options?.signal ?? input.signal;
+            signal.throwIfAborted();
+            return await new Promise((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          }
+          case "/.well-known/webfinger":
+            return Response.json({ links: [{
+              rel: "self", type: "application/activity+json", href: origin + "/collection",
+            }] });
+          case "/collection":
+            return Response.json({
+              "@context": "https://www.w3.org/ns/activitystreams",
+              id: origin + "/collection",
+              type: "Collection",
+              items: [{ type: "Note", content: "Recovered item" }],
+            }, { headers: { "Content-Type": "application/activity+json" } });
+          default:
+            throw new Error("Unexpected fixture request: " + pathname);
+        }
+      };
+    `,
+    );
+    equal(result.code, 0, result.stderr);
+    match(result.stdout, /Recovered item/);
+    match(result.stderr, /Successfully fetched all items/);
+  },
+);
+
+for (const suppress of [false, true]) {
+  test(`lookup command handles an item output timeout (suppress: ${suppress})`, () =>
+    withServer(async (origin) => {
+      const result = await runLookup([
+        "-t",
+        ...(suppress ? ["-S"] : []),
+        "-T",
+        "0.5",
+        `${origin}/collection-render-timeout`,
+      ]);
+      equal(result.code, 1, result.stderr);
+      match(result.stdout, /First item/);
+      equal(result.stdout.includes("Second item"), suppress);
+      match(result.stderr, /Request timed out after 0.5 seconds/);
+    }));
+}
+
+test("lookup command reports a suppressed page timeout with partial output", () =>
+  withServer(async (origin) => {
+    const result = await runLookup([
+      "-t",
+      "-S",
+      "-T",
+      "0.5",
+      `${origin}/collection-partial-timeout`,
+    ]);
+    equal(result.code, 1, result.stderr);
+    match(result.stdout, /First page item/);
+    match(result.stderr, /Request timed out after 0.5 seconds/);
+    equal(result.stderr.includes("Successfully fetched all items"), false);
   }));
 
 test("lookup command reports DNS failures without suggesting authorization", async () => {

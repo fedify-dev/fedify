@@ -2,6 +2,10 @@ import { getLogger } from "@logtape/logtape";
 import { type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import metadata from "../deno.json" with { type: "json" };
 import { MAX_BODY_SIZE, readBoundedText } from "./body.ts";
+import {
+  resolveDocumentLoaderTimeout,
+  withDocumentLoaderTimeout,
+} from "./docloader-timeout.ts";
 import preloadedContexts from "./contexts.ts";
 import { HttpHeaderLink } from "./link.ts";
 import {
@@ -101,6 +105,15 @@ export interface DocumentLoaderFactoryOptions {
    * @since 2.2.0
    */
   maxRedirection?: number;
+
+  /**
+   * The deadline in milliseconds for one call of a built-in loader, including
+   * redirects, alternate documents, retries, and reading the response body.
+   * Defaults to 10,000 milliseconds.  Set to `null` to disable the deadline.
+   * A timeout throws a {@link FetchError} whose cause is a `TimeoutError`.
+   * @since 2.0.37
+   */
+  timeout?: number | null;
 }
 
 /**
@@ -125,6 +138,7 @@ export type AuthenticatedDocumentLoaderFactory = (
  * @param fetch The function to fetch the document.  It is called with the URL
  *              of an alternate document, if any, after the response body has
  *              been either read or its cancellation has been started.
+ * @param signal An optional signal for cancelling the response body read.
  * @returns The loaded remote document.
  * @throws {FetchError} If the response is not OK.
  * @internal
@@ -136,8 +150,10 @@ export async function getRemoteDocument(
     url: string,
     options?: DocumentLoaderOptions,
   ) => Promise<RemoteDocument>,
+  signal?: AbortSignal,
 ): Promise<RemoteDocument> {
-  const result = await parseRemoteDocument(url, response);
+  const result = await parseRemoteDocument(url, response, signal);
+  signal?.throwIfAborted();
   if ("alternate" in result) return await fetch(result.alternate);
   return result.document;
 }
@@ -181,9 +197,11 @@ type ParsedRemoteDocument =
 async function parseRemoteDocument(
   url: string,
   response: Response,
+  signal?: AbortSignal,
 ): Promise<ParsedRemoteDocument> {
   // Since the response URL is an IP address URL on runtimes that pin
   // connections, the request URL is used instead:
+  signal?.throwIfAborted();
   const documentUrl = url;
   const docUrl = new URL(documentUrl);
   if (!response.ok) {
@@ -262,7 +280,9 @@ async function parseRemoteDocument(
       response,
       MAX_HTML_SIZE,
       documentUrl,
+      signal,
     );
+    signal?.throwIfAborted();
     // Safe regex patterns without nested quantifiers to prevent ReDoS
     // (CVE-2025-68475)
     // Step 1: Extract <a ...> or <link ...> tags
@@ -301,9 +321,14 @@ async function parseRemoteDocument(
     }
     document = JSON.parse(html);
   } else {
-    document = JSON.parse(
-      await readBoundedText(response, MAX_BODY_SIZE, documentUrl),
+    const body = await readBoundedText(
+      response,
+      MAX_BODY_SIZE,
+      documentUrl,
+      signal,
     );
+    signal?.throwIfAborted();
+    document = JSON.parse(body);
   }
   logger.debug(
     "Fetched document: {status} {url} {headers}",
@@ -329,8 +354,9 @@ export interface GetDocumentLoaderOptions extends DocumentLoaderFactoryOptions {
 
 /**
  * Creates a JSON-LD document loader that utilizes the browser's `fetch` API.
- * At most 20 HTTP redirects and alternate document links are followed in total
- * per call.  Revisiting a URL within that chain throws a {@link FetchError}.
+ * Each call follows up to 20 HTTP redirects and alternate document links by
+ * default.  Set `maxRedirection` to change the limit.  Revisiting a URL within
+ * the chain throws a {@link FetchError}.
  *
  * The created loader preloads the below frequently used contexts by default
  * (unless `options.skipPreloadedContexts` is set to `true`):
@@ -349,6 +375,7 @@ export interface GetDocumentLoaderOptions extends DocumentLoaderFactoryOptions {
  * - <http://schema.org/>
  * @param options Options for the document loader.
  * @returns The document loader.
+ * @throws {RangeError} If the timeout is outside the supported timer range.
  * @since 1.3.0
  */
 export function getDocumentLoader(
@@ -383,10 +410,16 @@ type HopOutcome = ParsedRemoteDocument | { readonly location: string };
  * @returns The document loader.
  */
 export function createDocumentLoader(
-  { allowPrivateAddress, maxRedirection, skipPreloadedContexts, userAgent }:
-    GetDocumentLoaderOptions = {},
+  {
+    allowPrivateAddress,
+    maxRedirection,
+    skipPreloadedContexts,
+    userAgent,
+    timeout,
+  }: GetDocumentLoaderOptions = {},
   deps: DocumentLoaderDependencies = {},
 ): DocumentLoader {
+  const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
   const tracerProvider = trace.getTracerProvider();
   const tracer = tracerProvider.getTracer(metadata.name, metadata.version);
   const maximumRedirection = maxRedirection ?? DEFAULT_MAX_REDIRECTION;
@@ -396,10 +429,17 @@ export function createDocumentLoader(
     signal?: AbortSignal,
   ): Promise<PublicFetchSession> {
     try {
-      if (deps.openHop != null) return await deps.openHop(url);
-      return allowPrivateAddress
+      signal?.throwIfAborted();
+      const session = deps.openHop != null
+        ? await deps.openHop(url)
+        : allowPrivateAddress
         ? await openDirectFetch(url)
         : await openPublicFetch(url, { signal });
+      if (signal?.aborted) {
+        await session.close();
+        signal.throwIfAborted();
+      }
+      return session;
     } catch (error) {
       if (error instanceof UrlError) {
         if (error.reason === "dns") {
@@ -419,6 +459,7 @@ export function createDocumentLoader(
     options?: DocumentLoaderOptions,
   ): Promise<HopOutcome> {
     try {
+      options?.signal?.throwIfAborted();
       const request = createActivityPubRequest(url, { userAgent });
       logRequest(logger, request);
       const response = await session.fetch(request, {
@@ -439,7 +480,7 @@ export function createDocumentLoader(
         cancelResponseBody(response, url);
         return { location };
       }
-      return await parseRemoteDocument(url, response);
+      return await parseRemoteDocument(url, response, options?.signal);
     } finally {
       await session.close();
     }
@@ -551,5 +592,8 @@ export function createDocumentLoader(
       },
     );
   }
-  return (url, options) => load(url, options);
+  return withDocumentLoaderTimeout(
+    (url, options) => load(url, options),
+    resolvedTimeout,
+  );
 }

@@ -242,19 +242,38 @@ const compactParameters = (
  */
 export function validateAcceptSignature(
   members: AcceptSignatureMember[],
+  request: Request,
 ): AcceptSignatureMember[] {
   const logger = getLogger(["fedify", "sig", "http"]);
   return members.filter((member) => {
-    if (member.components.every((c) => c.value !== "@status")) return true;
-    logLabel(logger, member.label);
-    return false;
+    const valid = hasRequiredRfc9421Coverage(member.components, request);
+    if (!valid) logInvalidCoverage(logger, member.label);
+    return valid;
   });
 }
 
-const logLabel = (logger: Logger, label: string): undefined =>
+/**
+ * Checks that an RFC 9421 signature covers the request method, target, and
+ * body digest when applicable.
+ */
+export function hasRequiredRfc9421Coverage(
+  components: readonly AcceptSignatureComponent[],
+  request: Request,
+): boolean {
+  const covered = new Set(components.map((c) => c.value));
+  const hasSearch = new URL(request.url).search !== "";
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  return !covered.has("@status") && covered.has("@method") &&
+    (covered.has("@target-uri") ||
+      (covered.has("@authority") && covered.has("@path") &&
+        (!hasSearch || covered.has("@query")))) &&
+    (!hasBody || covered.has("content-digest"));
+}
+
+const logInvalidCoverage = (logger: Logger, label: string): undefined =>
   logger.warn(
     "Discarding Accept-Signature member {label}: " +
-      "covered components include response-only identifier @status.",
+      "it contains @status or lacks required request coverage.",
     { label },
   ) as undefined;
 

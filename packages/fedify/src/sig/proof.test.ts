@@ -759,6 +759,73 @@ test("verifyObject()", async () => {
   assertEquals(note.content, "Hello world");
 });
 
+test("verifyObject() skips only explicitly unsupported assertion proofs", async () => {
+  const options = {
+    documentLoader: mockDocumentLoader,
+    contextLoader: mockDocumentLoader,
+  };
+  const signed = await signObject(
+    fep8b32TestVectorActivity,
+    fep8b32TestVectorPrivateKey,
+    fep8b32TestVectorKeyId,
+    options,
+  );
+  const json = await signed.toJsonLd(options) as Record<string, unknown>;
+  const proof = json.proof as Record<string, unknown>;
+  const unsupported = {
+    ...proof,
+    cryptosuite: "mldsa44-jcs-2024",
+    verificationMethod: "https://server.example/users/alice#future-key",
+  };
+  assertInstanceOf(await verifyObject(Create, json, options), Create);
+  for (const proofs of [[proof, unsupported], [unsupported, proof]]) {
+    const input = { ...json, proof: proofs };
+    const verified = await verifyObject(Create, input, options);
+    assertInstanceOf(verified, Create);
+    assertEquals(await verified.toJsonLd(options), input);
+  }
+  assertEquals(
+    await verifyObject(Create, { ...json, proof: unsupported }, options),
+    null,
+  );
+  const unattributed = {
+    "@context": json["@context"],
+    type: "Note",
+    content: "A note without an attribution",
+  };
+  assertInstanceOf(await verifyObject(Note, unattributed, options), Note);
+  assertEquals(
+    await verifyObject(Note, { ...unattributed, proof: unsupported }, options),
+    null,
+  );
+  const invalid = { ...proof, created: "2024-01-01T00:00:00Z" };
+  for (
+    const proofs of [
+      [proof, invalid],
+      [invalid, proof],
+      [proof, { ...proof, cryptosuite: undefined }],
+      [proof, { ...unsupported, verificationMethod: undefined }],
+      [proof, { ...unsupported, proofPurpose: "authentication" }],
+    ]
+  ) {
+    assertEquals(
+      await verifyObject(Create, { ...json, proof: proofs }, options),
+      null,
+    );
+  }
+  assertEquals(
+    await verifyProof(
+      json,
+      await DataIntegrityProof.fromJsonLd(
+        { "@context": json["@context"], ...unsupported },
+        options,
+      ),
+      options,
+    ),
+    null,
+  );
+});
+
 test("verifyObject() rejects a key that claims a forged controller", async () => {
   // Object Integrity Proofs clear an object's attributions with the
   // `controller` the signing key declares about itself, and this path needs

@@ -22,6 +22,7 @@ import {
 } from "./key.ts";
 
 const logger = getLogger(["fedify", "sig", "proof"]);
+const supportedCryptosuite = "eddsa-jcs-2022";
 
 /**
  * Checks if the given JSON-LD document has a DataIntegrityProof-like object,
@@ -412,7 +413,7 @@ async function verifyProofInternal(
     typeof jsonLd !== "object" ||
     jsonLd == null ||
     Array.isArray(jsonLd) ||
-    proof.cryptosuite !== "eddsa-jcs-2022" ||
+    proof.cryptosuite !== supportedCryptosuite ||
     proof.verificationMethodId == null ||
     proof.proofPurpose !== "assertionMethod" ||
     proof.proofValue == null ||
@@ -488,6 +489,8 @@ async function verifyProofInternal(
           // and short-circuit the retry.
           get: () => Promise.resolve(undefined),
           set: async (keyId, key) => await options.keyCache?.set(keyId, key),
+          setUnavailableIfAbsent: async (keyId, error) =>
+            await options.keyCache?.setUnavailableIfAbsent?.(keyId, error),
         },
       });
     }
@@ -540,6 +543,8 @@ async function verifyProofInternal(
       keyCache: {
         get: () => Promise.resolve(undefined),
         set: async (keyId, key) => await options.keyCache?.set(keyId, key),
+        setUnavailableIfAbsent: async (keyId, error) =>
+          await options.keyCache?.setUnavailableIfAbsent?.(keyId, error),
       },
     });
   }
@@ -558,9 +563,10 @@ export interface VerifyObjectOptions extends VerifyProofOptions {
 }
 
 /**
- * Verifies the given object.  It will verify all the proofs in the object,
- * and succeed only if all the proofs are valid and all attributions and
- * actors are authenticated by the proofs.
+ * Verifies the given object. Supported proofs must all be valid and
+ * authenticate every attribution and actor. Proofs that declare an
+ * unsupported cryptosuite for an assertion method are skipped. A proof set
+ * containing only such proofs cannot verify the object.
  * @template T The type of the object to verify.
  * @param cls The class of the object to verify.  It must be a subclass of
  *            the {@link Object}.
@@ -585,9 +591,23 @@ export async function verifyObject<T extends Object>(
   if (object instanceof Activity) {
     for (const uri of object.actorIds) attributions.add(uri.href);
   }
+  let skippedProof = false;
+  let verifiedProof = false;
   for await (const proof of object.getProofs(options)) {
+    // The JSON-LD decoder can yield suites outside the declared getter type.
+    const cryptosuite: unknown = proof.cryptosuite;
+    if (
+      typeof cryptosuite === "string" && cryptosuite.trim() !== "" &&
+      cryptosuite !== supportedCryptosuite &&
+      proof.verificationMethodId != null &&
+      proof.proofPurpose === "assertionMethod"
+    ) {
+      skippedProof = true;
+      continue;
+    }
     const key = await verifyProof(jsonLd, proof, options);
     if (key === null) return null;
+    verifiedProof = true;
     if (key.controllerId == null) {
       logger.debug(
         "Key {keyId} does not have a controller.",
@@ -597,6 +617,7 @@ export async function verifyObject<T extends Object>(
     }
     attributions.delete(key.controllerId.href);
   }
+  if (skippedProof && !verifiedProof) return null;
   if (attributions.size > 0) {
     logger.debug(
       "Some attributions are not authenticated by the proofs: {attributions}.",
