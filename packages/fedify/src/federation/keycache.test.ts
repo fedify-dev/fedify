@@ -1,6 +1,7 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
 import { CryptographicKey, Multikey } from "@fedify/vocab";
 import { FetchError } from "@fedify/vocab-runtime";
+import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { assert } from "@std/assert/assert";
 import { assertEquals } from "@std/assert/assert-equals";
 import { assertInstanceOf } from "@std/assert/assert-instance-of";
@@ -363,6 +364,51 @@ test("fetchKey returns before writing a timeout to the cache", async () => {
     await started.promise;
   } finally {
     write.reject(new Error("Cache write failed"));
+  }
+});
+
+test("Key timeout cache warnings omit key URLs and storage errors", async () => {
+  const keyId = new URL("https://example.com/key?token=fixture-value");
+  class FailingKvStore extends MemoryKvStore {
+    override get<T>(key: KvKey): Promise<T | undefined> {
+      if (key.at(-1) === "timeout") {
+        return Promise.reject(new Error(keyId.href));
+      }
+      return super.get<T>(key);
+    }
+    override cas(): Promise<boolean> {
+      return Promise.reject(new Error(keyId.href));
+    }
+  }
+  const warnings: LogRecord[] = [];
+  await configure({
+    sinks: { capture: (record) => warnings.push(record) },
+    loggers: [
+      {
+        category: ["fedify", "sig", "key"],
+        sinks: ["capture"],
+        lowestLevel: "warning",
+      },
+      { category: ["logtape", "meta"], sinks: [] },
+    ],
+    reset: true,
+  });
+  try {
+    const cache = new KvKeyCache(new FailingKvStore(), ["pk"]);
+    await fetchKey(keyId, CryptographicKey, {
+      keyCache: cache,
+      documentLoader: () => Promise.reject(documentLoaderTimeout(keyId)),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(
+      warnings.map(({ rawMessage, properties }) => [rawMessage, properties]),
+      [
+        ["Failed to read a cached key lookup timeout", {}],
+        ["Failed to cache a key lookup timeout", {}],
+      ],
+    );
+  } finally {
+    await reset();
   }
 });
 

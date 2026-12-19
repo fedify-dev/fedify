@@ -573,14 +573,8 @@ async function fetchKeyInternal<T extends CryptographicKey | Multikey>(
     // The verification result is already known when a load times out.
     void Promise.resolve().then(() =>
       keyCache?.setUnavailableIfAbsent?.(cacheKey)
-    ).catch((error) => {
-      logger.warn(
-        "Failed to cache the key lookup timeout for {keyId}: {error}",
-        {
-          keyId,
-          error,
-        },
-      );
+    ).catch(() => {
+      logger.warn("Failed to cache a key lookup timeout");
     });
   }
   let document: unknown;

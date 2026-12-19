@@ -79,10 +79,9 @@ export class KvKeyCache implements KeyCache {
               : undefined);
         });
         if (serialized === null) return null;
-      } catch (error) {
+      } catch {
         getLogger(["fedify", "sig", "key"]).warn(
-          "Failed to read the key lookup timeout for {keyId}: {error}",
-          { keyId: keyId.href, error },
+          "Failed to read a cached key lookup timeout",
         );
       }
     }

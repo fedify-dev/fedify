@@ -23,7 +23,11 @@ const denoDir = "Deno" in globalThis
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
 
-async function runLookup(args: string[], nodePreload?: string) {
+async function runLookup(
+  args: string[],
+  nodePreload?: string,
+  logFile?: string,
+) {
   const cache = await mkdtemp(join(tmpdir(), "fedify-lookup-"));
   try {
     const env: Record<string, string | undefined> = {
@@ -33,7 +37,8 @@ async function runLookup(args: string[], nodePreload?: string) {
       LOCALAPPDATA: cache,
     };
     if (denoDir != null) env.DENO_DIR = denoDir;
-    delete env.FEDIFY_LOG_FILE;
+    if (logFile == null) delete env.FEDIFY_LOG_FILE;
+    else env.FEDIFY_LOG_FILE = logFile;
     for (
       const name of [
         "HTTP_PROXY",
@@ -175,7 +180,7 @@ async function withServer(
                 : path === "/collection-context"
                 ? "page-context"
                 : path === "/collection-timeout"
-                ? "slow"
+                ? "slow?token=fixture-value"
                 : path === "/collection-partial-timeout"
                 ? "first-page"
                 : "500"
@@ -333,6 +338,30 @@ for (
       equal(result.stderr.includes("--authorized-fetch"), false);
     }));
 }
+
+test("lookup command omits nested URLs from traversal timeout errors in logs", () =>
+  withServer(async (origin) => {
+    const dir = await mkdtemp(join(tmpdir(), "fedify-lookup-logs-"));
+    try {
+      const logFile = join(dir, "lookup.log");
+      const result = await runLookup(
+        ["-t", "-T", "0.5", `${origin}/collection-timeout`],
+        undefined,
+        logFile,
+      );
+      equal(result.code, 1, result.stderr);
+      const traversalLogs = (await readFile(logFile, "utf-8")).split("\n")
+        .filter((line) =>
+          line.includes("Collection traversal timed out") ||
+          line.includes("Failed to complete the traversal")
+        );
+      equal(traversalLogs.length, 1);
+      match(traversalLogs[0], /Collection traversal timed out/);
+      equal(traversalLogs[0].includes("fixture-value"), false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }));
 
 test(
   "lookup command defaults to ten seconds and honors a longer override",

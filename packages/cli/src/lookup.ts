@@ -559,10 +559,6 @@ async function runLookupWithLoaders(
           iterating = true;
         }
       } catch (error) {
-        logger.error("Failed to complete the traversal for {url}: {error}", {
-          url,
-          error,
-        });
         const failure = iterating
           ? diagnostics.getContextFailure() ?? diagnostics.getObjectFailure() ??
             { error, source: "other" as const }
@@ -571,9 +567,14 @@ async function runLookupWithLoaders(
           isDocumentLoaderTimeout(error) ||
           isDocumentLoaderTimeout(failure.error)
         ) {
+          logger.error("Collection traversal timed out");
           handleTimeoutError(spinner, timeoutSeconds, url);
           return "timeout";
         }
+        logger.error("Failed to complete the traversal for {url}: {error}", {
+          url,
+          error,
+        });
         spinner.fail(
           `Failed to complete the traversal for: ${colors.red(url)}.`,
         );
