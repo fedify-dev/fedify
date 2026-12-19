@@ -1,32 +1,39 @@
 ---
 name: fep
 description: >-
-  Look up a Fediverse Enhancement Proposal (FEP) and explain how to
-  implement it with Fedify. Use when the user asks about a specific FEP
-  by ID (e.g., FEP-8fcf, FEP-1b12) or wants to implement a fediverse
-  standard in their Fedify application.
-argument-hint: <fep-id>
+  Look up an FEP and explain how to implement it with Fedify. Use when the
+  user asks about a specific FEP by ID (e.g., FEP-8fcf, FEP-1b12) or wants
+  to implement a fediverse standard in their Fedify application.
+argument-hint: <fep-id-or-url>
 ---
 
-Look up the Fediverse Enhancement Proposal identified by “$ARGUMENTS” and
-explain how to implement it with Fedify.
+Look up “$ARGUMENTS” in the [Fediverse Enhancement Proposals] (FEPs)
+and explain how to implement the proposal with Fedify.
+
+[Fediverse Enhancement Proposals]: https://w3id.org/fep/
 
 
 Normalization
 -------------
 
-Normalize the identifier first: strip any leading `FEP-` or `fep-` prefix
-and lowercase the result to get the bare four-character hex id (e.g. `8fcf`).
-Call that `$ID` in the steps below.  If the result does not match
-`^[0-9a-f]{4}$`, stop and ask the user to provide a valid FEP identifier.
+Accept an FEP identifier or a known FEP document URL.  If the installed
+CLI supports `fedify fep` (check `fedify fep --help`), pass the original
+argument to `fedify fep show <fep> --raw`.  Use `fedify fep context <fep>`
+for the attached JSON-LD, or `fedify fep cited-by <fep>` to find citations.
+Use `--offline` when the lookup must use the local cache only.
 
+For a cache-only request, stop if `fedify fep` is unavailable or the
+offline lookup fails.  Report that the lookup could not be completed
+from the local cache.
 
-Retrieval
----------
+If network access is allowed and the local snapshot lacks the requested
+proposal, retry the command with `--refresh`.  If the CLI or its `fep` command
+is unavailable, or the proposal still cannot be retrieved, use the fallback
+below.  Extract and lowercase the four hexadecimal digits to get `$ID`.
+If the identifier is invalid, ask the user for an FEP ID or document URL.
 
-If the `fep` MCP server is available, use `mcp__fep__get_fep` with id `$ID`
-to retrieve the proposal.  Otherwise clone the proposals repo and read the
-file:
+If the `fep` MCP server is available, use `mcp__fep__get_fep` with slug
+`$ID`.  Otherwise clone the proposals repository and read the file:
 
 ~~~~ bash
 FEP_DIR="${TMPDIR:-${TEMP:-/tmp}}/fedify-fep-repo"

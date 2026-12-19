@@ -7,9 +7,9 @@ description: >-
   WebFinger or NodeInfo, traversing collections or reply chains, resolving
   portable objects through gateways, testing delivery with an
   ephemeral inbox, exposing a local server through a tunnel, running a test
-  relay, or scaffolding a project with fedify init. Covers installation,
-  version checks, command selection, output interpretation, and remote
-  effects. Use for fedify CLI tasks even outside a JavaScript project.
+  relay, reading FEPs, or scaffolding a project with fedify init. Covers
+  installation, version checks, command selection, output interpretation,
+  and remote effects. Use for fedify CLI tasks even outside a JavaScript project.
 ---
 
 Fedify CLI skill
@@ -78,6 +78,29 @@ Choose a diagnostic command
 WebFinger discovers a resource; it does not fetch the actor document.
 `lookup` resolves and dereferences the resource. NodeInfo describes an
 instance and does not establish that a particular actor or inbox works.
+
+### Read FEPs
+
+To read [Fediverse Enhancement Proposals] (FEPs), prefer `fedify fep` when
+it is available in the installed CLI.  Check `fedify fep --help` for
+support, then use the local snapshot:
+
+~~~~ sh
+fedify fep show 22cd --raw
+fedify fep search 'attributing translations' --status draft
+fedify fep cited-by 171b --offline
+fedify fep context 22cd
+~~~~
+
+For interactive reading, `fedify fep show` wraps Markdown to the terminal
+width.  Set `--word-wrap=80` for a fixed width or use `--no-word-wrap`.
+Use `--expand-links` to display the URLs of clickable terminal links.
+
+Use `fedify fep refresh` to update the cache.  If the installed CLI lacks
+`fep`, use the FEP MCP server when available.  The separate `fep` skill
+describes direct repository retrieval when neither tool is available.
+
+[Fediverse Enhancement Proposals]: https://w3id.org/fep/
 
 ### Investigate a lookup failure
 
