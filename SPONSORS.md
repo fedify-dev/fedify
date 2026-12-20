@@ -40,7 +40,7 @@ Supporters
 Backers
 -------
 
-Encyclia, Robin Riley, Evan Prodromou, box464, taye, malte, okin, yamanoku, Rafael Goulart, Andy Piper, paperbox, JeongHoon Byun, Sungjoon Moon
+Encyclia, Robin Riley, Evan Prodromou, box464, taye, malte, okin, yamanoku, Rafael Goulart, Andy Piper, paperbox, JeongHoon Byun, Sungjoon Moon, isaacschemm
 
 One-time donations
 ------------------
