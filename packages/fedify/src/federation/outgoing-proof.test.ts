@@ -361,6 +361,41 @@ test("an explicit proof policy chooses among the keys matching the DID", async (
   assertEquals(bodies.length, 0);
 });
 
+test("a portable activity's DID key does not sign HTTP requests", async () => {
+  const owner = await didKey();
+  const child = await signedChild(await didKey());
+  // Even if the policy prefers Ed25519 keys for HTTP Message Signatures,
+  // the DID key, which verifiers cannot resolve to a CryptographicKey, does
+  // not sign the request; the RSA key does, while the DID key still makes
+  // the proof:
+  const federation = createTestFederation(undefined, {
+    httpMessageSignatures: {
+      sign: {
+        prefer: [
+          { name: "Ed25519" },
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        ],
+      },
+    },
+  });
+  const ctx = federation.createContext(new URL("https://example.com/"));
+  const { bodies, requests } = await capture(() =>
+    ctx.sendActivity(
+      [rsaKey, sender(owner)],
+      recipient,
+      portableCreate(owner, child),
+    ),
+  );
+  assertEquals(requests.length, 1);
+  assertEquals(
+    requests[0].headers.get("Signature-Input")?.match(/keyid="([^"]+)"/)?.[1],
+    rsaKey.keyId.href,
+  );
+  assertEquals(bodies.length, 1);
+  assertEquals(proofOf(bodies[0]).verificationMethod, owner.keyId.href);
+  await assertCompoundVerifies(bodies[0]);
+});
+
 test("a non-portable activity embedding portable objects needs one key", async () => {
   const child = await signedChild(await didKey());
   const federation = createTestFederation();
@@ -692,6 +727,83 @@ test("the fanout worker selects one key for an unsigned portable activity", asyn
     ),
   );
   assertEquals(refused.bodies.length, 0);
+});
+
+test("the fanout worker names the Multikey ID in a proof the producer did not create", async () => {
+  const ed25519 = await didKey();
+  const withDispatcher = (federation: FederationImpl<void>) => {
+    federation
+      .setActorDispatcher(
+        "/users/{identifier}",
+        (ctx, identifier) =>
+          new Person({
+            id: ctx.getActorUri(identifier),
+            inbox: ctx.getInboxUri(identifier),
+          }),
+      )
+      .setKeyPairsDispatcher(() => [
+        { privateKey: rsaPrivateKey2, publicKey: rsaPublicKey2.publicKey! },
+        { privateKey: ed25519.privateKey, publicKey: ed25519.publicKey },
+      ]);
+    return federation;
+  };
+  // The producer does not create proofs:
+  const { queue, queued } = createQueue();
+  const producer = withDispatcher(
+    createTestFederation(queue, {
+      objectIntegrityProofs: { sign: false },
+    }),
+  );
+  await producer
+    .createContext(new URL("https://example.com/"))
+    .sendActivity({ identifier: "alice" }, recipient, httpCreate(), {
+      fanout: "force",
+    });
+  assertEquals(queued.length, 1);
+  const message = queued[0] as FanoutMessage;
+  assertEquals(
+    message.keys.map((key) => [key.keyId, key.proofVerificationMethod]),
+    [
+      [
+        "https://example.com/users/alice#main-key",
+        "https://example.com/users/alice#multikey-1",
+      ],
+      [
+        "https://example.com/users/alice#key-2",
+        "https://example.com/users/alice#multikey-2",
+      ],
+    ],
+  );
+  assertEquals((message.activity as Record<string, unknown>).proof, undefined);
+  // The worker, whose policy has changed since, creates a proof naming
+  // the Multikey ID that the actor publishes:
+  const worker = withDispatcher(createTestFederation());
+  const { bodies } = await capture(() =>
+    worker.processQueuedTask(undefined, message),
+  );
+  assertEquals(bodies.length, 1);
+  assertEquals(
+    proofOf(bodies[0]).verificationMethod,
+    "https://example.com/users/alice#multikey-2",
+  );
+  // A message without the verification method IDs, e.g., one enqueued by
+  // an older version, is processed as before, naming the key ID:
+  const legacy: FanoutMessage = {
+    ...message,
+    id: crypto.randomUUID(),
+    keys: message.keys.map(({ keyId, privateKey }) => ({
+      keyId,
+      privateKey,
+    })),
+  };
+  const legacyBodies = await capture(() =>
+    worker.processQueuedTask(undefined, legacy),
+  );
+  assertEquals(legacyBodies.bodies.length, 1);
+  assertEquals(
+    proofOf(legacyBodies.bodies[0]).verificationMethod,
+    "https://example.com/users/alice#key-2",
+  );
 });
 
 test("actor key pairs follow the compound-proof key selection too", async () => {

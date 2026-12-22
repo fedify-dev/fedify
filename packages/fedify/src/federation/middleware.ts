@@ -283,6 +283,7 @@ import {
 } from "./portable-inbox.ts";
 import { getOrderingDestination } from "./portable-delivery.ts";
 import {
+  canSignHttpRequests,
   createSigningPolicyDiagnosisClaim,
   getFirstRsaKey,
   getHttpSigningKeys,
@@ -298,6 +299,7 @@ import {
   signOutgoingActivity,
 } from "./outgoing-proof.ts";
 import type {
+  FanoutKeyJwkPair,
   FanoutMessage,
   InboxMessage,
   Message,
@@ -1706,12 +1708,19 @@ export class FederationImpl<TContextData>
     );
     const importKeys = () =>
       Promise.all(
-        message.keys.map(async ({ keyId, privateKey }) => ({
-          keyId: new URL(keyId),
-          privateKey: await importJwk(privateKey, "private"),
-        })),
+        message.keys.map(
+          async ({ keyId, privateKey, proofVerificationMethod }) => ({
+            keyId: new URL(keyId),
+            privateKey: await importJwk(privateKey, "private"),
+            // A message enqueued by an older version does not have it, so
+            // its keys make proofs that name their key IDs, as they did:
+            ...(proofVerificationMethod == null
+              ? {}
+              : { proofVerificationMethod: new URL(proofVerificationMethod) }),
+          }),
+        ),
       );
-    const keys: SenderKeyPair[] =
+    const keys: OutgoingKeyPair[] =
       worker == null
         ? await importKeys()
         : await worker.prepare("key-import", importKeys);
@@ -3791,7 +3800,9 @@ export class FederationImpl<TContextData>
   ): DocumentLoader {
     const plan = hasHttpSigningPolicy(this.signaturePolicy)
       ? planHttpSigning(this.signaturePolicy, keys, subject)
-      : toHttpSigningPlanOrEmpty(getFirstRsaKey(keys));
+      : toHttpSigningPlanOrEmpty(
+          getFirstRsaKey(keys.filter(canSignHttpRequests)),
+        );
     return this.authenticatedDocumentLoaderForPlan(plan, factoryOpts);
   }
 
@@ -3811,7 +3822,7 @@ export class FederationImpl<TContextData>
   }
 
   async sendActivity(
-    keys: SenderKeyPair<CryptoKeyLike>[],
+    keys: OutgoingKeyPair<CryptoKeyLike>[],
     inboxes: Record<
       string,
       {
@@ -3892,8 +3903,8 @@ export class FederationImpl<TContextData>
     const signActivity = () =>
       signOutgoingActivity(
         activity,
-        keys.map(({ keyId, privateKey }) => ({
-          verificationMethod: keyId,
+        keys.map(({ keyId, privateKey, proofVerificationMethod }) => ({
+          verificationMethod: proofVerificationMethod ?? keyId,
           privateKey,
         })),
         {
@@ -7025,11 +7036,23 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     observation?.setPhase("validation");
     assertSupportedCompoundProofShape(activityJsonLd, activity.id?.href);
     observation?.setPhase("key-resolution");
-    const keyJwkPairs = await Promise.all(
-      keys.map(async ({ keyId, privateKey }) => ({
-        keyId: keyId.href,
-        privateKey: await exportJwk(privateKey),
-      })),
+    // The keys from the actor key pairs dispatcher make proofs that name
+    // their Multikey IDs, as above, so the fanout worker, which may create
+    // a proof that is not created here, e.g., if the signature policy has
+    // changed by then, is told them (the keys are made from the actor key
+    // pairs in the same order):
+    const keyJwkPairs: FanoutKeyJwkPair[] = await Promise.all(
+      keys.map(async ({ keyId, privateKey }, i) => {
+        const proofVerificationMethod = actorKeyPairs?.[i]?.multikey.id;
+        return {
+          keyId: keyId.href,
+          privateKey: await exportJwk(privateKey),
+          ...(proofVerificationMethod == null ||
+          proofVerificationMethod.href === keyId.href
+            ? {}
+            : { proofVerificationMethod: proofVerificationMethod.href }),
+        };
+      }),
     );
     observation?.setPhase("request-preparation");
     const carrier: Record<string, string> = {};
@@ -8504,6 +8527,21 @@ export class OutboxContextImpl<TContextData>
       this.#deliveryState,
     );
   }
+}
+
+/**
+ * A key pair that signs an outgoing activity.
+ */
+interface OutgoingKeyPair<
+  TKey extends CryptoKeyLike = CryptoKey,
+> extends SenderKeyPair<TKey> {
+  /**
+   * The ID of the verification method that an Object Integrity Proof made
+   * with the key names, if it differs from the key ID, e.g., the Multikey ID
+   * of a key from the actor key pairs dispatcher.  If omitted, a proof names
+   * the key ID.
+   */
+  readonly proofVerificationMethod?: URL;
 }
 
 interface SendActivityInternalOptions<TContextData> {

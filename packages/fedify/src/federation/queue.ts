@@ -19,6 +19,20 @@ export interface SenderKeyJwkPair {
 }
 
 /**
+ * A key pair of a {@link FanoutMessage}.
+ */
+export interface FanoutKeyJwkPair extends SenderKeyJwkPair {
+  /**
+   * The ID of the verification method that an Object Integrity Proof made
+   * with the key names, if it differs from {@link keyId}, e.g., the Multikey
+   * ID of a key from the actor key pairs dispatcher.  If omitted, e.g., in
+   * a message enqueued by an older version, a proof names {@link keyId}.
+   * @internal
+   */
+  readonly proofVerificationMethod?: string;
+}
+
+/**
  * A message that represents a task to be processed by the background worker.
  * The concrete type of the message depends on the `type` property.
  *
@@ -39,7 +53,7 @@ export interface FanoutMessage {
   readonly type: "fanout";
   readonly id: ReturnType<typeof crypto.randomUUID>;
   readonly baseUrl: string;
-  readonly keys: readonly SenderKeyJwkPair[];
+  readonly keys: readonly FanoutKeyJwkPair[];
   readonly inboxes: Readonly<
     Record<
       string,

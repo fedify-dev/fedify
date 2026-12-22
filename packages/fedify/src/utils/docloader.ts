@@ -207,15 +207,23 @@ export function getAuthenticatedDocumentLoader(
   if (options.signaturePolicy == null) {
     return createAuthenticatedDocumentLoader(identity, options);
   }
-  const plan = planHttpSigning(options.signaturePolicy, [identity], {
-    description: "the requests of the authenticated document loader",
-    properties: { keyId: identity.keyId.href },
-    // The identity is usually the one that Fedify has already chosen with
-    // the policy among all the keys of the actor, and has diagnosed if no
-    // key satisfies the policy; it does not have to be diagnosed again for
-    // the schemes that the policy chose another key for:
-    diagnose: false,
-  });
+  const plan = planHttpSigning(
+    options.signaturePolicy,
+    [identity],
+    {
+      description: "the requests of the authenticated document loader",
+      properties: { keyId: identity.keyId.href },
+      // The identity is usually the one that Fedify has already chosen with
+      // the policy among all the keys of the actor, and has diagnosed if no
+      // key satisfies the policy; it does not have to be diagnosed again for
+      // the schemes that the policy chose another key for:
+      diagnose: false,
+    },
+    // A scheme the policy says nothing about signs with the identity, as
+    // it does without a policy; planHttpSigning() still never plans
+    // HTTP Signatures (draft-cavage) with a key other than an RSA one:
+    (keys) => keys[0] ?? null,
+  );
   return createAuthenticatedDocumentLoader(plan, options);
 }
 

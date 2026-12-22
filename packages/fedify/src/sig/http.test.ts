@@ -5137,6 +5137,17 @@ test("doubleKnock(): a single-signature plan does not answer a challenge for mor
       ["rfc9421", "draft-cavage-http-signatures-12"],
     ],
     [
+      // Only one of the two signatures could be made with the local RSA key,
+      // which would not fulfill the challenge either:
+      "two signatures with different algorithms",
+      'sig1=("@method" "@target-uri" "content-digest");created;' +
+        'alg="rsa-v1_5-sha256",' +
+        'sig2=("@method" "@target-uri" "content-digest");created;' +
+        'alg="ed25519"',
+      202,
+      ["rfc9421", "draft-cavage-http-signatures-12"],
+    ],
+    [
       "one signature",
       'sig1=("@method" "@target-uri" "content-digest");created',
       202,

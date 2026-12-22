@@ -1869,7 +1869,11 @@ embeds portable objects and several Ed25519 keys are available,
 delivered or queued in that case.  To choose the key yourself, pass explicit
 sender keys that contain exactly one Ed25519 key, or sign the activity with
 `signObject()` before sending it.  RSA keys in the same list keep signing the
-HTTP request and the Linked Data Signature as usual:
+HTTP request and the Linked Data Signature as usual.  A key whose ID is a DID
+URL, on the other hand, never signs the HTTP request, even if
+the [`signaturePolicy`](./federation.md#signaturepolicy) option prefers its
+algorithm for HTTP Message Signatures, since verifiers cannot resolve it to
+a `CryptographicKey`:
 
 ~~~~ typescript twoslash
 import type { Context } from "@fedify/fedify";

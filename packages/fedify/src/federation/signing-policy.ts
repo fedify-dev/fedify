@@ -145,10 +145,25 @@ function canSignDraftCavage(key: SigningKeyPair): boolean {
 }
 
 /**
+ * Whether a key can sign HTTP requests in any HTTP signature scheme.  A key
+ * whose ID is a DID URL, e.g., a portable actor's `did:key` key, which signs
+ * only its Object Integrity Proofs, cannot: verifiers resolve the key ID of
+ * an HTTP signature to a `CryptographicKey`, which a DID URL does not
+ * dereference to.  An HTTPS key ID of a gateway, including an FEP-ef61
+ * compatible identifier, can.
+ * @internal
+ */
+export function canSignHttpRequests(key: SigningKeyPair): boolean {
+  return key.keyId.protocol !== "did:";
+}
+
+/**
  * Plans which keys sign an HTTP request in each HTTP signature scheme.
  * HTTP Signatures (draft-cavage) are planned only with RSASSA-PKCS1-v1_5
  * keys, so that the plan never has double-knocking sign them with a key,
  * e.g., an Ed25519 key, that can sign only HTTP Message Signatures (RFC 9421).
+ * Neither scheme is planned with a key that cannot sign HTTP requests at all,
+ * i.e., a key whose ID is a DID URL; see {@link canSignHttpRequests}.
  * @param policy The signature policy.
  * @param keys The keys of the actor.
  * @param subject What is being signed, for diagnostics.
@@ -163,20 +178,22 @@ export function planHttpSigning<K extends SigningKeyPair>(
   subject: SigningSubject,
   defaultKey: (keys: readonly K[]) => K | null = getFirstRsaKey,
 ): HttpSigningPlan {
+  // The diagnostics list all the keys of the actor, not only the candidates:
+  const diagnosed = { ...subject, keys: subject.keys ?? keys };
+  const candidates = keys.filter(canSignHttpRequests);
   const draft = resolveSigningKey(
     policy,
     "httpSignatures",
-    keys.filter(canSignDraftCavage),
+    candidates.filter(canSignDraftCavage),
     defaultKey,
-    // The diagnostics list all the keys of the actor, not only the RSA ones:
-    { ...subject, keys: subject.keys ?? keys },
+    diagnosed,
   );
   const rfc9421 = resolveSigningKey(
     policy,
     "httpMessageSignatures",
-    keys,
+    candidates,
     defaultKey,
-    subject,
+    diagnosed,
   );
   return toPlan(policy, draft, rfc9421);
 }
@@ -202,9 +219,11 @@ export function planHttpSigningWithKeys(
 ): HttpSigningPlan {
   const resolve = (scheme: "httpSignatures" | "httpMessageSignatures") => {
     const key = keys[scheme];
-    // As planHttpSigning() does, HTTP Signatures (draft-cavage) are not
-    // planned with a key that cannot sign them:
+    // As planHttpSigning() does, no scheme is planned with a key that cannot
+    // sign HTTP requests, nor HTTP Signatures (draft-cavage) with a key that
+    // cannot sign them:
     return key == null ||
+      !canSignHttpRequests(key) ||
       (scheme === "httpSignatures" && !canSignDraftCavage(key))
       ? null
       : resolveSigningKey(

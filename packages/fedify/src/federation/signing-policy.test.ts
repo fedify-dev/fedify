@@ -1448,6 +1448,40 @@ test("getAuthenticatedDocumentLoader() follows the signature policy", async () =
   });
 });
 
+test("getAuthenticatedDocumentLoader() signs with an Ed25519 identity under an unrelated policy", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(null, { status: 401 });
+    });
+    const policies: SignaturePolicy[] = [
+      {},
+      // A policy only for verification:
+      { httpMessageSignatures: { verify: { allow: [ed25519] } } },
+      // A policy only for signing with another scheme:
+      { linkedDataSignatures: { sign: false } },
+      { httpSignatures: { sign: false } },
+    ];
+    for (const [i, signaturePolicy] of policies.entries()) {
+      requests.length = 0;
+      // As without a policy, the identity signs RFC 9421, and draft-cavage,
+      // which it cannot sign, is left unsigned:
+      const loader = getAuthenticatedDocumentLoader(keys.ed25519, {
+        allowPrivateAddress: true,
+        signaturePolicy,
+      });
+      await rejects(() => loader(`https://remote.example/ed25519/${i}`));
+      deepStrictEqual(
+        requests.map(getSignature),
+        [{ spec: "rfc9421", keyId: keys.ed25519.keyId.href }],
+        `case ${i}`,
+      );
+    }
+  });
+});
+
 test("Context.getDocumentLoader() gives a custom factory an Ed25519 key for RFC 9421", async () => {
   const keyPairs = await generatePolicyTestKeyPairs();
   const rsaKeyId = "https://example.com/users/alice#main-key";

@@ -2865,15 +2865,17 @@ async function doubleKnockCore(
           // field."  We therefore accumulate every compatible entry's signature
           // into challengeRequest before sending a single retry, rather than
           // stopping at the first success.  A policy that allows a single
-          // signature therefore cannot answer a challenge that asks for more:
+          // signature therefore cannot answer a challenge that asks for more,
+          // whether or not the local key could make all of them, since
+          // answering only some of them does not fulfill the challenge:
           const declined =
-            plan.rfc9421Mode === "first-match" && compatible.length > 1;
+            plan.rfc9421Mode === "first-match" && entries.length > 1;
           if (declined) {
             logger.debug(
               "Not answering the Accept-Signature challenge, which asks for " +
                 "{count} signatures, since the signature policy allows only " +
                 "one HTTP Message Signature per request.",
-              { count: compatible.length },
+              { count: entries.length },
             );
           }
           let fulfilled = false;
