@@ -39,9 +39,10 @@ links:
 
     When receiving, proofs of a proof set whose cryptosuite the policy does
     not allow are skipped, so the other proofs can still authenticate the
-    object.  Keys of portable actors are cached separately for each
-    verification setting of Object Integrity Proofs, so changing the setting
-    takes effect without waiting for cached keys to expire.
+    object, while a malformed proof still makes the object fail.  Keys of
+    portable actors are cached separately for each verification setting of
+    Object Integrity Proofs, so changing the setting takes effect without
+    waiting for cached keys to expire.
 
  -  Added the `"policy-rejected"` member to `VerifyRequestFailureReason`, which
     `onUnverifiedActivity()` receives when the `signaturePolicy` option

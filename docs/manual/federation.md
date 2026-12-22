@@ -869,7 +869,8 @@ When receiving:
  -  If an object carries several Object Integrity Proofs, e.g., a proof set,
     the proofs whose cryptosuite `verify` does not allow are skipped, and the
     other proofs have to authenticate the object.  A proof that is allowed but
-    fails to verify still makes the object fail.
+    fails to verify still makes the object fail, and so does a malformed
+    proof, e.g., one without a `cryptosuite`.
  -  If `verify` of `httpMessageSignatures` is `false`, a request that carries
     both a draft-cavage `Signature` header and a `Signature-Input` header is
     verified as HTTP Signatures (draft-cavage).  Otherwise, the inbox

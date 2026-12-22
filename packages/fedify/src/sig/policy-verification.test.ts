@@ -15,7 +15,7 @@ import {
   type VerifyRequestDetailedResult,
 } from "./http.ts";
 import { signJsonLd, verifyJsonLd, verifySignature } from "./ld.ts";
-import type { SignaturePolicy } from "./policy.ts";
+import { describeKeyAlgorithm, type SignaturePolicy } from "./policy.ts";
 import { signObject, verifyObject, verifyProof } from "./proof.ts";
 import {
   type InboxVerificationAttempt,
@@ -70,6 +70,19 @@ async function signTestRequest(
 function policyViolation(result: VerifyRequestDetailedResult): string | null {
   if (result.verified || result.reason.type !== "policy-rejected") return null;
   return result.reason.violation;
+}
+
+/** The modulus lengths of the keys that the checks of attempts tried. */
+function triedModulusLengths(
+  attempts: readonly InboxVerificationAttempt[],
+): (number | undefined)[] {
+  return attempts.flatMap((attempt) =>
+    attempt.checks.flatMap((check) =>
+      check.triedKeys.map(
+        (key) => describeKeyAlgorithm(key.publicKey).modulusLength,
+      ),
+    ),
+  );
 }
 
 for (const spec of specs) {
@@ -180,14 +193,18 @@ for (const spec of specs) {
       keys.rsa2048.keyId,
       { spec },
     );
+    const attempts: InboxVerificationAttempt[] = [];
     const result = await verifyRequestDetailed(request, {
       documentLoader,
       contextLoader: mockDocumentLoader,
       keyCache,
       signaturePolicy: schemePolicy(spec, { allow: [rsaFloor3072] }),
+      [verificationObservation]: { attempts },
     });
     ok(result.verified);
     ok(documentLoader.loaded.length > loadedBefore);
+    // Both the stale cached key and its replacement are tried, in order:
+    deepStrictEqual(triedModulusLengths(attempts), [2048, 4096]);
   });
 
   test(`verifyRequestDetailed() [${spec}] does not refetch a cached key the policy rejects if it made the signature`, async () => {
@@ -203,26 +220,91 @@ for (const spec of specs) {
       keyCache,
       signaturePolicy: schemePolicy(spec, { allow: [rsaFloor3072] }),
     };
-    // The first request fetches and caches the 2048-bit key:
+    // The first request fetches and caches the 2048-bit key, which is
+    // rejected without being tried:
+    const firstAttempts: InboxVerificationAttempt[] = [];
     const first = await verifyRequestDetailed(
       await signTestRequest(keys.rsa2048, spec),
-      options,
+      { ...options, [verificationObservation]: { attempts: firstAttempts } },
     );
     strictEqual(policyViolation(first), "key-too-small");
+    deepStrictEqual(triedModulusLengths(firstAttempts), []);
     const loadedBefore = documentLoader.loaded.length;
     ok(loadedBefore > 0);
     // The actor keeps signing with the same key, so the later requests are
-    // rejected without fetching the key again:
+    // rejected without fetching the key again, once the cached key is tried:
     for (let i = 0; i < 3; i++) {
+      const attempts: InboxVerificationAttempt[] = [];
       const result = await verifyRequestDetailed(
         await signTestRequest(keys.rsa2048, spec),
-        options,
+        { ...options, [verificationObservation]: { attempts } },
       );
       strictEqual(policyViolation(result), "key-too-small");
+      deepStrictEqual(triedModulusLengths(attempts), [2048]);
     }
     strictEqual(documentLoader.loaded.length, loadedBefore);
   });
 }
+
+test("verifyRequestDetailed() [rfc9421] refetches a cached key the policy rejects only if the signature does not match it", async (t) => {
+  const keyCache = new KvKeyCache(new MemoryKvStore(), ["pk"]);
+  const documentLoader = createPolicyTestDocumentLoader(
+    allKeys,
+    mockDocumentLoader,
+  );
+  const options = {
+    documentLoader,
+    contextLoader: mockDocumentLoader,
+    keyCache,
+    signaturePolicy: schemePolicy("rfc9421", { allow: [rsaFloor3072] }),
+  };
+  // The first request fetches and caches the 2048-bit key:
+  strictEqual(
+    policyViolation(
+      await verifyRequestDetailed(
+        await signTestRequest(keys.rsa2048, "rfc9421"),
+        options,
+      ),
+    ),
+    "key-too-small",
+  );
+  const loadedBefore = documentLoader.loaded.length;
+  ok(loadedBefore > 0);
+  /** Signs a request, and then alters its Signature-Input header. */
+  const alter = async (
+    replace: (input: string) => string,
+  ): Promise<Request> => {
+    const signed = await signTestRequest(keys.rsa2048, "rfc9421");
+    const headers = new Headers(signed.headers);
+    const input = headers.get("Signature-Input")!;
+    const altered = replace(input);
+    ok(altered !== input);
+    headers.set("Signature-Input", altered);
+    return new Request(signed, { headers });
+  };
+  // Neither a signature with an unsupported algorithm nor one whose
+  // signature base cannot be built could have been made with a fresher copy
+  // of the key, so the key is not looked up again:
+  const cases: [string, (input: string) => string][] = [
+    [
+      "unsupported algorithm",
+      (input) =>
+        input.replace('alg="rsa-v1_5-sha256"', 'alg="unsupported-alg"'),
+    ],
+    [
+      "unbuildable signature base",
+      (input) => input.replace(/\)/, ' "x-missing-header")'),
+    ],
+  ];
+  for (const [name, replace] of cases) {
+    await t.step(name, async () => {
+      const request = await alter(replace);
+      const result = await verifyRequestDetailed(request, options);
+      ok(!result.verified);
+      strictEqual(documentLoader.loaded.length, loadedBefore);
+    });
+  }
+});
 
 test("verifyRequestDetailed() checks the key, not the declared algorithm", async (t) => {
   const documentLoader = createPolicyTestDocumentLoader(
@@ -371,14 +453,29 @@ test("verifyJsonLd() applies the signature policy", async (t) => {
       keyCache: new KvKeyCache(new MemoryKvStore(), ["pk"]),
       signaturePolicy: floor,
     };
-    // The first document fetches and caches the 2048-bit key:
-    ok(!(await verifyJsonLd(small, cachedOptions)));
+    // The first document fetches and caches the 2048-bit key, which is
+    // rejected without being tried:
+    const firstAttempts: InboxVerificationAttempt[] = [];
+    ok(
+      !(await verifyJsonLd(small, {
+        ...cachedOptions,
+        [verificationObservation]: { attempts: firstAttempts },
+      })),
+    );
+    deepStrictEqual(triedModulusLengths(firstAttempts), []);
     const loadedBefore = loader.loaded.length;
     ok(loadedBefore > 0);
     // The actor keeps signing with the same key, so the later documents are
-    // rejected without fetching the key again:
+    // rejected without fetching the key again, once the cached key is tried:
     for (let i = 0; i < 3; i++) {
-      ok(!(await verifyJsonLd(small, cachedOptions)));
+      const attempts: InboxVerificationAttempt[] = [];
+      ok(
+        !(await verifyJsonLd(small, {
+          ...cachedOptions,
+          [verificationObservation]: { attempts },
+        })),
+      );
+      deepStrictEqual(triedModulusLengths(attempts), [2048]);
     }
     strictEqual(loader.loaded.length, loadedBefore);
     // The actor then rotates to a 4096-bit key under the same key ID, so
@@ -395,8 +492,16 @@ test("verifyJsonLd() applies the signature policy", async (t) => {
       keys.rsa2048.keyId,
       { contextLoader: mockDocumentLoader },
     );
-    ok(await verifyJsonLd(rotated, cachedOptions));
+    const attempts: InboxVerificationAttempt[] = [];
+    ok(
+      await verifyJsonLd(rotated, {
+        ...cachedOptions,
+        [verificationObservation]: { attempts },
+      }),
+    );
     ok(loader.loaded.length > loadedBefore);
+    // Both the stale cached key and its replacement are tried, in order:
+    deepStrictEqual(triedModulusLengths(attempts), [2048, 4096]);
   });
 
   await t.step("disabled", async () => {
@@ -607,6 +712,51 @@ test("verifyObject() skips proofs of a proof set that the policy does not allow"
       );
     },
   );
+
+  await t.step("a malformed proof still fails the object", async () => {
+    const without = (property: string): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(otherProof).filter(([key]) => key !== property),
+      );
+    const malformed: [string, Record<string, unknown>][] = [
+      ["without a cryptosuite", without("cryptosuite")],
+      ["with an empty cryptosuite", { ...otherProof, cryptosuite: "" }],
+      ["without a verification method", without("verificationMethod")],
+      [
+        "with another purpose",
+        { ...otherProof, proofPurpose: "authentication" },
+      ],
+    ];
+    for (const [name, malformedProof] of malformed) {
+      for (const signaturePolicy of [undefined, allowed]) {
+        const attempts: InboxVerificationAttempt[] = [];
+        strictEqual(
+          await verifyObject(
+            Note,
+            { ...structuredClone(jsonLd), proof: [proof, malformedProof] },
+            {
+              ...options,
+              signaturePolicy,
+              [verificationObservation]: { attempts },
+            },
+          ),
+          null,
+          `${name} (${signaturePolicy == null ? "no policy" : "allow list"})`,
+        );
+        // The malformed proof is not reported as one the policy rejects:
+        ok(
+          attempts.every((attempt) =>
+            attempt.checks.every(
+              (check) =>
+                check.status !== "rejected" ||
+                check.reason.type !== "policy-rejected",
+            ),
+          ),
+          name,
+        );
+      }
+    }
+  });
 });
 
 test("verifyRequestDetailed() verifies a draft-cavage signature if RFC 9421 is turned off", async () => {

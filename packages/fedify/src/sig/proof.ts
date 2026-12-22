@@ -623,6 +623,45 @@ function checkProofPolicy(
 }
 
 /**
+ * Whether a proof is well-formed apart from its cryptosuite, so that it may
+ * be skipped when its cryptosuite is unsupported or not allowed, rather than
+ * failing the object: it names a cryptosuite, a verification method, and
+ * the `assertionMethod` purpose.  [FEP-8b32] lets a verifier ignore a proof
+ * of an unsupported cryptosuite, while [Data Integrity] requires
+ * the `cryptosuite` of a proof and errors for a document that does not
+ * conform.
+ *
+ * [FEP-8b32]: https://w3id.org/fep/8b32
+ * [Data Integrity]: https://www.w3.org/TR/vc-data-integrity/
+ */
+function hasSkippableProofShape(proof: DataIntegrityProof): boolean {
+  const cryptosuite: unknown = proof.cryptosuite;
+  return (
+    typeof cryptosuite === "string" &&
+    cryptosuite.trim() !== "" &&
+    proof.verificationMethodId != null &&
+    proof.proofPurpose === "assertionMethod"
+  );
+}
+
+/**
+ * Whether a proof of a proof set that fails to verify is skipped because of
+ * the signature policy, rather than failing the object: either Object
+ * Integrity Proofs are disabled, or the proof is well-formed and its
+ * cryptosuite is not allowed.
+ */
+function isSkippedByProofPolicy(
+  policy: SignaturePolicy | undefined,
+  proof: DataIntegrityProof,
+): boolean {
+  const violation = checkProofPolicy(policy, proof.cryptosuite ?? null);
+  return (
+    violation === "scheme-disabled" ||
+    (violation != null && hasSkippableProofShape(proof))
+  );
+}
+
+/**
  * Options for {@link verifyPortableObjectProof}.
  * @since 2.4.0
  */
@@ -1790,6 +1829,11 @@ async function verifyProofInternal(
     options.signaturePolicy,
     proof.cryptosuite ?? null,
   );
+  // A malformed proof, e.g., one without a cryptosuite, is not one that
+  // the policy rejects for its cryptosuite, but an invalid one:
+  if (violation === "algorithm-not-allowed" && !hasSkippableProofShape(proof)) {
+    return null;
+  }
   if (violation != null) {
     logger.debug(
       "The proof is not allowed by the signature policy ({violation}):\n" +
@@ -2802,14 +2846,13 @@ async function verifyPreparedPortableObjectProof(
     );
     if (
       verified == null &&
-      // As in verifyObjectCore(), a proof whose cryptosuite the policy does
-      // not allow is skipped rather than failing the whole object, so that
-      // another proof of the same proof set can authenticate it instead.
-      // The origin check above has already run for the skipped proof too:
-      checkProofPolicy(
-        options.signaturePolicy,
-        proofs[proofIndex].cryptosuite ?? null,
-      ) != null
+      // As in verifyObjectCore(), a well-formed proof whose cryptosuite
+      // the policy does not allow is skipped rather than failing the whole
+      // object, so that another proof of the same proof set can authenticate
+      // it instead, while a malformed one, e.g., one with an empty
+      // cryptosuite, still fails it.  The origin check above has already run
+      // for the skipped proof too:
+      isSkippedByProofPolicy(options.signaturePolicy, proofs[proofIndex])
     ) {
       policyRejectedProofs++;
       continue;
@@ -3275,16 +3318,13 @@ async function verifyObjectWithContextLoader<T extends Object>(
       proof,
     );
     if (rawProofCandidate == null) return null;
-    const cryptosuite: unknown = proof.cryptosuite;
     if (
-      typeof cryptosuite === "string" &&
-      cryptosuite.trim() !== "" &&
-      cryptosuite !== supportedCryptosuite &&
-      proof.verificationMethodId != null &&
-      proof.proofPurpose === "assertionMethod" &&
+      hasSkippableProofShape(proof) &&
+      proof.cryptosuite !== supportedCryptosuite &&
       // A proof that the signature policy rejects is not skipped here, so
       // that its check tells that the policy rejected it:
-      checkProofPolicy(options.signaturePolicy, cryptosuite) == null
+      checkProofPolicy(options.signaturePolicy, proof.cryptosuite ?? null) ==
+        null
     ) {
       skippedProof = true;
       continue;
@@ -3298,12 +3338,13 @@ async function verifyObjectWithContextLoader<T extends Object>(
     );
     if (
       result == null &&
-      // A proof whose cryptosuite the policy does not allow is skipped
-      // rather than failing the whole object, so that another proof of
-      // the same proof set can authenticate the attributions instead; if
-      // none does, the attributions stay unauthenticated below:
-      checkProofPolicy(options.signaturePolicy, proof.cryptosuite ?? null) !=
-        null
+      // A well-formed proof whose cryptosuite the policy does not allow is
+      // skipped rather than failing the whole object, as one of an
+      // unsupported cryptosuite is above, so that another proof of the same
+      // proof set can authenticate the attributions instead; if none does,
+      // the attributions stay unauthenticated below.  A malformed one,
+      // e.g., one without a cryptosuite, still fails the object:
+      isSkippedByProofPolicy(options.signaturePolicy, proof)
     ) {
       policyRejectedProofs++;
       continue;

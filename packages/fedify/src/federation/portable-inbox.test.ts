@@ -1704,11 +1704,13 @@ async function deliverToGateway(
     kv,
     maxTargets,
     maxHttpSignatures,
+    signaturePolicy,
   }: {
     loader: DocumentLoader;
     kv?: KvStore;
     maxTargets?: number;
     maxHttpSignatures?: number;
+    signaturePolicy?: SignaturePolicy;
   },
 ): Promise<{ response: Response; queue: RecordingQueue; kv: KvStore }> {
   const queue = new RecordingQueue();
@@ -1722,6 +1724,7 @@ async function deliverToGateway(
     options: {
       documentLoaderFactory: () => loader,
       maxHttpSignatures,
+      signaturePolicy,
       ...(maxTargets == null
         ? {}
         : { portableInboxForwarding: { maxTargets } }),
@@ -1774,6 +1777,35 @@ test("Federation.fetch() does not forward portable inbox deliveries back to the 
     );
     assertEquals(forwardedGateways(queue), [GATEWAY3]);
   });
+  await t.step(
+    "with an extraneous Signature-Input header while RFC 9421 is off",
+    async () => {
+      const signed = await signDelivery(await signedFollow());
+      // An extraneous Signature-Input header, which would make the request
+      // be verified as RFC 9421 unless the policy turns it off:
+      const headers = new Headers(signed.headers);
+      headers.set(
+        "Signature-Input",
+        'sig1=("@method");keyid="https://unrelated.example/key"',
+      );
+      const { response, queue } = await deliverToGateway(
+        new Request(signed.url, {
+          method: "POST",
+          headers,
+          body: await signed.text(),
+        }),
+        {
+          loader: gatewayLoader,
+          maxTargets: 1,
+          signaturePolicy: { httpMessageSignatures: { verify: false } },
+        },
+      );
+      assertEquals(response.status, 202);
+      // The sending gateway is identified by its draft-cavage signature, so
+      // it does not take the only forwarding slot:
+      assertEquals(forwardedGateways(queue), [GATEWAY3]);
+    },
+  );
   await t.step("with an unrelated signature first", async () => {
     const { loader, urls } = recordLoader(gatewayLoader);
     const json = await signedFollow();

@@ -3175,28 +3175,31 @@ async function handleInboxInternal<TContextData>(
           activity.id,
           getTypeId(activity).href,
           // Signatures beyond the limit are ignored here as well, so that
-          // they cannot identify the sending gateway either:
-          listRequestSignatures(request, maxHttpSignatures).map(
-            (signature) => ({
-              keyId: signature.keyId,
-              coversDelivery: coversDelivery(signature),
-              verify: async () => {
-                const verification = await verifyRequestDetailed(
-                  selectRequestSignature(request, signature),
-                  {
-                    contextLoader: ctx.contextLoader,
-                    documentLoader: ctx.documentLoader,
-                    timeWindow: signatureTimeWindow,
-                    keyCache,
-                    meterProvider,
-                    tracerProvider,
-                    signaturePolicy,
-                  },
-                );
-                return verification.verified ? verification.key : null;
-              },
-            }),
-          ),
+          // they cannot identify the sending gateway either, and the policy
+          // chooses the scheme as it does for verifying the request:
+          listRequestSignatures(
+            request,
+            maxHttpSignatures,
+            signaturePolicy,
+          ).map((signature) => ({
+            keyId: signature.keyId,
+            coversDelivery: coversDelivery(signature),
+            verify: async () => {
+              const verification = await verifyRequestDetailed(
+                selectRequestSignature(request, signature),
+                {
+                  contextLoader: ctx.contextLoader,
+                  documentLoader: ctx.documentLoader,
+                  timeWindow: signatureTimeWindow,
+                  keyCache,
+                  meterProvider,
+                  tracerProvider,
+                  signaturePolicy,
+                },
+              );
+              return verification.verified ? verification.key : null;
+            },
+          })),
         );
       } catch (error) {
         logger.error(

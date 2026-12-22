@@ -1399,14 +1399,19 @@ export async function verifySignature(
   if (violation != null) {
     // The cached key is not allowed by the signature policy.  If it made
     // the signature, the signer still uses it, so looking it up again would
-    // only fetch the same key for every document:
+    // only fetch the same key for every document.  The key is tried, and
+    // therefore recorded as tried, only if it is an RSASSA-PKCS1-v1_5 key,
+    // as isSignedWithKey() does not try a key of another algorithm:
+    const tried = key.publicKey.algorithm.name === "RSASSA-PKCS1-v1_5";
+    if (tried) triedKey(options, key);
     if (
-      await isSignedWithKey(
+      tried &&
+      (await isSignedWithKey(
         "RSASSA-PKCS1-v1_5",
         key.publicKey,
         signature,
         messageBytes,
-      )
+      ))
     ) {
       return rejectByPolicy(options, violation, sig.creator);
     }

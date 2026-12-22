@@ -543,6 +543,29 @@ function hasDraftSignature(request: Request): boolean {
 }
 
 /**
+ * Chooses the HTTP signature scheme to verify a request with.  A request that
+ * carries a `Signature-Input` header is verified as RFC 9421, unless
+ * the policy turns RFC 9421 off but still accepts a draft-cavage `Signature`
+ * header that the request carries as well.
+ * @param request The request.
+ * @param signaturePolicy The signature policy.
+ * @returns The spec to verify the request with.
+ */
+function chooseVerificationSpec(
+  request: Request,
+  signaturePolicy: SignaturePolicy | undefined,
+): HttpMessageSignaturesSpec {
+  return request.headers.has("Signature-Input") &&
+    !(
+      isVerificationDisabled(signaturePolicy, "httpMessageSignatures") &&
+      hasDraftSignature(request) &&
+      !isVerificationDisabled(signaturePolicy, "httpSignatures")
+    )
+    ? "rfc9421"
+    : "draft-cavage-http-signatures-12";
+}
+
+/**
  * A signature that a request claims to carry, which is not verified yet.
  * @internal
  */
@@ -569,16 +592,24 @@ export interface RequestSignature {
  * @param maxSignatures The maximum number of RFC 9421 signatures to consider,
  *                      counted the same way as by {@link verifyRequest}, so
  *                      that the signatures it ignores are not listed either.
+ * @param signaturePolicy The signature policy, which chooses the scheme
+ *                        the same way as {@link verifyRequestDetailed} does.
  * @returns The signatures; RFC 9421 ones if the request has
- *          a `Signature-Input` header, or a draft-cavage one otherwise.
+ *          a `Signature-Input` header, or a draft-cavage one otherwise or if
+ *          the policy has {@link verifyRequestDetailed} verify the request's
+ *          draft-cavage signature instead.
  * @internal
  */
 export function listRequestSignatures(
   request: Request,
   maxSignatures: number = DEFAULT_MAX_RFC9421_SIGNATURES,
+  signaturePolicy?: SignaturePolicy,
 ): RequestSignature[] {
   const signatureInput = request.headers.get("Signature-Input");
-  if (signatureInput != null) {
+  if (
+    signatureInput != null &&
+    chooseVerificationSpec(request, signaturePolicy) === "rfc9421"
+  ) {
     const signatures: RequestSignature[] = [];
     const inputs = Object.entries(parseRfc9421SignatureInput(signatureInput));
     for (const [label, input] of inputs.slice(0, maxSignatures)) {
@@ -1202,24 +1233,9 @@ export async function verifyRequestDetailed(
       let threw = false;
       try {
         // Choose implementation based on spec option
-        let spec = options.spec;
-        if (spec == null) {
-          // A request that carries a Signature-Input header is verified as
-          // RFC 9421, unless the policy turns RFC 9421 off but still accepts
-          // a draft-cavage Signature header that the request carries as well:
-          spec =
-            request.headers.has("Signature-Input") &&
-            !(
-              isVerificationDisabled(
-                options.signaturePolicy,
-                "httpMessageSignatures",
-              ) &&
-              hasDraftSignature(request) &&
-              !isVerificationDisabled(options.signaturePolicy, "httpSignatures")
-            )
-              ? "rfc9421"
-              : "draft-cavage-http-signatures-12";
-        }
+        const spec =
+          options.spec ??
+          chooseVerificationSpec(request, options.signaturePolicy);
 
         const signed =
           spec === "rfc9421"
@@ -1651,14 +1667,19 @@ async function verifyRequestDraftInternal(
   if (violation != null) {
     // The cached key is not allowed by the signature policy.  If it made
     // the signature, the signer still uses it, so looking it up again would
-    // only fetch the same key for every request:
+    // only fetch the same key for every request.  The key is tried, and
+    // therefore recorded as tried, only if it is an RSASSA-PKCS1-v1_5 key,
+    // as isSignedWithKey() does not try a key of another algorithm:
+    const tried = key.publicKey.algorithm.name === "RSASSA-PKCS1-v1_5";
+    if (tried) triedKey({ [verificationObservation]: observation }, key);
     if (
-      await isSignedWithKey(
+      tried &&
+      (await isSignedWithKey(
         "RSASSA-PKCS1-v1_5",
         key.publicKey,
         sig,
         new TextEncoder().encode(message),
-      )
+      ))
     ) {
       logger.debug(
         "Failed to verify; the key {keyId} is not allowed by the signature " +
@@ -2200,22 +2221,23 @@ async function verifyRequestRfc9421(
             key,
           );
           if (violation != null) {
-            if (
-              cached &&
-              !refreshedKeyIds.has(keyId.href) &&
-              // If the cached key made the signature, the signer still uses
-              // it, so looking it up again would only fetch the same key for
-              // every request:
-              !(
-                await verifyRfc9421SignatureWithKey(
-                  request,
-                  sigInput,
-                  sigBytes,
-                  key,
-                  span,
-                )
-              ).verified
-            ) {
+            // If the cached key made the signature, the signer still uses it,
+            // so looking it up again would only fetch the same key for every
+            // request.  As in the ordinary case below, only a signature that
+            // does not match the key may have been made with a fresher copy
+            // of it, unlike, e.g., one with an unsupported algorithm:
+            const probe =
+              cached && !refreshedKeyIds.has(keyId.href)
+                ? await verifyRfc9421SignatureWithKey(
+                    request,
+                    sigInput,
+                    sigBytes,
+                    key,
+                    span,
+                    { [verificationObservation]: candidateObservation },
+                  )
+                : null;
+            if (probe != null && !probe.verified && probe.mismatched) {
               // The cached key may be stale, e.g., a key since rotated to
               // a larger one, so look it up again without the cache once:
               logger.debug(

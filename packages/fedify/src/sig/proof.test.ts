@@ -4474,4 +4474,19 @@ test("verifyPortableObjectProof() skips proofs the policy does not allow", async
   );
   assertFalse(tampered.verified);
   assertEquals(tampered.reason, { type: "invalidProof", proofIndex: 1 });
+  // A malformed proof still fails the object rather than being skipped.
+  // A proof without a cryptosuite is rejected by the shape check before
+  // the policy applies, but one with an empty cryptosuite or another
+  // purpose reaches it:
+  for (const malformed of [
+    { ...allowed, cryptosuite: "" },
+    { ...excluded, proofPurpose: "authentication" },
+  ]) {
+    const result = await verifyPortableObjectProof(
+      { ...structuredClone(signed), proof: [allowed, malformed] },
+      options,
+    );
+    assertFalse(result.verified, JSON.stringify(malformed));
+    assertEquals(result.reason, { type: "invalidProof", proofIndex: 1 });
+  }
 });
