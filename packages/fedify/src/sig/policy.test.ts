@@ -95,18 +95,42 @@ test("normalizeSignaturePolicy() reflects changes to a reused policy", () => {
   });
 });
 
-test("normalizeSignaturePolicy() explains why RFC 9421 cannot be signed with Ed25519", () => {
+test("normalizeSignaturePolicy() accepts Ed25519 only for RFC 9421 signing", () => {
+  const policy: SignaturePolicy = {
+    httpMessageSignatures: {
+      sign: { prefer: [{ name: "Ed25519" }, rsaSha256] },
+    },
+  };
+  deepStrictEqual(normalizeSignaturePolicy(policy), policy);
+  deepStrictEqual(getSigningAlgorithms(policy, "httpMessageSignatures"), [
+    { name: "Ed25519" },
+    rsaSha256,
+  ]);
+  // HTTP Signatures (draft-cavage) can be signed only with RSA keys:
+  throws(
+    () =>
+      normalizeSignaturePolicy({
+        httpSignatures: {
+          // @ts-expect-error: draft-cavage cannot be signed with Ed25519.
+          sign: { prefer: [{ name: "Ed25519" }] },
+        },
+      }),
+    { name: "TypeError", message: /Supported: "RSASSA-PKCS1-v1_5"\./ },
+  );
+  // An Ed25519 entry has no other properties:
   throws(
     () =>
       normalizeSignaturePolicy({
         httpMessageSignatures: {
-          // @ts-expect-error: Ed25519 is not supported for signing yet.
-          sign: { prefer: [{ name: "Ed25519" }] },
+          sign: {
+            // @ts-expect-error: Ed25519 has no hash.
+            prefer: [{ name: "Ed25519", hash: "SHA-256" }],
+          },
         },
       }),
     {
       name: "TypeError",
-      message: /verified with Ed25519 keys, but not signed/,
+      message: /Unknown property .*httpMessageSignatures\.sign\.prefer\[0\]/,
     },
   );
 });
@@ -149,8 +173,7 @@ test("normalizeSignaturePolicy() rejects invalid policies", () => {
     { objectIntegrityProofs: { verify: { allow: [] } } },
     { httpSignatures: { sign: { prefer: [{ name: "ECDSA" }] } } },
     { httpSignatures: { sign: { prefer: [{ name: "Ed25519" }] } } },
-    // RFC 9421 signing with Ed25519 is not supported yet:
-    { httpMessageSignatures: { sign: { prefer: [{ name: "Ed25519" }] } } },
+    { httpMessageSignatures: { sign: { prefer: [{ name: "ECDSA" }] } } },
     {
       httpSignatures: {
         sign: { prefer: [{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-512" }] },

@@ -136,7 +136,19 @@ export function getFirstRsaKey<K extends SigningKeyPair>(
 }
 
 /**
+ * Whether a key can sign HTTP Signatures (draft-cavage), which only
+ * RSASSA-PKCS1-v1_5 keys can, unlike HTTP Message Signatures (RFC 9421),
+ * which Ed25519 keys can sign as well.
+ */
+function canSignDraftCavage(key: SigningKeyPair): boolean {
+  return key.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5";
+}
+
+/**
  * Plans which keys sign an HTTP request in each HTTP signature scheme.
+ * HTTP Signatures (draft-cavage) are planned only with RSASSA-PKCS1-v1_5
+ * keys, so that the plan never has double-knocking sign them with a key,
+ * e.g., an Ed25519 key, that can sign only HTTP Message Signatures (RFC 9421).
  * @param policy The signature policy.
  * @param keys The keys of the actor.
  * @param subject What is being signed, for diagnostics.
@@ -154,9 +166,10 @@ export function planHttpSigning<K extends SigningKeyPair>(
   const draft = resolveSigningKey(
     policy,
     "httpSignatures",
-    keys,
+    keys.filter(canSignDraftCavage),
     defaultKey,
-    subject,
+    // The diagnostics list all the keys of the actor, not only the RSA ones:
+    { ...subject, keys: subject.keys ?? keys },
   );
   const rfc9421 = resolveSigningKey(
     policy,
@@ -189,7 +202,10 @@ export function planHttpSigningWithKeys(
 ): HttpSigningPlan {
   const resolve = (scheme: "httpSignatures" | "httpMessageSignatures") => {
     const key = keys[scheme];
-    return key == null
+    // As planHttpSigning() does, HTTP Signatures (draft-cavage) are not
+    // planned with a key that cannot sign them:
+    return key == null ||
+      (scheme === "httpSignatures" && !canSignDraftCavage(key))
       ? null
       : resolveSigningKey(
           policy,

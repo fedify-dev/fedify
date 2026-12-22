@@ -55,15 +55,19 @@ export type HttpSignatureAlgorithm = RsaPkcs1Algorithm;
 /**
  * A key algorithm for creating [HTTP Message Signatures (RFC 9421)].
  *
- * Fedify cannot sign HTTP Message Signatures with Ed25519 keys yet, so only
- * RSASSA-PKCS1-v1_5 keys can be preferred for now, although
- * {@link HttpMessageSignatureAlgorithm} accepts Ed25519 keys for verification.
- * This type will be widened once Fedify can sign with other keys.
+ * Unlike [HTTP Signatures (draft-cavage-http-signatures-12)], which can be
+ * signed only with RSASSA-PKCS1-v1_5 keys, HTTP Message Signatures can be
+ * signed with Ed25519 keys as well.  If a request signed with an Ed25519 key
+ * is rejected, double-knocking retries it with HTTP Signatures (draft-cavage)
+ * only if they sign with an RSASSA-PKCS1-v1_5 key.
  *
  * [HTTP Message Signatures (RFC 9421)]: https://www.rfc-editor.org/rfc/rfc9421
+ * [HTTP Signatures (draft-cavage-http-signatures-12)]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
  * @since 2.5.0
  */
-export type HttpMessageSignatureSigningAlgorithm = RsaPkcs1Algorithm;
+export type HttpMessageSignatureSigningAlgorithm =
+  | RsaPkcs1Algorithm
+  | Ed25519Algorithm;
 
 /**
  * A key algorithm for verifying [HTTP Message Signatures (RFC 9421)].
@@ -263,7 +267,7 @@ const CRYPTOSUITE_ALGORITHMS: Readonly<
  * sync.
  */
 const HTTP_MESSAGE_SIGNATURE_SIGNING_ALGORITHMS: readonly HttpMessageSignatureSigningAlgorithm["name"][] =
-  ["RSASSA-PKCS1-v1_5"];
+  ["RSASSA-PKCS1-v1_5", "Ed25519"];
 
 // The policies that normalizeSignaturePolicy() returned.  They are deeply
 // frozen, so they can be returned as they are.  A policy given by
@@ -487,24 +491,12 @@ function normalizeScheme(
         normalizeKeyAlgorithm(entry, path, ["RSASSA-PKCS1-v1_5"]);
       break;
     case "httpMessageSignatures":
-      signEntry = (entry, path) => {
-        if (isRecord(entry) && entry.name === "Ed25519") {
-          throw new TypeError(
-            `Unsupported algorithm at ${path}.name: "Ed25519".  HTTP Message ` +
-              `Signatures (RFC 9421) can be verified with Ed25519 keys, but ` +
-              `not signed with them yet.  Supported: ` +
-              HTTP_MESSAGE_SIGNATURE_SIGNING_ALGORITHMS.map((n) =>
-                JSON.stringify(n),
-              ).join(", ") +
-              ".",
-          );
-        }
-        return normalizeKeyAlgorithm(
+      signEntry = (entry, path) =>
+        normalizeKeyAlgorithm(
           entry,
           path,
           HTTP_MESSAGE_SIGNATURE_SIGNING_ALGORITHMS,
         );
-      };
       verifyEntry = (entry, path) =>
         normalizeKeyAlgorithm(entry, path, ["RSASSA-PKCS1-v1_5", "Ed25519"]);
       multiple = true;

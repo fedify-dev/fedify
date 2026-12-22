@@ -12,6 +12,12 @@ links:
     algorithms, RSA key sizes, or cryptosuites from peers.  Omitting the option
     keeps the previous behavior.  [[#1462], [#1493] by ChanHaeng Lee]
 
+    The `prefer` list of `httpMessageSignatures` takes Ed25519 keys as well
+    as RSA keys, so an application can sign RFC 9421 HTTP Message Signatures
+    with its actors' Ed25519 keys, while draft cavage HTTP Signatures keep
+    signing with an RSA key, which double-knocking falls back to.  Without
+    such a preference, Fedify still signs both with the first RSA key.
+
     The policy applies to queued deliveries, forwarded activities,
     authenticated document loaders, `Context.routeActivity()`, and portable
     inboxes as well.  Double-knocking no longer retries with, nor remembers,

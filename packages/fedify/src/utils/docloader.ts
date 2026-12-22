@@ -79,6 +79,8 @@ async function rememberAuthenticatedSpec(
 export interface HttpSigningKeys {
   /**
    * The key that signs the requests in HTTP Signatures (draft-cavage).
+   * Only an RSASSA-PKCS1-v1_5 key can sign them, so any other key, e.g.,
+   * an Ed25519 key, is ignored.
    */
   readonly httpSignatures?: {
     readonly keyId: URL;

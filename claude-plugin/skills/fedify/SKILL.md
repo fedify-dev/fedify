@@ -433,9 +433,12 @@ The `signaturePolicy` option of `createFederation()` chooses which of these
 keys sign with each scheme (HTTP Signatures, RFC 9421, Linked Data
 Signatures, Object Integrity Proofs), and which keys each scheme accepts from
 peers; e.g., `linkedDataSignatures: { sign: false }` stops sending Linked
-Data Signatures.  Omitted settings keep the defaults.  Do not turn off signing
-Object Integrity Proofs for portable actors, whose activities only proofs can
-authenticate.  See <https://fedify.dev/manual/federation.md#signaturepolicy>.
+Data Signatures, and preferring `{ name: "Ed25519" }` in
+`httpMessageSignatures.sign` signs RFC 9421 with the Ed25519 key while HTTP
+Signatures keep the RSA key.  Omitted settings keep the defaults.  Do not turn
+off signing Object Integrity Proofs for portable actors, whose activities only
+proofs can authenticate.  See
+<https://fedify.dev/manual/federation.md#signaturepolicy>.
 
 > [!WARNING]
 > Private keys must live in secret storage.  They are not configuration;

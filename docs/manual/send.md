@@ -1494,22 +1494,25 @@ the actor has any RSA-PKCS#1-v1.5 key pair.  If there are multiple key pairs,
 Fedify selects the first RSA-PKCS#1-v1.5 key pair among them.
 
 The [`signaturePolicy`](./federation.md#signaturepolicy) option can choose
-another key, such as one of a larger size, or turn off signing requests with
-HTTP Message Signatures.
+another key, such as one of a larger size or an Ed25519 key, or turn off
+signing requests with HTTP Message Signatures.
 
 > [!NOTE]
 > Since Fedify 2.5.0, `signRequest()` can also generate HTTP Message
 > Signatures with Ed25519 keys, and an `Accept-Signature` challenge that asks
 > for the `ed25519` algorithm can be fulfilled when the request is signed with
 > an Ed25519 key.  However, the draft cavage version still supports only
-> RSA-PKCS#1-v1.5 keys, so Fedify keeps signing outgoing activities with
-> an RSA-PKCS#1-v1.5 key pair: if the recipient server rejects HTTP Message
-> Signatures, Fedify retries with the draft cavage version (see
+> RSA-PKCS#1-v1.5 keys, so by default Fedify keeps signing outgoing activities
+> with an RSA-PKCS#1-v1.5 key pair: if the recipient server rejects HTTP
+> Message Signatures, Fedify retries with the draft cavage version (see
 > [*Double-knocking HTTP Signatures*](#double-knocking-http-signatures)).
-> A request signed with an Ed25519 key always uses the RFC 9421 version, even
-> when Fedify remembers that the recipient server accepted the draft cavage
-> version before, and it is not retried with the draft cavage version;
-> the recipient server's response is returned as is.
+> If the `signaturePolicy` option prefers an Ed25519 key for HTTP Message
+> Signatures, the draft cavage version is still signed with an RSA-PKCS#1-v1.5
+> key pair, if the actor has one.  A request signed only with an Ed25519 key,
+> e.g., by `doubleKnock()` given an Ed25519 key, always uses the RFC 9421
+> version, even when Fedify remembers that the recipient server accepted
+> the draft cavage version before, and it is not retried with the draft cavage
+> version; the recipient server's response is returned as is.
 
 [RFC 9421]: https://www.rfc-editor.org/rfc/rfc9421
 

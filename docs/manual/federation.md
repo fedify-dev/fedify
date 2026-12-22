@@ -376,7 +376,10 @@ the keys that the policy chooses for each HTTP signature scheme in their
 `signingKeys` property.  The policy can choose different keys for HTTP Message
 Signatures and HTTP Signatures, while the factory gets a single key: the one
 for HTTP Message Signatures, or for HTTP Signatures if the policy chooses no
-key for the former.  A factory that passes its options on to
+key for the former.  So the factory gets an Ed25519 key if the policy prefers
+one for HTTP Message Signatures, and a loader made with that key alone signs
+requests only with HTTP Message Signatures.  A factory that passes its options
+on to
 `getAuthenticatedDocumentLoader()` therefore signs requests with the same
 keys as the default loader, e.g., it does not sign requests with a scheme
 that the policy turns off:
@@ -640,13 +643,14 @@ Each scheme takes a `sign` and a `verify` setting:
 The entries of HTTP Signatures, HTTP Message Signatures, and the `algorithm` of
 a Linked Data Signature suite are Web Crypto style key algorithms, such as
 `{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }` and `{ name: "Ed25519" }`.
-Fedify cannot sign HTTP Message Signatures with Ed25519 keys yet, so
-`{ name: "Ed25519" }` is accepted only in their `verify` setting for now.
-An RSA entry can have a `minModulusLength` in bits, which rules out smaller
-keys.  Fedify matches entries against the properties of the actual keys, not
-against the algorithm that a signature declares.  The entries of Linked Data
-Signatures are suites such as `{ signatureType: "RsaSignature2017" }`, and
-those of Object Integrity Proofs are cryptosuites such as `"eddsa-jcs-2022"`.
+Draft cavage HTTP Signatures and Linked Data Signatures can be made only with
+RSA keys, so `{ name: "Ed25519" }` is accepted in both settings of HTTP Message
+Signatures, but only in the `verify` setting of the other two.  An RSA entry
+can have a `minModulusLength` in bits, which rules out smaller keys.  Fedify
+matches entries against the properties of the actual keys, not against the
+algorithm that a signature declares.  The entries of Linked Data Signatures are
+suites such as `{ signatureType: "RsaSignature2017" }`, and those of Object
+Integrity Proofs are cryptosuites such as `"eddsa-jcs-2022"`.
 
 The defaults are what Fedify did before this option existed:
 
@@ -761,6 +765,36 @@ const federation = createFederation<void>({
 });
 ~~~~
 
+#### Ed25519 keys for HTTP Message Signatures
+
+By default, Fedify signs HTTP Message Signatures with the first RSA key of
+an actor.  An application whose actors have Ed25519 keys can prefer them
+instead, while keeping RSA keys for actors that have no Ed25519 key:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpMessageSignatures: {
+      sign: {
+        prefer: [
+          { name: "Ed25519" },
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        ],
+      },
+    },
+  },
+});
+~~~~
+
+HTTP Signatures still sign with the first RSA key, so servers that do not
+accept HTTP Message Signatures yet get them through [double-knocking].
+
 #### How the policy applies
 
 When sending:
@@ -782,6 +816,14 @@ When sending:
     challenge](./send.md#accept-signature-negotiation) if `sign` of
     `httpMessageSignatures` is `false`, nor a challenge that asks for more
     than one signature if it is an explicit setting, which allows only one.
+ -  If `prefer` of `httpMessageSignatures` chooses an Ed25519 key, HTTP
+    Signatures still sign with an RSA key, which draft cavage requires.
+    [Double-knocking] falls back to HTTP Signatures with that RSA key, and
+    uses it first for a server that is remembered to accept only them.
+    If HTTP Signatures are turned off, or the actor has no RSA key, a request
+    is signed only with the Ed25519 key, and is not retried with HTTP
+    Signatures.  An `Accept-Signature` challenge that asks for the `ed25519`
+    algorithm is answered with the Ed25519 key.
  -  The policy also applies to queued deliveries, forwarded activities, and
     the authenticated document loaders of `~Context.getDocumentLoader()`.
     If you provide

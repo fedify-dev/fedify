@@ -5,20 +5,23 @@ import { configure, type LogRecord, reset } from "@logtape/logtape";
 import fetchMock from "fetch-mock";
 import {
   deepStrictEqual,
+  match,
   ok,
   rejects,
   strictEqual,
   throws,
 } from "node:assert/strict";
-import type {
-  HttpMessageSignaturesSpec,
-  HttpMessageSignaturesSpecDeterminer,
+import {
+  type HttpMessageSignaturesSpec,
+  type HttpMessageSignaturesSpecDeterminer,
+  verifyRequest,
 } from "../sig/http.ts";
 import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import { ed25519Multikey, ed25519PrivateKey } from "../testing/keys.ts";
 import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import {
+  createPolicyTestDocumentLoader,
   generatePolicyTestKeyPairs,
   generatePolicyTestKeys,
   type PolicyTestKey,
@@ -267,6 +270,196 @@ test("sendActivity() chooses keys by the policy", async () => {
       { spec: "rfc9421", keyId: keys.rsa4096.keyId.href },
       { spec: "draft", keyId: keys.rsa2048.keyId.href },
     ]);
+  });
+});
+
+const ed25519 = { name: "Ed25519" } as const;
+
+/** Gets the `alg` parameter of an RFC 9421 signature of a request. */
+function getRfc9421Algorithm(request: Request): string | null {
+  return (
+    request.headers.get("Signature-Input")?.match(/alg="([^"]+)"/)?.[1] ?? null
+  );
+}
+
+test("sendActivity() signs RFC 9421 with an Ed25519 key the policy prefers", async () => {
+  const keys = await generatePolicyTestKeys();
+  const policy: SignaturePolicy = {
+    httpMessageSignatures: { sign: { prefer: [ed25519, rsa()] } },
+  };
+  await withFetchMock(async () => {
+    // The Ed25519 key signs RFC 9421, while draft-cavage keeps signing with
+    // the first RSA key, which double-knocking falls back to:
+    const inbox = "https://inbox.example/ed25519/fallback";
+    const requests = mockInbox(inbox, unauthorized);
+    await rejects(send([keys.rsa2048, keys.ed25519], inbox, policy));
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
+    strictEqual(getRfc9421Algorithm(requests[0]), "ed25519");
+    // The signature is valid:
+    const verified = await verifyRequest(requests[0], {
+      documentLoader: createPolicyTestDocumentLoader(
+        [keys.ed25519],
+        mockDocumentLoader,
+      ),
+      contextLoader: mockDocumentLoader,
+    });
+    strictEqual(verified?.id?.href, keys.ed25519.keyId.href);
+
+    // The order of preference beats the order of keys:
+    const accepted = "https://inbox.example/ed25519/accepted";
+    const acceptedRequests = mockInbox(accepted);
+    await send([keys.rsa2048, keys.ed25519], accepted, {
+      httpMessageSignatures: { sign: { prefer: [rsa(), ed25519] } },
+    });
+    deepStrictEqual(acceptedRequests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.rsa2048.keyId.href },
+    ]);
+  });
+});
+
+test("sendActivity() uses a remembered draft-cavage spec with an Ed25519 policy", async () => {
+  const keys = await generatePolicyTestKeys();
+  const policy: SignaturePolicy = {
+    httpMessageSignatures: { sign: { prefer: [ed25519] } },
+  };
+  await withFetchMock(async () => {
+    const remembered: HttpMessageSignaturesSpec[] = [];
+    let spec: HttpMessageSignaturesSpec = "rfc9421";
+    const determiner: HttpMessageSignaturesSpecDeterminer = {
+      determineSpec: () => spec,
+      rememberSpec(_origin, s) {
+        remembered.push(s);
+      },
+    };
+    // A peer that accepts only HTTP Signatures (draft-cavage):
+    const inbox = "https://inbox.example/ed25519/remembered";
+    const requests: Request[] = [];
+    fetchMock.post(inbox, (call) => {
+      const request = call.request!.clone() as Request;
+      requests.push(request);
+      return new Response(null, {
+        status: getSignature(request).spec === "draft" ? 202 : 401,
+      });
+    });
+    await send([keys.ed25519, keys.rsa2048], inbox, policy, determiner);
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
+    deepStrictEqual(remembered, ["draft-cavage-http-signatures-12"]);
+    // Once draft-cavage is remembered, the RSA key signs it first, although
+    // the Ed25519 key signs RFC 9421:
+    spec = "draft-cavage-http-signatures-12";
+    requests.length = 0;
+    remembered.length = 0;
+    await send([keys.ed25519, keys.rsa2048], inbox, policy, determiner);
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
+    deepStrictEqual(remembered, ["draft-cavage-http-signatures-12"]);
+  });
+});
+
+test("sendActivity() never signs draft-cavage with an Ed25519 key", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const determiner: HttpMessageSignaturesSpecDeterminer = {
+      determineSpec: () => "draft-cavage-http-signatures-12",
+      rememberSpec() {},
+    };
+    const cases: [SignaturePolicy, readonly PolicyTestKey[]][] = [
+      // Draft-cavage is turned off:
+      [
+        {
+          httpSignatures: { sign: false },
+          httpMessageSignatures: { sign: { prefer: [ed25519] } },
+        },
+        [keys.rsa2048, keys.ed25519],
+      ],
+      // The actor has no RSA key:
+      [
+        { httpMessageSignatures: { sign: { prefer: [ed25519] } } },
+        [keys.ed25519],
+      ],
+    ];
+    for (const [i, [policy, candidates]] of cases.entries()) {
+      // Even if the peer is remembered to accept draft-cavage, the request is
+      // signed with RFC 9421 alone, and not retried:
+      const inbox = `https://inbox.example/ed25519/no-draft/${i}`;
+      const requests = mockInbox(inbox, unauthorized);
+      await rejects(send(candidates, inbox, policy, determiner));
+      deepStrictEqual(
+        requests.map(getSignature),
+        [{ spec: "rfc9421", keyId: keys.ed25519.keyId.href }],
+        `case ${i}`,
+      );
+    }
+  });
+});
+
+test("sendActivity() answers an ed25519 challenge with the Ed25519 key", async () => {
+  const keys = await generatePolicyTestKeys();
+  const policy: SignaturePolicy = {
+    httpMessageSignatures: { sign: { prefer: [ed25519] } },
+  };
+  await withFetchMock(async () => {
+    const challenge = (alg: string) => (count: number) =>
+      count > 1
+        ? new Response(null, { status: 202 })
+        : new Response(null, {
+            status: 401,
+            headers: {
+              "Accept-Signature":
+                'sig1=("@method" "@target-uri" "content-digest");' +
+                `alg="${alg}";created;nonce="ed25519-nonce"`,
+            },
+          });
+    const inbox = "https://inbox.example/ed25519/challenge";
+    const requests = mockInbox(inbox, challenge("ed25519"));
+    await send([keys.rsa2048, keys.ed25519], inbox, policy);
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+    ]);
+    strictEqual(getRfc9421Algorithm(requests[1]), "ed25519");
+    match(
+      requests[1].headers.get("Signature-Input") ?? "",
+      /nonce="ed25519-nonce"/,
+    );
+    // A challenge that asks for another algorithm than the key's is not
+    // answered, and double-knocking falls back to draft-cavage with the RSA
+    // key instead:
+    const other = "https://inbox.example/ed25519/challenge-rsa";
+    const otherRequests = mockInbox(other, challenge("rsa-v1_5-sha256"));
+    await send([keys.rsa2048, keys.ed25519], other, policy);
+    deepStrictEqual(otherRequests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
+  });
+});
+
+test("sendActivity() warns if no key meets an Ed25519 preference", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const inbox = "https://inbox.example/ed25519/unmet";
+    const requests = mockInbox(inbox);
+    const [, records] = await captureLogs(() =>
+      send([keys.rsa2048], inbox, {
+        httpMessageSignatures: { sign: { prefer: [ed25519] } },
+      }),
+    );
+    // The request is sent without RFC 9421, but draft-cavage, which
+    // the policy says nothing about, still signs it with the RSA key:
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "draft", keyId: keys.rsa2048.keyId.href },
+    ]);
+    const warnings = getPolicyWarnings(records);
+    strictEqual(warnings.length, 1);
+    strictEqual(warnings[0].properties.policyScheme, "httpMessageSignatures");
   });
 });
 
@@ -1252,5 +1445,149 @@ test("getAuthenticatedDocumentLoader() follows the signature policy", async () =
     deepStrictEqual(requests.map(getSignature), [
       { spec: "draft", keyId: keys.rsa2048.keyId.href },
     ]);
+  });
+});
+
+test("Context.getDocumentLoader() gives a custom factory an Ed25519 key for RFC 9421", async () => {
+  const keyPairs = await generatePolicyTestKeyPairs();
+  const rsaKeyId = "https://example.com/users/alice#main-key";
+  const ed25519KeyId = "https://example.com/users/alice#key-2";
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    // A peer that accepts only HTTP Signatures (draft-cavage):
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      const request = call.request!.clone() as Request;
+      requests.push(request);
+      if (getSignature(request).spec !== "draft") {
+        return new Response(null, { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({
+          "@context": "https://www.w3.org/ns/activitystreams",
+          id: call.url,
+          type: "Note",
+        }),
+        { headers: { "Content-Type": "application/activity+json" } },
+      );
+    });
+    const load = async (custom: boolean, path: string) => {
+      const factoryCalls: {
+        identity: string;
+        httpSignatures?: string;
+        httpMessageSignatures?: string;
+      }[] = [];
+      const federation = createFederation<void>({
+        kv: new MemoryKvStore(),
+        signaturePolicy: {
+          httpMessageSignatures: { sign: { prefer: [ed25519] } },
+        },
+        ...(custom
+          ? {
+              authenticatedDocumentLoaderFactory: (identity, options) => {
+                factoryCalls.push({
+                  identity: identity.keyId.href,
+                  httpSignatures:
+                    options?.signingKeys?.httpSignatures?.keyId.href,
+                  httpMessageSignatures:
+                    options?.signingKeys?.httpMessageSignatures?.keyId.href,
+                });
+                return getAuthenticatedDocumentLoader(identity, {
+                  ...options,
+                  allowPrivateAddress: true,
+                });
+              },
+            }
+          : { allowPrivateAddress: true }),
+      });
+      federation
+        .setActorDispatcher("/users/{identifier}", () => null)
+        .setKeyPairsDispatcher(() => [keyPairs.rsa2048, keyPairs.ed25519]);
+      const ctx = federation.createContext(new URL("https://example.com/"));
+      const loader = await ctx.getDocumentLoader({ identifier: "alice" });
+      requests.length = 0;
+      await loader(`https://remote.example/${path}`);
+      return { signatures: requests.map(getSignature), factoryCalls };
+    };
+    const expected = [
+      { spec: "rfc9421", keyId: ed25519KeyId },
+      { spec: "draft", keyId: rsaKeyId },
+    ];
+    deepStrictEqual((await load(false, "builtin")).signatures, expected);
+    const custom = await load(true, "custom");
+    deepStrictEqual(custom.signatures, expected);
+    deepStrictEqual(custom.factoryCalls, [
+      {
+        identity: ed25519KeyId,
+        httpSignatures: rsaKeyId,
+        httpMessageSignatures: ed25519KeyId,
+      },
+    ]);
+  });
+});
+
+test("authenticated document loaders never sign draft-cavage with an Ed25519 key", async () => {
+  const keys = await generatePolicyTestKeys();
+  // Without a key for RFC 9421, an Ed25519 key cannot sign anything:
+  throws(
+    () =>
+      getAuthenticatedDocumentLoader(keys.rsa2048, {
+        signingKeys: { httpSignatures: keys.ed25519 },
+      }),
+    TypeError,
+  );
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(null, { status: 401 });
+    });
+    // An Ed25519 key given for draft-cavage is ignored:
+    await rejects(() =>
+      getAuthenticatedDocumentLoader(keys.rsa2048, {
+        allowPrivateAddress: true,
+        signingKeys: {
+          httpSignatures: keys.ed25519,
+          httpMessageSignatures: keys.rsa2048,
+        },
+      })("https://remote.example/signing-keys"),
+    );
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.rsa2048.keyId.href },
+    ]);
+    // An Ed25519 identity signs only RFC 9421, even if the policy says
+    // nothing about draft-cavage:
+    requests.length = 0;
+    const ctx = createFederation<void>({
+      kv: new MemoryKvStore(),
+      allowPrivateAddress: true,
+      signaturePolicy: {
+        httpMessageSignatures: { sign: { prefer: [ed25519] } },
+      },
+    }).createContext(new URL("https://example.com/"));
+    await rejects(() =>
+      ctx.getDocumentLoader(keys.ed25519)("https://remote.example/identity"),
+    );
+    deepStrictEqual(requests.map(getSignature), [
+      { spec: "rfc9421", keyId: keys.ed25519.keyId.href },
+    ]);
+    // If the policy does not let the Ed25519 identity sign RFC 9421 either,
+    // the requests are not signed at all, rather than failing to sign
+    // draft-cavage:
+    requests.length = 0;
+    const rsaOnly = createFederation<void>({
+      kv: new MemoryKvStore(),
+      allowPrivateAddress: true,
+      signaturePolicy: {
+        httpMessageSignatures: { sign: { prefer: [rsa()] } },
+      },
+    }).createContext(new URL("https://example.com/"));
+    await rejects(
+      () =>
+        rsaOnly.getDocumentLoader(keys.ed25519)(
+          "https://remote.example/unsigned",
+        ),
+      (error) => !(error instanceof TypeError),
+    );
+    deepStrictEqual(requests.map(getSignature), [{ spec: null, keyId: null }]);
   });
 });

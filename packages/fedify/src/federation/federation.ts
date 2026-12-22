@@ -1155,7 +1155,11 @@ export interface FederationOptions<TContextData> {
    * `getAuthenticatedDocumentLoader()` signs requests with the same keys as
    * the built-in loader.  The identity that the factory gets is the key for
    * HTTP Message Signatures (RFC 9421), or for HTTP Signatures
-   * (draft-cavage) if the policy chooses no key for the former.
+   * (draft-cavage) if the policy chooses no key for the former.  It is
+   * an Ed25519 key if the policy prefers Ed25519 keys for HTTP Message
+   * Signatures, which cannot sign HTTP Signatures (draft-cavage); a factory
+   * that does not pass its options on therefore signs requests only with
+   * HTTP Message Signatures.
    *
    * Any `AuthenticatedDocumentLoaderFactory` of `@fedify/vocab-runtime`
    * can be set; the options are typed as
