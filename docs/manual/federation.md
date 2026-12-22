@@ -765,6 +765,10 @@ const federation = createFederation<void>({
 });
 ~~~~
 
+If the 4096-bit key is not the actor's first key, the actor document has to
+publish it as well; see [*Publishing the keys that the policy
+chooses*](#publishing-the-keys-that-the-policy-chooses).
+
 #### Ed25519 keys for HTTP Message Signatures
 
 By default, Fedify signs HTTP Message Signatures with the first RSA key of
@@ -794,6 +798,51 @@ const federation = createFederation<void>({
 
 HTTP Signatures still sign with the first RSA key, so servers that do not
 accept HTTP Message Signatures yet get them through [double-knocking].
+The actor document has to publish the Ed25519 key as a `CryptographicKey`
+too, as described below.
+
+#### Publishing the keys that the policy chooses
+
+Every key that the policy can choose for HTTP Signatures, HTTP Message
+Signatures, or Linked Data Signatures has to be published in the actor
+document under its actual signing key ID.  Fedify names the keys of
+the [actor key pairs dispatcher](./actor.md#public-keys-of-an-actor)
+`#main-key`, `#key-2`, `#key-3`, and so on in their order (see
+[*Actor key pairs*](./context-advanced.md#actor-key-pairs), and
+[*Gateway keys of portable actors*](./actor.md#gateway-keys-of-portable-actors)
+for portable actors), and these signatures name the key by that ID.  Verifiers,
+including Fedify, look the ID up among the actor's `publicKey`s, i.e., its
+`CryptographicKey`s, not among its `assertionMethod`s, whose Multikey IDs are
+`#multikey-1`, `#multikey-2`, and so on.
+
+So if the policy can choose a key other than the first one, e.g., an Ed25519
+key that is not the first key, or a larger RSA key that comes after a smaller
+one, an actor dispatcher that publishes only the first key, as in the basic
+example of [*Public keys of an `Actor`*](./actor.md#public-keys-of-an-actor),
+makes the signatures with that key unverifiable.  Publish all the keys
+instead, keeping the first key first:
+
+~~~~ typescript twoslash
+import { type Federation } from "@fedify/fedify";
+import { Person } from "@fedify/vocab";
+const federation = null as unknown as Federation<void>;
+// ---cut-before---
+federation.setActorDispatcher("/users/{identifier}", async (ctx, identifier) => {
+  const keys = await ctx.getActorKeyPairs(identifier);
+  return new Person({
+    id: ctx.getActorUri(identifier),
+    preferredUsername: identifier,
+    // Every key under its signing key ID, i.e., #main-key, #key-2, ...:
+    publicKeys: keys.map((key) => key.cryptographicKey),
+    assertionMethods: keys.map((key) => key.multikey),
+  });
+});
+~~~~
+
+Keys whose IDs are DID URLs, such as the `did:key` key of a portable actor
+that you pass to `~Context.sendActivity()`, never sign HTTP requests,
+whatever the policy prefers, since their IDs do not lead verifiers to
+a `CryptographicKey`; they only make Object Integrity Proofs.
 
 #### How the policy applies
 

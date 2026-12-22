@@ -144,6 +144,10 @@ To be released.
     with its actors' Ed25519 keys, while draft cavage HTTP Signatures keep
     signing with an RSA key, which double-knocking falls back to.  Without
     such a preference, Fedify still signs both with the first RSA key.
+    A key that the policy can choose for HTTP or Linked Data Signatures has to
+    be published in the actor's `publicKeys` under its key ID, not only as
+    a Multikey, for peers to verify the signatures.  Keys whose IDs are DID
+    URLs, e.g., a portable actor's `did:key` key, never sign HTTP requests.
 
     The policy applies to queued deliveries, forwarded activities,
     authenticated document loaders, `Context.routeActivity()`, and portable

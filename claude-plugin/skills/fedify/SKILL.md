@@ -435,9 +435,14 @@ Signatures, Object Integrity Proofs), and which keys each scheme accepts from
 peers; e.g., `linkedDataSignatures: { sign: false }` stops sending Linked
 Data Signatures, and preferring `{ name: "Ed25519" }` in
 `httpMessageSignatures.sign` signs RFC 9421 with the Ed25519 key while HTTP
-Signatures keep the RSA key.  Omitted settings keep the defaults.  Do not turn
-off signing Object Integrity Proofs for portable actors, whose activities only
-proofs can authenticate.  See
+Signatures keep the RSA key.  Omitted settings keep the defaults.  A key that
+the policy can choose for HTTP Signatures, RFC 9421, or Linked Data
+Signatures has to be published in the actor's `publicKeys` under its key ID,
+e.g., `publicKeys: keys.map((key) => key.cryptographicKey)`, not only as
+a Multikey in `assertionMethods`; otherwise peers cannot verify signatures
+made with it.  Keys whose IDs are DID URLs never sign HTTP requests.  Do not
+turn off signing Object Integrity Proofs for portable actors, whose activities
+only proofs can authenticate.  See
 <https://fedify.dev/manual/federation.md#signaturepolicy>.
 
 > [!WARNING]
