@@ -108,7 +108,7 @@ test("RequestContext.getSignedKey() applies the signature policy", async () => {
       contextLoaderFactory: () => mockDocumentLoader,
       signaturePolicy,
     })
-      .createContext(request.clone(), undefined)
+      .createContext(request.clone() as Request, undefined)
       .getSignedKey();
   ok(await getSignedKey());
   strictEqual(await getSignedKey({ httpSignatures: { verify: false } }), null);

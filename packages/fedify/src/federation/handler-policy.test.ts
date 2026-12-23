@@ -211,7 +211,7 @@ test("handleInbox() passes policy rejections to onUnverifiedActivity", async () 
 
 test("handleInbox() does not challenge with Accept-Signature for disabled RFC 9421", async () => {
   const unsigned = createRequest(await createBody(createActivity()));
-  const enabled = await deliver(unsigned.clone(), undefined, {
+  const enabled = await deliver(unsigned.clone() as Request, undefined, {
     challenge: true,
   });
   strictEqual(enabled.status, 401);

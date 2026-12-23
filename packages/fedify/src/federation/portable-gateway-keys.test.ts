@@ -1104,7 +1104,7 @@ test("verifyRequestDetailed() does not reuse portable keys cached under another 
         signaturePolicy?: SignaturePolicy,
       ) =>
         (
-          await verifyRequestDetailed(request.clone(), {
+          await verifyRequestDetailed(request.clone() as Request, {
             documentLoader,
             contextLoader: mockDocumentLoader,
             keyCache,

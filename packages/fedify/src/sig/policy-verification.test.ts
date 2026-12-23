@@ -326,7 +326,7 @@ test("verifyRequestDetailed() checks the key, not the declared algorithm", async
     );
     const request = new Request(signed, { headers });
     const options = { documentLoader, contextLoader: mockDocumentLoader };
-    ok(await verifyRequest(request.clone(), options));
+    ok(await verifyRequest(request.clone() as Request, options));
     const result = await verifyRequestDetailed(request, {
       ...options,
       signaturePolicy: {
@@ -380,7 +380,7 @@ test("verifyRequestDetailed() [rfc9421] accepts an allowed signature among rejec
   const signaturePolicy: SignaturePolicy = {
     httpMessageSignatures: { verify: { allow: [rsaFloor3072] } },
   };
-  const result = await verifyRequestDetailed(twice.clone(), {
+  const result = await verifyRequestDetailed(twice.clone() as Request, {
     documentLoader,
     contextLoader: mockDocumentLoader,
     signaturePolicy,
@@ -781,7 +781,7 @@ test("verifyRequestDetailed() verifies a draft-cavage signature if RFC 9421 is t
   const rfc9421Disabled: SignaturePolicy = {
     httpMessageSignatures: { verify: false },
   };
-  const result = await verifyRequestDetailed(request.clone(), {
+  const result = await verifyRequestDetailed(request.clone() as Request, {
     ...options,
     signaturePolicy: rfc9421Disabled,
   });
@@ -790,7 +790,7 @@ test("verifyRequestDetailed() verifies a draft-cavage signature if RFC 9421 is t
   // An explicit spec is still respected:
   strictEqual(
     policyViolation(
-      await verifyRequestDetailed(request.clone(), {
+      await verifyRequestDetailed(request.clone() as Request, {
         ...options,
         signaturePolicy: rfc9421Disabled,
         spec: "rfc9421",
@@ -801,7 +801,7 @@ test("verifyRequestDetailed() verifies a draft-cavage signature if RFC 9421 is t
   // If both schemes are turned off, the request is rejected as RFC 9421:
   strictEqual(
     policyViolation(
-      await verifyRequestDetailed(request.clone(), {
+      await verifyRequestDetailed(request.clone() as Request, {
         ...options,
         signaturePolicy: {
           httpSignatures: { verify: false },
