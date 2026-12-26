@@ -522,7 +522,10 @@ test("authenticated document loader suppresses private URL logs", async () => {
         requests = 0;
         await assertRejects(() => loader(url, { suppressError }), UrlError);
         const failures = records.filter(
-          (r) => r.rawMessage === "Disallowed private URL: {url}",
+          (r) =>
+            r.rawMessage ===
+            "Disallowed private URL: {url} " +
+              "(address: {address}, source: {source})",
         );
         assertEquals(failures.length, 1);
         assertEquals(failures[0].level, suppressError ? "warning" : "error");
@@ -535,50 +538,116 @@ test("authenticated document loader suppresses private URL logs", async () => {
   }
 });
 
-test("getAuthenticatedDocumentLoader() logs DNS failures as such", async (t) => {
-  for (const result of ["throws", "empty", "private"] as const) {
-    await t.step(result, async () => {
-      const lookup = () =>
-        result === "throws"
-          ? Promise.reject(new Error("Resolver unavailable"))
-          : Promise.resolve(
-              result === "empty" ? [] : [{ address: "127.0.0.1", family: 4 }],
-            );
-      const loader = createAuthenticatedDocumentLoader(
-        identity,
-        {},
-        {
-          openHop: (url) => openPublicFetch(url, { lookup }),
-        },
-      );
-      const records: LogRecord[] = [];
-      await configure({
-        sinks: {
-          buffer: (record) => records.push(record),
-        },
-        loggers: [
-          { category: "fedify", sinks: ["buffer"], lowestLevel: "debug" },
-          { category: ["logtape", "meta"], sinks: [] },
-        ],
-        reset: true,
-      });
-      try {
-        const url = "https://dns-failure.invalid/object";
-        const error = await assertRejects(() => loader(url), UrlError);
-        assertEquals(error.reason, result === "private" ? "disallowed" : "dns");
-        assertEquals(
-          records.map((r) => [r.level, r.rawMessage, r.properties.url]),
-          [
-            result === "private"
-              ? ["error", "Disallowed private URL: {url}", url]
-              : ["debug", "DNS lookup failed for {url}", url],
+test("getAuthenticatedDocumentLoader() logs rejected URLs", async (t) => {
+  const cases: readonly {
+    readonly name: string;
+    readonly url: string;
+    readonly lookup?: () => Promise<
+      readonly { address: string; family: number }[]
+    >;
+    readonly rejected?: Pick<
+      NonPublicAccessError,
+      "hostname" | "address" | "source"
+    >;
+    readonly reason: UrlError["reason"];
+  }[] = [
+    {
+      name: "throws",
+      url: "https://dns-failure.invalid/object",
+      lookup: () => Promise.reject(new Error("Resolver unavailable")),
+      reason: "dns",
+    },
+    {
+      name: "empty",
+      url: "https://dns-failure.invalid/object",
+      lookup: () => Promise.resolve([]),
+      reason: "dns",
+    },
+    {
+      name: "private",
+      url: "https://split-dns.invalid/object",
+      lookup: () => Promise.resolve([{ address: "10.0.0.1", family: 4 }]),
+      rejected: {
+        hostname: "split-dns.invalid",
+        address: "10.0.0.1",
+        source: "dns",
+      },
+      reason: "disallowed",
+    },
+    // Without a lookup, the loader that applications use is tested, which
+    // rejects these without resolving them:
+    {
+      name: "IP literal",
+      url: "https://10.0.0.1/object",
+      rejected: {
+        hostname: "10.0.0.1",
+        address: "10.0.0.1",
+        source: "ip-literal",
+      },
+      reason: "disallowed",
+    },
+    {
+      name: "localhost",
+      url: "https://localhost/object",
+      reason: "disallowed",
+    },
+  ];
+  for (const { name, url, lookup, rejected, reason } of cases) {
+    for (const suppressError of [false, true]) {
+      await t.step(`${name}, suppressError: ${suppressError}`, async () => {
+        const loader =
+          lookup == null
+            ? getAuthenticatedDocumentLoader(identity)
+            : createAuthenticatedDocumentLoader(
+                identity,
+                {},
+                { openHop: (url) => openPublicFetch(url, { lookup }) },
+              );
+        const records: LogRecord[] = [];
+        await configure({
+          sinks: {
+            buffer: (record) => records.push(record),
+          },
+          loggers: [
+            { category: "fedify", sinks: ["buffer"], lowestLevel: "debug" },
+            { category: ["logtape", "meta"], sinks: [] },
           ],
-        );
-        assertEquals(records[0].properties.error, error);
-      } finally {
-        await reset();
-      }
-    });
+          reset: true,
+        });
+        try {
+          let error: unknown;
+          await rejects(
+            () => loader(url, { suppressError }),
+            (e) => {
+              error = e;
+              return true;
+            },
+          );
+          ok(error instanceof UrlError);
+          deepStrictEqual(error.reason, reason);
+          deepStrictEqual(
+            records.map((r) => [r.level, r.rawMessage, r.properties]),
+            [
+              reason === "dns"
+                ? ["debug", "DNS lookup failed for {url}", { url, error }]
+                : [
+                    suppressError ? "warning" : "error",
+                    rejected == null
+                      ? "Disallowed private URL: {url}"
+                      : "Disallowed private URL: {url} " +
+                        "(address: {address}, source: {source})",
+                    rejected == null
+                      ? { url, error }
+                      : { url, error, ...rejected, reason },
+                  ],
+            ],
+          );
+          ok(records[0].properties.error === error);
+        } finally {
+          await reset();
+        }
+      });
+    }
   }
 });
 

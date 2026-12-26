@@ -7,6 +7,7 @@ import {
   UrlError,
 } from "@fedify/vocab-runtime";
 import {
+  describeDisallowedUrl,
   openDirectFetch,
   openPublicFetch,
   type PublicFetchSession,
@@ -599,7 +600,8 @@ async function sendActivityInternal(
         if (error.reason === "disallowed") {
           attempt?.failure({ kind: "policy", phase: "validation", error });
         }
-        logger.error("Disallowed private URL: {url}", { url, error });
+        const { message, properties } = describeDisallowedUrl(url, error);
+        logger.error(message, properties);
       }
       throw error;
     }

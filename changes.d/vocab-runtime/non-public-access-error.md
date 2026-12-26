@@ -22,3 +22,6 @@ links:
         protocol.
      -  `isTransientFetchError()` treats `NonPublicAccessError` as permanent,
         including one that comes from another copy of the package.
+     -  The error that the default document loader logs when it rejects such
+        a URL now includes the address and its source in the message, and has
+        `hostname`, `address`, `source`, and `reason` properties.

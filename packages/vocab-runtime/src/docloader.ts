@@ -12,6 +12,7 @@ import {
   withDocumentLoaderTimeout,
 } from "./docloader-timeout.ts";
 import preloadedContexts from "./contexts.ts";
+import { describeDisallowedUrl } from "./disallowed-url-log.ts";
 import { HttpHeaderLink } from "./link.ts";
 import {
   openDirectFetch,
@@ -577,9 +578,10 @@ export function createDocumentLoader(
         if (error.reason === "dns") {
           logger.debug("DNS lookup failed for {url}", { url, error });
         } else {
+          const { message, properties } = describeDisallowedUrl(url, error);
           logger[options?.suppressError ? "warn" : "error"](
-            "Disallowed private URL: {url}",
-            { url, error },
+            message,
+            properties,
           );
         }
       }

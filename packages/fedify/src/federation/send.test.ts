@@ -4,7 +4,11 @@ import {
   mockDocumentLoader,
   test,
 } from "@fedify/fixture";
-import { FetchError, UrlError } from "@fedify/vocab-runtime";
+import {
+  FetchError,
+  NonPublicAccessError,
+  UrlError,
+} from "@fedify/vocab-runtime";
 import {
   openDirectFetch,
   openPublicFetch,
@@ -1263,6 +1267,26 @@ for (const signed of [false, true]) {
                   ],
             );
           };
+          const records: LogRecord[] = [];
+          await configure({
+            sinks: { buffer: (record) => records.push(record) },
+            loggers: [
+              {
+                category: ["fedify", "federation", "outbox"],
+                sinks: ["buffer"],
+                lowestLevel: "error",
+              },
+              { category: ["logtape", "meta"], sinks: [] },
+            ],
+            reset: true,
+          });
+          // A delivery that fails after a redirect also logs that it failed:
+          const validationLogs = (records: readonly LogRecord[]) =>
+            records.flatMap((r) =>
+              String(r.rawMessage).startsWith("Failed to send activity")
+                ? []
+                : [[r.level, r.rawMessage, r.properties]],
+            );
           try {
             fetchMock.mockGlobal().catch(202);
             if (redirected) {
@@ -1283,8 +1307,23 @@ for (const signed of [false, true]) {
                 { openHop: (url) => openPublicFetch(url, { lookup }) },
               );
             if (result === "private") {
-              const error = await assertRejects(send, UrlError);
+              const error = await assertRejects(send, NonPublicAccessError);
               assertEquals(error.reason, "disallowed");
+              assertEquals(validationLogs(records), [
+                [
+                  "error",
+                  "Disallowed private URL: {url} " +
+                    "(address: {address}, source: {source})",
+                  {
+                    url: destination,
+                    error,
+                    hostname: "delivery.invalid",
+                    address: "127.0.0.1",
+                    source: "dns",
+                    reason: "disallowed",
+                  },
+                ],
+              ]);
             } else {
               const error = await assertRejects(send, FetchError);
               assertEquals(error.url.href, destination);
@@ -1294,6 +1333,13 @@ for (const signed of [false, true]) {
                 error.cause.cause,
                 result === "throws" ? resolverError : undefined,
               );
+              assertEquals(validationLogs(records), [
+                [
+                  "error",
+                  "DNS resolution failed for URL: {url}",
+                  { url: destination, error: error.cause },
+                ],
+              ]);
             }
             // Initial policy rejections remain outside delivery accounting;
             // redirect policy rejections retain their existing failed metric.
@@ -1325,12 +1371,63 @@ for (const signed of [false, true]) {
             );
           } finally {
             fetchMock.hardReset();
+            await reset();
           }
         });
       }
     }
   });
 }
+
+test("sendActivity() logs URLs rejected without a DNS lookup", async (t) => {
+  for (const [inbox, message, details] of [
+    [
+      "https://10.0.0.1/inbox",
+      "Disallowed private URL: {url} (address: {address}, source: {source})",
+      {
+        hostname: "10.0.0.1",
+        address: "10.0.0.1",
+        source: "ip-literal",
+        reason: "disallowed",
+      },
+    ],
+    ["https://localhost/inbox", "Disallowed private URL: {url}", {}],
+  ] as const) {
+    await t.step(inbox, async () => {
+      const records: LogRecord[] = [];
+      await configure({
+        sinks: { buffer: (record) => records.push(record) },
+        loggers: [
+          {
+            category: ["fedify", "federation", "outbox"],
+            sinks: ["buffer"],
+            lowestLevel: "error",
+          },
+          { category: ["logtape", "meta"], sinks: [] },
+        ],
+        reset: true,
+      });
+      try {
+        const error = await assertRejects(
+          () =>
+            sendActivity({
+              activity: { type: "Create", id: "https://example.com/activity" },
+              activityType: "https://www.w3.org/ns/activitystreams#Create",
+              keys: [],
+              inbox: new URL(inbox),
+            }),
+          UrlError,
+        );
+        assertEquals(
+          records.map((r) => [r.level, r.rawMessage, r.properties]),
+          [["error", message, { url: inbox, error, ...details }]],
+        );
+      } finally {
+        await reset();
+      }
+    });
+  }
+});
 
 const lifecycleActivity = {
   "@context": "https://www.w3.org/ns/activitystreams",

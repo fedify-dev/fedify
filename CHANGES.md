@@ -159,6 +159,14 @@ To be released.
     log with the specific activity it belongs to.
     [[#1030], [#1205] by Yujin Jung\]
 
+ -  When the authenticated document loader or an outgoing delivery rejects a URL
+    because its host is, or resolves to, a non-public IP address, the log
+    message now includes the address and its source, e.g.,
+    `(address: 192.168.1.20, source: dns)`.  The log record also has
+    `hostname`, `address`, `source`, and `reason` properties.  Log filters that
+    compare the whole message template need to be updated.
+    [[#1478], [#1497] by Hong Minhee\]
+
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
 [FEP-f799]: https://w3id.org/fep/f799
@@ -188,6 +196,8 @@ To be released.
 [#1435]: https://github.com/fedify-dev/fedify/pull/1435
 [#1438]: https://github.com/fedify-dev/fedify/pull/1438
 [#1440]: https://github.com/fedify-dev/fedify/pull/1440
+[#1478]: https://github.com/fedify-dev/fedify/issues/1478
+[#1497]: https://github.com/fedify-dev/fedify/pull/1497
 
 ### @fedify/backfill
 
@@ -775,6 +785,9 @@ To be released.
         protocol.
      -  `isTransientFetchError()` treats `NonPublicAccessError` as permanent,
         including one that comes from another copy of the package.
+     -  The error that the default document loader logs when it rejects such
+        a URL now includes the address and its source in the message, and has
+        `hostname`, `address`, `source`, and `reason` properties.
 
  -  Added a preloaded FEP-171b context so documents using its published context
     URL can be parsed without fetching the context over the network.
@@ -809,8 +822,6 @@ To be released.
 
 [#1229]: https://github.com/fedify-dev/fedify/issues/1229
 [#1231]: https://github.com/fedify-dev/fedify/pull/1231
-[#1478]: https://github.com/fedify-dev/fedify/issues/1478
-[#1497]: https://github.com/fedify-dev/fedify/pull/1497
 
 ### @fedify/vocab-tools
 

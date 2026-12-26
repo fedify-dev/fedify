@@ -12,6 +12,10 @@ export {
   withPublicFetch,
 } from "./public-fetch.ts";
 export { asCryptoKey } from "./crypto-key.ts";
+export {
+  describeDisallowedUrl,
+  type DisallowedUrlLog,
+} from "./disallowed-url-log.ts";
 export { lookupAllAddressesBounded } from "./url.ts";
 export { detectRuntime } from "./pinners/mod.ts";
 export { UnsupportedMulticodecError } from "./key.ts";
