@@ -95,4 +95,6 @@ export const expectedTestNames = [
   "readAttemptBudget() reads persisted budgets",
   "readAttemptBudget() rejects malformed budgets",
   "readFanoutMaxAttempts() reads persisted limits",
+  "limited sends use at most maxAttempts delivery rounds",
+  "limited sends contain failures after a used round",
 ] as const;
