@@ -189,6 +189,17 @@ test("isTransientFetchError() recognizes errors from other package copies", () =
     reason: "dns",
   });
   deepStrictEqual(isTransientFetchError(dns), true);
+  for (const [reason, transient] of [
+    ["disallowed", false],
+    ["dns", true],
+  ] as const) {
+    const nonPublic = Object.assign(new Error("Rejected address"), {
+      name: "NonPublicAccessError",
+      reason,
+    });
+    deepStrictEqual(nonPublic instanceof UrlError, false);
+    deepStrictEqual(isTransientFetchError(nonPublic), transient);
+  }
   const notFound = Object.assign(new Error("HTTP 404"), {
     name: "FetchError",
     url: new URL("https://example.com/"),

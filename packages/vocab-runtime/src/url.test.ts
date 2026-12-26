@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from "node:assert";
 import { test } from "node:test";
 import {
   arePortableUrisEqual,
+  assertPublicAddress,
   canonicalizePortableUri,
   createBoundedLookup,
   expandIPv6Address,
@@ -14,6 +15,8 @@ import {
   isGatewayUrl,
   isValidPublicIPv4Address,
   isValidPublicIPv6Address,
+  lookupPublicAddresses,
+  NonPublicAccessError,
   parseGatewayUrl,
   parseIri,
   parseJsonLdId,
@@ -1303,16 +1306,127 @@ test("UrlError reason is independent of its cause", () => {
   strictEqual(dnsError.cause, cause);
 });
 
+test("NonPublicAccessError is a disallowed UrlError", () => {
+  const options = {
+    hostname: "social.example",
+    address: "192.168.1.20",
+    source: "dns",
+  } as const;
+  const error = new NonPublicAccessError("Rejected address", options);
+  ok(error instanceof UrlError);
+  strictEqual(error.name, "NonPublicAccessError");
+  strictEqual(error.message, "Rejected address");
+  strictEqual(error.reason, "disallowed");
+  strictEqual(error.hostname, "social.example");
+  strictEqual(error.address, "192.168.1.20");
+  strictEqual(error.source, "dns");
+  ok(!Object.hasOwn(error, "cause"));
+  const cause = new Error("Underlying failure");
+  strictEqual(
+    new NonPublicAccessError("Rejected address", { ...options, cause }).cause,
+    cause,
+  );
+});
+
 test("validatePublicUrl() classifies disallowed URLs", async () => {
-  for (const url of [
-    "ftp://example.com",
-    "https://localhost",
-    "https://127.0.0.1",
+  for (const url of ["ftp://example.com", "https://localhost"]) {
+    await rejects(
+      () => validatePublicUrl(url),
+      (error) => {
+        ok(error instanceof UrlError);
+        ok(!(error instanceof NonPublicAccessError));
+        strictEqual(error.name, "UrlError");
+        strictEqual(error.reason, "disallowed");
+        return true;
+      },
+    );
+  }
+});
+
+test("validatePublicUrl() reports non-public IP literals", async () => {
+  for (const [url, address] of [
+    ["https://127.0.0.1/", "127.0.0.1"],
+    ["https://2130706433/", "127.0.0.1"],
+    ["https://[::1]/", "::1"],
+    ["https://[::FFFF:127.0.0.1]/", "::ffff:7f00:1"],
   ]) {
-    await rejects(() => validatePublicUrl(url), {
-      name: "UrlError",
-      reason: "disallowed",
-    });
+    await rejects(
+      () => validatePublicUrl(url),
+      (error) => {
+        ok(error instanceof NonPublicAccessError, url);
+        strictEqual(error.name, "NonPublicAccessError");
+        strictEqual(error.message, `Invalid or private address: ${address}`);
+        strictEqual(error.reason, "disallowed");
+        strictEqual(error.hostname, address);
+        strictEqual(error.address, address);
+        strictEqual(error.source, "ip-literal");
+        return true;
+      },
+    );
+  }
+});
+
+test("lookupPublicAddresses() reports the first non-public address", async () => {
+  await rejects(
+    () =>
+      lookupPublicAddresses("social.example", () =>
+        Promise.resolve([
+          { address: "cname.example.", family: 4 },
+          { address: "93.184.216.34", family: 4 },
+          { address: "192.168.1.20", family: 4 },
+          { address: "10.0.0.1", family: 4 },
+        ]),
+      ),
+    (error) => {
+      ok(error instanceof NonPublicAccessError);
+      strictEqual(error.message, "Invalid or private address: 192.168.1.20");
+      strictEqual(error.reason, "disallowed");
+      strictEqual(error.hostname, "social.example");
+      strictEqual(error.address, "192.168.1.20");
+      strictEqual(error.source, "dns");
+      return true;
+    },
+  );
+});
+
+test("lookupPublicAddresses() does not report DNS failures as non-public", async () => {
+  for (const lookup of [
+    () => Promise.reject(new Error("ENOTFOUND")),
+    () => Promise.resolve([]),
+  ]) {
+    await rejects(
+      () => lookupPublicAddresses("social.example", lookup),
+      (error) => {
+        ok(error instanceof UrlError);
+        ok(!(error instanceof NonPublicAccessError));
+        strictEqual(error.name, "UrlError");
+        strictEqual(error.reason, "dns");
+        return true;
+      },
+    );
+  }
+});
+
+test("assertPublicAddress() rejects with a plain UrlError", () => {
+  for (const address of [
+    { address: "10.0.0.1", family: 4 },
+    { address: "8.8.8.8", family: 6 },
+    { address: "cname.example.", family: 4 },
+  ]) {
+    throws(
+      () => assertPublicAddress(address),
+      (error) => {
+        ok(error instanceof UrlError);
+        ok(!(error instanceof NonPublicAccessError));
+        strictEqual(error.name, "UrlError");
+        strictEqual(error.reason, "disallowed");
+        strictEqual(
+          error.message,
+          `Invalid or private address: ${address.address}`,
+        );
+        return true;
+      },
+    );
   }
 });
 
@@ -1369,13 +1483,16 @@ test(
     // keeps its Bun-specific ones for compatibility:
     await rejects(
       () => validatePublicUrl("https://fedify-test.internal/"),
-      (error) => error instanceof UrlError && error.reason === "disallowed",
+      (error) =>
+        error instanceof UrlError &&
+        !(error instanceof NonPublicAccessError) &&
+        error.reason === "disallowed",
     );
   },
 );
 
 test("validateLookupAddresses() tolerates Cloudflare Workers CNAME entries", () => {
-  validateLookupAddresses([
+  validateLookupAddresses("social.example", [
     { address: "app-host.example.net.", family: 4 },
     { address: "93.184.216.34", family: 4 },
     { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 },
@@ -1385,20 +1502,26 @@ test("validateLookupAddresses() tolerates Cloudflare Workers CNAME entries", () 
 test("validateLookupAddresses() rejects unsafe or CNAME-only Cloudflare Workers results", () => {
   throws(
     () =>
-      validateLookupAddresses([
+      validateLookupAddresses("social.example", [
         { address: "private-host.example.net.", family: 4 },
         { address: "127.0.0.1", family: 4 },
       ]),
-    { name: "UrlError", reason: "disallowed" },
+    {
+      name: "NonPublicAccessError",
+      reason: "disallowed",
+      hostname: "social.example",
+      address: "127.0.0.1",
+      source: "dns",
+    },
   );
   throws(
     () =>
-      validateLookupAddresses([
+      validateLookupAddresses("social.example", [
         { address: "app-host.example.net.", family: 4 },
       ]),
     { name: "UrlError", reason: "dns" },
   );
-  throws(() => validateLookupAddresses([]), {
+  throws(() => validateLookupAddresses("social.example", []), {
     name: "UrlError",
     reason: "dns",
   });

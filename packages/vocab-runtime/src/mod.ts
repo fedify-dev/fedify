@@ -97,6 +97,8 @@ export {
   haveSameFe34Origin,
   haveSameIriOrigin,
   isGatewayUrl,
+  NonPublicAccessError,
+  type NonPublicAccessErrorOptions,
   isValidPublicIPv4Address,
   isValidPublicIPv6Address,
   parseGatewayUrl,

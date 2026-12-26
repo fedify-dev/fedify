@@ -24,7 +24,7 @@ import jsonld from "./jsonld.ts";
 import type { ConnectionPinner } from "./pinners/mod.ts";
 import { createPublicFetch, type PublicFetchSession } from "./public-fetch.ts";
 import { FetchError } from "./request.ts";
-import { UrlError } from "./url.ts";
+import { NonPublicAccessError, UrlError } from "./url.ts";
 
 test("getRemoteDocument() forwards options to alternate documents", async () => {
   const records: LogRecord[] = [];
@@ -2023,6 +2023,7 @@ const unsupportedUrls = [
 function isCredentialUrlError(error: unknown): boolean {
   return (
     error instanceof UrlError &&
+    !(error instanceof NonPublicAccessError) &&
     error.reason === "disallowed" &&
     error.message === "URLs with credentials are not allowed"
   );
@@ -2070,6 +2071,8 @@ test("getDocumentLoader() rejects URLs with credentials", async (t) => {
       "https://:pass@8.8.8.8/document",
       "https://%75ser:p%40ss@8.8.8.8/document",
       "http://user:pass@8.8.8.8/document",
+      // The credentials are checked before the IP literal:
+      "https://user:pass@10.0.0.1/document",
     ]) {
       await t.step(
         `${url}, allowPrivateAddress=${allowPrivateAddress}`,

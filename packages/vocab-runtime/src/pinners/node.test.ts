@@ -7,7 +7,12 @@ import process from "node:process";
 import type * as Undici from "undici";
 import { issuePinGrant, type PinGrant, revokePinGrant } from "../pin-grant.ts";
 import { createPublicFetch } from "../public-fetch.ts";
-import { assertPublicAddress, type ResolvedAddress, UrlError } from "../url.ts";
+import {
+  assertPublicAddress,
+  NonPublicAccessError,
+  type ResolvedAddress,
+  UrlError,
+} from "../url.ts";
 import { createNodePinner } from "./node.ts";
 import {
   allowAll,
@@ -69,6 +74,21 @@ function isNoValidatedAddress(error: unknown): boolean {
   );
 }
 
+/**
+ * Whether the error is what {@link assertPublicAddress} throws for a loopback
+ * address right before connecting, as opposed to the more specific error of
+ * the check that precedes pinning.
+ */
+function isRefusedLoopback(error: unknown): boolean {
+  return (
+    error instanceof UrlError &&
+    !(error instanceof NonPublicAccessError) &&
+    error.name === "UrlError" &&
+    error.reason === "disallowed" &&
+    error.message === "Invalid or private address: 127.0.0.1"
+  );
+}
+
 /** Responds without keeping the connection alive. */
 function respondAndClose(_: IncomingMessage, res: ServerResponse): void {
   res.setHeader("Connection", "close");
@@ -90,7 +110,35 @@ test(
       });
       const url = new URL(`http://127.0.0.1:${port}/`);
       const grant = issuePinGrant(url, [ipv4("127.0.0.1")]);
-      await rejects(() => pinner.fetch(grant, new Request(url)), UrlError);
+      await rejects(
+        () => pinner.fetch(grant, new Request(url)),
+        isRefusedLoopback,
+      );
+      deepStrictEqual(requests, []);
+    } finally {
+      await closeServer(server);
+    }
+  },
+);
+
+test(
+  "createNodePinner() checks resolved addresses before connecting",
+  {
+    ignore: !isNode,
+  },
+  async () => {
+    const { server, port, requests } = await startRecordingServer();
+    try {
+      const pinner = createNodePinner({
+        verifyAddress: assertPublicAddress,
+        undici: await import("undici"),
+      });
+      const url = new URL(`http://pinned-host.invalid:${port}/`);
+      const grant = issuePinGrant(url, [ipv4("127.0.0.1")]);
+      await rejects(
+        () => pinner.fetch(grant, new Request(url)),
+        (error) => error instanceof TypeError && isRefusedLoopback(error.cause),
+      );
       deepStrictEqual(requests, []);
     } finally {
       await closeServer(server);

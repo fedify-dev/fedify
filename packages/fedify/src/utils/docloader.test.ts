@@ -1,5 +1,9 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
-import { FetchError, UrlError } from "@fedify/vocab-runtime";
+import {
+  FetchError,
+  NonPublicAccessError,
+  UrlError,
+} from "@fedify/vocab-runtime";
 import {
   openDirectFetch,
   openPublicFetch,
@@ -1320,6 +1324,7 @@ const unsupportedUrls = [
 function isCredentialUrlError(error: unknown): boolean {
   return (
     error instanceof UrlError &&
+    !(error instanceof NonPublicAccessError) &&
     error.reason === "disallowed" &&
     error.message === "URLs with credentials are not allowed"
   );
@@ -1376,6 +1381,8 @@ test("getAuthenticatedDocumentLoader() rejects URLs with credentials", async (t)
       "https://:pass@8.8.8.8/document",
       "https://%75ser:p%40ss@8.8.8.8/document",
       "http://user:pass@8.8.8.8/document",
+      // The credentials are checked before the IP literal:
+      "https://user:pass@10.0.0.1/document",
     ]) {
       await t.step(
         `${url}, allowPrivateAddress=${allowPrivateAddress}`,

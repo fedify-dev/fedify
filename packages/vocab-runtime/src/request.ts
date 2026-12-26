@@ -44,7 +44,7 @@ const MAX_CAUSE_DEPTH = 8;
  *
  *  -  A {@link UrlError} is transient only if its
  *     {@link UrlError.reason | reason} is `"dns"`; URLs disallowed by SSRF
- *     protection are permanent.
+ *     protection, including every {@link NonPublicAccessError}, are permanent.
  *  -  A {@link FetchError} with a {@link FetchError.response | response} is
  *     transient if the status is 5xx, 408 (Request Timeout), or 429 (Too Many
  *     Requests); other statuses such as 404 are permanent.
@@ -93,7 +93,11 @@ function classifyErrorShape(
 ): boolean {
   if (!(error instanceof Error) && !isNamedError(error)) return true;
   const name = (error as { readonly name: string }).name;
-  if (error instanceof UrlError || name === "UrlError") {
+  if (
+    error instanceof UrlError ||
+    name === "UrlError" ||
+    name === "NonPublicAccessError"
+  ) {
     return (error as { readonly reason?: unknown }).reason === "dns";
   }
   if (name === "BodyTooLargeError") return false;

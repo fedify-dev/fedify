@@ -13,7 +13,7 @@ import {
   openPublicFetch,
   type PublicFetchSession,
 } from "./public-fetch.ts";
-import { UrlError } from "./url.ts";
+import { NonPublicAccessError, UrlError } from "./url.ts";
 
 // Deno's global, declared structurally so that this test does not depend on
 // Deno's ambient types.  It is only accessed after checking that it exists.
@@ -289,6 +289,11 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
     readonly url: string;
     readonly lookup?: LookupResult;
     readonly reason: UrlError["reason"];
+    /** The expected fields, if a `NonPublicAccessError` is expected. */
+    readonly nonPublic?: Pick<
+      NonPublicAccessError,
+      "hostname" | "address" | "source"
+    >;
   }[] = [
     {
       name: "protocol",
@@ -296,12 +301,42 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
       reason: "disallowed",
     },
     { name: "localhost", url: "https://localhost/", reason: "disallowed" },
-    { name: "IPv4 loopback", url: "https://127.0.0.1/", reason: "disallowed" },
-    { name: "IPv6 loopback", url: "https://[::1]/", reason: "disallowed" },
+    {
+      name: "IPv4 loopback",
+      url: "https://127.0.0.1/",
+      reason: "disallowed",
+      nonPublic: {
+        hostname: "127.0.0.1",
+        address: "127.0.0.1",
+        source: "ip-literal",
+      },
+    },
+    {
+      name: "IPv6 loopback",
+      url: "https://[::1]/",
+      reason: "disallowed",
+      nonPublic: { hostname: "::1", address: "::1", source: "ip-literal" },
+    },
     {
       name: "IPv4-mapped IPv6",
       url: "https://[::ffff:7f00:1]/",
       reason: "disallowed",
+      nonPublic: {
+        hostname: "::ffff:7f00:1",
+        address: "::ffff:7f00:1",
+        source: "ip-literal",
+      },
+    },
+    {
+      // The IP literal is checked before the credentials:
+      name: "credentials with a private IP literal",
+      url: "https://user:password@10.0.0.1/",
+      reason: "disallowed",
+      nonPublic: {
+        hostname: "10.0.0.1",
+        address: "10.0.0.1",
+        source: "ip-literal",
+      },
     },
     {
       name: "credentials",
@@ -320,6 +355,11 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
       url: "https://pinned-host.invalid/",
       lookup: [{ address: "10.0.0.1", family: 4 }],
       reason: "disallowed",
+      nonPublic: {
+        hostname: "pinned-host.invalid",
+        address: "10.0.0.1",
+        source: "dns",
+      },
     },
     {
       name: "mixed lookup result",
@@ -329,6 +369,11 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
         { address: "127.0.0.1", family: 4 },
       ],
       reason: "disallowed",
+      nonPublic: {
+        hostname: "pinned-host.invalid",
+        address: "127.0.0.1",
+        source: "dns",
+      },
     },
     {
       name: "mixed IPv6 lookup result",
@@ -338,6 +383,11 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
         { address: "fd00::1", family: 6 },
       ],
       reason: "disallowed",
+      nonPublic: {
+        hostname: "pinned-host.invalid",
+        address: "fd00::1",
+        source: "dns",
+      },
     },
     {
       name: "lookup failure",
@@ -360,7 +410,7 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
       reason: "dns",
     },
   ];
-  for (const { name, url, lookup: result, reason } of cases) {
+  for (const { name, url, lookup: result, reason, nonPublic } of cases) {
     await t.step(name, async () => {
       const { lookup } = createRecordingLookup(result ?? publicAddresses);
       const recorder = createRecordingPinner();
@@ -379,6 +429,16 @@ test("openPublicFetch() rejects disallowed URLs", async (t) => {
           (error) => {
             ok(error instanceof UrlError, String(error));
             deepStrictEqual(error.reason, reason);
+            deepStrictEqual(
+              error instanceof NonPublicAccessError
+                ? {
+                    hostname: error.hostname,
+                    address: error.address,
+                    source: error.source,
+                  }
+                : undefined,
+              nonPublic,
+            );
             return true;
           },
         );
