@@ -301,9 +301,10 @@ export async function* generateCloner(
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link ${type.name}.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -468,10 +469,11 @@ export async function* generateCloner(
     ) {
       getLogger(["fedify", "vocab", "portable"]).warn(
         "Cloning {typeName} {objectId} drops its default portable object " +
-          "verifier, since clone() does not inherit it.  Pass " +
-          "the verifyPortableObject option to clone() to keep verifying " +
-          "portable objects, or verifyPortableObject: undefined to drop " +
-          "the verifier deliberately without this warning.",
+          "verifier, since clone() does not inherit it.  Use deepClone() " +
+          "to preserve defaults when dereferencing portable objects " +
+          "from a copy.  For a shallow copy, pass verifyPortableObject " +
+          "to clone(), or pass verifyPortableObject: undefined to clone() " +
+          "to drop the verifier deliberately without this warning.",
         { typeName: this.constructor.name, objectId: this.id?.href ?? "(no id)" },
       );
     }

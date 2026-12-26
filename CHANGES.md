@@ -716,6 +716,12 @@ To be released.
     references in ordinary vocabulary objects.
     [[#1355], [#1420]]
 
+ -  Changed the `clone()` warning to recommend `deepClone()` when dereferencing
+    nested portable objects through a copy.  Each copied object keeps its
+    default verifier.  For a shallow copy, pass `verifyPortableObject`
+    explicitly to keep verifying portable objects.
+    [[#1400], [#1495] by Hong Minhee\]
+
  -  Fixed accessors of objects decoded by `fromJsonLd()` returning wrong
     values for embedded objects that have their own `@context`.  Such an
     object was decoded again from its cached JSON-LD without the enclosing
@@ -736,6 +742,8 @@ To be released.
 [#1241]: https://github.com/fedify-dev/fedify/pull/1241
 [#1243]: https://github.com/fedify-dev/fedify/issues/1243
 [#1337]: https://github.com/fedify-dev/fedify/pull/1337
+[#1400]: https://github.com/fedify-dev/fedify/issues/1400
+[#1495]: https://github.com/fedify-dev/fedify/pull/1495
 
 ### @fedify/vocab-runtime
 
