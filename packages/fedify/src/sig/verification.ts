@@ -5,6 +5,7 @@ import type {
 import { CryptographicKey, type Multikey } from "@fedify/vocab";
 import type { HttpMessageSignaturesSpec } from "./http.ts";
 import type { FetchKeyErrorResult } from "./key.ts";
+import type { SignaturePolicyViolation } from "./policy.ts";
 import type { VerifyPortableObjectProofFailureReason } from "./proof.ts";
 
 /**
@@ -35,6 +36,14 @@ export type InboxSignatureFailureReason =
       readonly type: "keyFetchError";
       readonly keyId: URL;
       readonly result: FetchKeyErrorResult;
+    }
+  | {
+      /**
+       * The signature or proof was rejected by the signature policy.
+       * @since 2.5.0
+       */
+      readonly type: "policy-rejected";
+      readonly violation: SignaturePolicyViolation;
     };
 
 /**
@@ -100,6 +109,15 @@ export type InboxVerificationFailureReason =
   | {
       readonly type: "proofPolicy";
       readonly reason: InboxProofPolicyFailureReason;
+    }
+  | {
+      /**
+       * The signature scheme is disabled for verification by the signature
+       * policy.
+       * @since 2.5.0
+       */
+      readonly type: "policy-rejected";
+      readonly violation: "scheme-disabled";
     };
 
 /**

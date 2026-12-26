@@ -26,8 +26,16 @@ import {
   doubleKnockScoped,
   type HttpMessageSignaturesSpec,
   type HttpMessageSignaturesSpecDeterminer,
+  type HttpSigningIdentity,
+  type HttpSigningPlan,
+  toHttpSigningPlan,
 } from "../sig/http.ts";
 import { validateCryptoKey } from "../sig/key.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
+import {
+  planHttpSigning,
+  planHttpSigningWithKeys,
+} from "../federation/signing-policy.ts";
 import { readAdvisory } from "./advisory-read.ts";
 
 const logger = getLogger(["fedify", "utils", "docloader"]);
@@ -64,11 +72,81 @@ async function rememberAuthenticatedSpec(
 }
 
 /**
+ * The keys that sign HTTP requests in each HTTP signature scheme.
+ * A scheme without a key does not sign the requests.
+ * @since 2.5.0
+ */
+export interface HttpSigningKeys {
+  /**
+   * The key that signs the requests in HTTP Signatures (draft-cavage).
+   * Only an RSASSA-PKCS1-v1_5 key can sign them, so any other key, e.g.,
+   * an Ed25519 key, is ignored.
+   */
+  readonly httpSignatures?: {
+    readonly keyId: URL;
+    readonly privateKey: CryptoKeyLike;
+  };
+
+  /**
+   * The key that signs the requests in HTTP Message Signatures (RFC 9421).
+   */
+  readonly httpMessageSignatures?: {
+    readonly keyId: URL;
+    readonly privateKey: CryptoKeyLike;
+  };
+}
+
+/**
+ * The options that a custom
+ * `FederationOptions.authenticatedDocumentLoaderFactory` gets.  A factory
+ * that passes them on to {@link getAuthenticatedDocumentLoader} signs
+ * requests as Fedify's built-in authenticated document loader does.
+ * @since 2.5.0
+ */
+export interface AuthenticatedDocumentLoaderFactoryOptions extends DocumentLoaderFactoryOptions {
+  /**
+   * The signature policy that decides which HTTP signature schemes sign the
+   * requests with the identity.  A scheme that the policy turns off, or
+   * whose `sign` setting the identity's key does not match, does not sign
+   * the requests, and double-knocking never retries with it.  If omitted,
+   * the requests are signed with the identity in both HTTP Message
+   * Signatures (RFC 9421) and HTTP Signatures (draft-cavage).
+   *
+   * When Fedify calls a custom
+   * `FederationOptions.authenticatedDocumentLoaderFactory`, it sets this
+   * to its `FederationOptions.signaturePolicy` in the options that
+   * the factory gets, so a factory that passes its options on to
+   * {@link getAuthenticatedDocumentLoader} follows the policy.
+   */
+  signaturePolicy?: SignaturePolicy;
+
+  /**
+   * The keys to sign the requests with in each HTTP signature scheme,
+   * instead of the identity.  The policy can choose different keys of
+   * an actor for the two schemes, e.g., a larger RSA key for HTTP Signatures
+   * (draft-cavage), while a document loader factory gets a single identity.
+   * If set, the requests are signed only with these keys, and
+   * the {@link AuthenticatedDocumentLoaderFactoryOptions.signaturePolicy}
+   * can still turn off a scheme or rule out its key.
+   *
+   * When Fedify calls a custom
+   * `FederationOptions.authenticatedDocumentLoaderFactory` while
+   * `FederationOptions.signaturePolicy` is set, it sets this to the keys
+   * that the policy chooses, so a factory that passes its options on to
+   * {@link getAuthenticatedDocumentLoader} signs requests with the same keys
+   * as the built-in loader.  A factory that signs requests with another
+   * identity than the one it gets should remove this property from
+   * the options it passes on.
+   */
+  signingKeys?: HttpSigningKeys;
+}
+
+/**
  * Options for {@link getAuthenticatedDocumentLoader}.
  * @see {@link getAuthenticatedDocumentLoader}
  * @since 1.3.0
  */
-export interface GetAuthenticatedDocumentLoaderOptions extends DocumentLoaderFactoryOptions {
+export interface GetAuthenticatedDocumentLoaderOptions extends AuthenticatedDocumentLoaderFactoryOptions {
   /**
    * An optional spec determiner for HTTP Message Signatures.
    * It determines the spec to use for signing requests.
@@ -100,10 +178,14 @@ export interface GetAuthenticatedDocumentLoaderOptions extends DocumentLoaderFac
  * Each call, including its double-knocking retries, times out after
  * 10 seconds by default; see {@link DocumentLoaderFactoryOptions.timeout}.
  * @param identity The identity to get the document loader for.
- *                 The actor's key pair.
+ *                 The actor's key pair.  It is not used if
+ *                 the {@link AuthenticatedDocumentLoaderFactoryOptions.signingKeys}
+ *                 option is set.
  * @param options The options for the document loader.
  * @returns The authenticated document loader.
- * @throws {TypeError} If the key is invalid or unsupported.
+ * @throws {TypeError} If the key is invalid or unsupported, or if
+ *                    the {@link AuthenticatedDocumentLoaderFactoryOptions.signaturePolicy}
+ *                    lets no HTTP signature scheme sign with the key.
  * @throws {RangeError} If the `timeout` option is invalid.
  * @since 0.4.0
  */
@@ -111,7 +193,38 @@ export function getAuthenticatedDocumentLoader(
   identity: { keyId: URL; privateKey: CryptoKeyLike },
   options: GetAuthenticatedDocumentLoaderOptions = {},
 ): DocumentLoader {
-  return createAuthenticatedDocumentLoader(identity, options);
+  if (options.signingKeys != null) {
+    return createAuthenticatedDocumentLoader(
+      planHttpSigningWithKeys(options.signaturePolicy, options.signingKeys, {
+        description: "the requests of the authenticated document loader",
+        // The keys are usually the ones that Fedify has already chosen with
+        // the policy, and has diagnosed if no key satisfies the policy:
+        diagnose: false,
+      }),
+      options,
+    );
+  }
+  if (options.signaturePolicy == null) {
+    return createAuthenticatedDocumentLoader(identity, options);
+  }
+  const plan = planHttpSigning(
+    options.signaturePolicy,
+    [identity],
+    {
+      description: "the requests of the authenticated document loader",
+      properties: { keyId: identity.keyId.href },
+      // The identity is usually the one that Fedify has already chosen with
+      // the policy among all the keys of the actor, and has diagnosed if no
+      // key satisfies the policy; it does not have to be diagnosed again for
+      // the schemes that the policy chose another key for:
+      diagnose: false,
+    },
+    // A scheme the policy says nothing about signs with the identity, as
+    // it does without a policy; planHttpSigning() still never plans
+    // HTTP Signatures (draft-cavage) with a key other than an RSA one:
+    (keys) => keys[0] ?? null,
+  );
+  return createAuthenticatedDocumentLoader(plan, options);
 }
 
 /**
@@ -143,14 +256,16 @@ type LoadResult =
 /**
  * The implementation of {@link getAuthenticatedDocumentLoader}.  This is not
  * exported from any entry point.
- * @param identity The identity to get the document loader for.
+ * @param signing The identity to get the document loader for, or
+ *                the identities to sign requests with in each HTTP signature
+ *                scheme.  The plan must have at least one identity.
  * @param options The options for the document loader.
  * @param deps The dependencies, for tests.
  * @returns The authenticated document loader.
  * @throws {TypeError} If the key is invalid or unsupported.
  */
 export function createAuthenticatedDocumentLoader(
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  signing: HttpSigningIdentity | HttpSigningPlan,
   {
     allowPrivateAddress,
     maxRedirection,
@@ -161,7 +276,12 @@ export function createAuthenticatedDocumentLoader(
   }: GetAuthenticatedDocumentLoaderOptions = {},
   deps: AuthenticatedDocumentLoaderDependencies = {},
 ): DocumentLoader {
-  validateCryptoKey(identity.privateKey);
+  const plan = toHttpSigningPlan(signing);
+  if (plan.rfc9421 == null && plan.draft == null) {
+    throw new TypeError("No identity to sign requests with.");
+  }
+  if (plan.rfc9421 != null) validateCryptoKey(plan.rfc9421.privateKey);
+  if (plan.draft != null) validateCryptoKey(plan.draft.privateKey);
   const resolvedTimeout = resolveDocumentLoaderTimeout(timeout);
   async function load(
     url: string,
@@ -190,7 +310,7 @@ export function createAuthenticatedDocumentLoader(
     }
     const result = await doubleKnockScoped<LoadResult>(
       originalRequest,
-      identity,
+      plan,
       {
         maxRedirection,
         specDeterminer:

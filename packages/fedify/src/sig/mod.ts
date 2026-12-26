@@ -56,6 +56,22 @@ export {
   getKeyOwner,
   type GetKeyOwnerOptions,
 } from "./owner.ts";
+export type {
+  Ed25519Algorithm,
+  HttpMessageSignatureAlgorithm,
+  HttpMessageSignatureSigningAlgorithm,
+  HttpSignatureAlgorithm,
+  LinkedDataSignatureSuite,
+  MultipleSigningPolicy,
+  ObjectIntegrityCryptosuite,
+  RsaPkcs1Algorithm,
+  SignatureKeyAlgorithm,
+  SignaturePolicy,
+  SignaturePolicyViolation,
+  SignatureSchemePolicy,
+  SigningPolicy,
+  VerificationPolicy,
+} from "./policy.ts";
 export {
   verifyPortableObject,
   type VerifyPortableObjectFailureReason,

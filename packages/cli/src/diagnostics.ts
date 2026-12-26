@@ -267,6 +267,7 @@ const PORTABLE_REJECTION_REASONS: Record<
   untrustedGateway:
     "it is a collection without an integrity proof served by a gateway that " +
     "its owner does not list",
+  "policy-rejected": "integrity proofs are disabled by the signature policy",
 };
 
 function describePortableFailure(failure: LookupFailure): string {

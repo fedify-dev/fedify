@@ -32,6 +32,8 @@ import type { MessageQueue } from "./mq.ts";
 import type { OutboundBroadcastObservation } from "./outbound-observation.ts";
 import type { OutboxMessage, SenderKeyJwkPair } from "./queue.ts";
 import { sendActivity, type SenderKeyPair } from "./send.ts";
+import { planHttpSigning } from "./signing-policy.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
 
 /**
  * {@link PortableInboxForwardingOptions} with the defaults filled in.
@@ -264,11 +266,17 @@ export interface ForwardPortableInboxActivityParameters {
    * Gets this server's gateway key pairs for the portable actor, which sign
    * the forwarded requests with HTTP Signatures.  It is called only if the
    * activity is forwarded to any gateway.  If omitted, or it returns no
-   * RSASSA-PKCS1-v1_5 key, the requests are not signed.
+   * key that the {@link signaturePolicy} lets sign the requests (by default,
+   * an RSASSA-PKCS1-v1_5 key), the requests are not signed.
    */
   readonly getKeys?: () => Promise<readonly SenderKeyPair[]>;
   /** The spec determiner for signing forwarded requests with double-knocking. */
   readonly specDeterminer?: HttpMessageSignaturesSpecDeterminer;
+  /**
+   * The signature policy, which chooses the keys that sign the forwarded
+   * requests.  The forwarded activity keeps its signatures and proofs as is.
+   */
+  readonly signaturePolicy?: SignaturePolicy;
   /**
    * The HTTP Signatures of the delivery, which may identify the gateway that
    * forwarded it, so that the activity is not forwarded back to it.
@@ -566,21 +574,34 @@ function getForwardingTargets(
 }
 
 /**
- * Resolves the key that signs forwarded requests: the first RSASSA-PKCS1-v1_5
- * key, as {@link sendActivity} signs requests only with such a key.  Since
- * the targets have already been claimed, the activity is forwarded unsigned
- * rather than not at all if the key cannot be resolved or used.
+ * Resolves the keys that sign forwarded requests: the keys that the
+ * signature policy chooses for the HTTP signature schemes, which are the
+ * first RSASSA-PKCS1-v1_5 key without a policy, as {@link sendActivity} signs
+ * requests only with such a key by default.  Only these keys are passed on,
+ * so that a queued message does not carry private keys that no scheme signs
+ * with, and none at all if both HTTP signature schemes are turned off.
+ * Since the targets have already been claimed, the activity is forwarded
+ * unsigned rather than not at all if no key can be resolved or used.
  */
-async function resolveForwardingKey({
+async function resolveForwardingKeys({
   getKeys,
   activityId,
-}: ForwardPortableInboxActivityParameters): Promise<SenderKeyPair | null> {
-  if (getKeys == null) return null;
+  signaturePolicy,
+}: ForwardPortableInboxActivityParameters): Promise<SenderKeyPair[]> {
+  if (getKeys == null) return [];
   const logger = getLogger(["fedify", "federation", "inbox"]);
-  let key: SenderKeyPair | undefined;
+  let candidates: readonly SenderKeyPair[];
   try {
-    key = (await getKeys()).find(
-      (k) => k.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5",
+    const keys = await getKeys();
+    if (keys.length < 1) return [];
+    const plan = planHttpSigning(signaturePolicy, keys, {
+      description: "the forwarded activity {activityId}",
+      properties: { activityId: activityId.href },
+    });
+    candidates = keys.filter(
+      (key) =>
+        key.privateKey === plan.draft?.privateKey ||
+        key.privateKey === plan.rfc9421?.privateKey,
     );
   } catch (error) {
     logger.error(
@@ -588,21 +609,22 @@ async function resolveForwardingKey({
         "forwarding activity {activityId} without HTTP Signatures:\n{error}",
       { activityId: activityId.href, error },
     );
-    return null;
+    return [];
   }
-  if (key == null) return null;
-  try {
-    validateCryptoKey(key.privateKey, "private");
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    logger.warn(
-      "The gateway key {keyId} cannot sign forwarded requests; forwarding " +
-        "activity {activityId} without HTTP Signatures:\n{error}",
-      { keyId: key.keyId.href, activityId: activityId.href, error },
-    );
-    return null;
-  }
-  return key;
+  return candidates.filter((key) => {
+    try {
+      validateCryptoKey(key.privateKey, "private");
+      return true;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      logger.warn(
+        "The gateway key {keyId} cannot sign forwarded requests; forwarding " +
+          "activity {activityId} without it:\n{error}",
+        { keyId: key.keyId.href, activityId: activityId.href, error },
+      );
+      return false;
+    }
+  });
 }
 
 async function forwardImmediately<TContextData>(
@@ -626,7 +648,7 @@ async function forwardImmediately<TContextData>(
   observation?.setPhase("key-resolution");
   const forwarding = (async () => {
     try {
-      const key = await resolveForwardingKey(parameters);
+      const keys = await resolveForwardingKeys(parameters);
       observation?.setPhase("request-preparation");
       const sending: Promise<void>[] = [];
       for (const inbox of inboxes) {
@@ -638,10 +660,14 @@ async function forwardImmediately<TContextData>(
             activity,
             activityId: activityId.href,
             activityType,
-            keys: key == null ? [] : [key],
+            keys,
             inbox,
             allowPrivateAddress,
             specDeterminer,
+            signaturePolicy: parameters.signaturePolicy,
+            // resolveForwardingKeys() has diagnosed the policy with all the
+            // gateway keys, while these are only the ones it chose:
+            diagnoseSigningPolicy: false,
             meterProvider,
             tracerProvider,
           });
@@ -702,9 +728,8 @@ async function enqueueForwarding<TContextData>(
   } = parameters;
   const logger = getLogger(["fedify", "federation", "inbox"]);
   observation?.setPhase("key-resolution");
-  const key = await resolveForwardingKey(parameters);
   const keys: SenderKeyJwkPair[] = [];
-  if (key != null) {
+  for (const key of await resolveForwardingKeys(parameters)) {
     try {
       keys.push({
         keyId: key.keyId.href,
@@ -713,7 +738,7 @@ async function enqueueForwarding<TContextData>(
     } catch (error) {
       logger.error(
         "Failed to export the gateway key {keyId}; forwarding activity " +
-          "{activityId} without HTTP Signatures:\n{error}",
+          "{activityId} without it:\n{error}",
         { keyId: key.keyId.href, activityId: activityId.href, error },
       );
     }

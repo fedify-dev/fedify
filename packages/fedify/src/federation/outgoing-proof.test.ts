@@ -12,6 +12,7 @@ import {
 } from "../testing/keys.ts";
 import { verifyCompoundPortableObjectProofs } from "../sig/compound-proof.ts";
 import { detachSignature } from "../sig/ld.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import { exportJwk } from "../sig/key.ts";
 import { MemoryKvStore } from "./kv.ts";
@@ -126,10 +127,14 @@ function createQueue(): { queue: MessageQueue; queued: Message[] } {
   };
 }
 
-function createTestFederation(queue?: MessageQueue): FederationImpl<void> {
+function createTestFederation(
+  queue?: MessageQueue,
+  signaturePolicy?: SignaturePolicy,
+): FederationImpl<void> {
   const federation = new FederationImpl<void>({
     kv: new MemoryKvStore(),
     queue,
+    signaturePolicy,
     manuallyStartQueue: true,
     contextLoaderFactory: () => mockDocumentLoader,
     documentLoaderFactory: () => mockDocumentLoader,
@@ -291,6 +296,104 @@ test("a portable activity without exactly one DID-matching key is rejected", asy
     );
     assertEquals(bodies.length, 0, name);
   }
+});
+
+test("an explicit proof policy chooses among the keys matching the DID", async () => {
+  const owner = await didKey();
+  const rotated = await didKey();
+  const unrelated = sender(await didKey());
+  const child = await signedChild(await didKey());
+  const signaturePolicy: SignaturePolicy = {
+    objectIntegrityProofs: {
+      sign: { mode: "first-match", prefer: ["eddsa-jcs-2022"] },
+    },
+  };
+  // E.g., during a key rotation, the DID has two keys; the first one that
+  // the policy prefers signs the activity:
+  const second = {
+    keyId: new URL(`${owner.did}#second`),
+    privateKey: rotated.privateKey,
+  };
+  for (const [keys, expected] of [
+    [[sender(owner), second], owner.keyId],
+    [[second, sender(owner)], second.keyId],
+  ] as const) {
+    const federation = createTestFederation(undefined, signaturePolicy);
+    const ctx = federation.createContext(new URL("https://example.com/"));
+    const { bodies } = await capture(() =>
+      ctx.sendActivity(
+        [rsaKey, unrelated, ...keys],
+        recipient,
+        portableCreate(owner, child),
+      ),
+    );
+    assertEquals(bodies.length, 1);
+    assertEquals(proofOf(bodies[0]).verificationMethod, expected.href);
+  }
+  await assertCompoundVerifies(
+    (
+      await capture(() =>
+        createTestFederation(undefined, signaturePolicy)
+          .createContext(new URL("https://example.com/"))
+          .sendActivity(
+            [rsaKey, sender(owner), second],
+            recipient,
+            portableCreate(owner, child),
+          ),
+      )
+    ).bodies[0],
+  );
+  // The policy does not make a key of another DID eligible, though:
+  const federation = createTestFederation(undefined, signaturePolicy);
+  const ctx = federation.createContext(new URL("https://example.com/"));
+  const { bodies } = await capture(() =>
+    assertRejects(
+      () =>
+        ctx.sendActivity(
+          [rsaKey, unrelated],
+          recipient,
+          portableCreate(owner, child),
+        ),
+      TypeError,
+      "none of its 1 Ed25519 keys",
+    ),
+  );
+  assertEquals(bodies.length, 0);
+});
+
+test("a portable activity's DID key does not sign HTTP requests", async () => {
+  const owner = await didKey();
+  const child = await signedChild(await didKey());
+  // Even if the policy prefers Ed25519 keys for HTTP Message Signatures,
+  // the DID key, which verifiers cannot resolve to a CryptographicKey, does
+  // not sign the request; the RSA key does, while the DID key still makes
+  // the proof:
+  const federation = createTestFederation(undefined, {
+    httpMessageSignatures: {
+      sign: {
+        prefer: [
+          { name: "Ed25519" },
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        ],
+      },
+    },
+  });
+  const ctx = federation.createContext(new URL("https://example.com/"));
+  const { bodies, requests } = await capture(() =>
+    ctx.sendActivity(
+      [rsaKey, sender(owner)],
+      recipient,
+      portableCreate(owner, child),
+    ),
+  );
+  assertEquals(requests.length, 1);
+  assertEquals(
+    requests[0].headers.get("Signature-Input")?.match(/keyid="([^"]+)"/)?.[1],
+    rsaKey.keyId.href,
+  );
+  assertEquals(bodies.length, 1);
+  assertEquals(proofOf(bodies[0]).verificationMethod, owner.keyId.href);
+  await assertCompoundVerifies(bodies[0]);
 });
 
 test("a non-portable activity embedding portable objects needs one key", async () => {
@@ -624,6 +727,83 @@ test("the fanout worker selects one key for an unsigned portable activity", asyn
     ),
   );
   assertEquals(refused.bodies.length, 0);
+});
+
+test("the fanout worker names the Multikey ID in a proof the producer did not create", async () => {
+  const ed25519 = await didKey();
+  const withDispatcher = (federation: FederationImpl<void>) => {
+    federation
+      .setActorDispatcher(
+        "/users/{identifier}",
+        (ctx, identifier) =>
+          new Person({
+            id: ctx.getActorUri(identifier),
+            inbox: ctx.getInboxUri(identifier),
+          }),
+      )
+      .setKeyPairsDispatcher(() => [
+        { privateKey: rsaPrivateKey2, publicKey: rsaPublicKey2.publicKey! },
+        { privateKey: ed25519.privateKey, publicKey: ed25519.publicKey },
+      ]);
+    return federation;
+  };
+  // The producer does not create proofs:
+  const { queue, queued } = createQueue();
+  const producer = withDispatcher(
+    createTestFederation(queue, {
+      objectIntegrityProofs: { sign: false },
+    }),
+  );
+  await producer
+    .createContext(new URL("https://example.com/"))
+    .sendActivity({ identifier: "alice" }, recipient, httpCreate(), {
+      fanout: "force",
+    });
+  assertEquals(queued.length, 1);
+  const message = queued[0] as FanoutMessage;
+  assertEquals(
+    message.keys.map((key) => [key.keyId, key.proofVerificationMethod]),
+    [
+      [
+        "https://example.com/users/alice#main-key",
+        "https://example.com/users/alice#multikey-1",
+      ],
+      [
+        "https://example.com/users/alice#key-2",
+        "https://example.com/users/alice#multikey-2",
+      ],
+    ],
+  );
+  assertEquals((message.activity as Record<string, unknown>).proof, undefined);
+  // The worker, whose policy has changed since, creates a proof naming
+  // the Multikey ID that the actor publishes:
+  const worker = withDispatcher(createTestFederation());
+  const { bodies } = await capture(() =>
+    worker.processQueuedTask(undefined, message),
+  );
+  assertEquals(bodies.length, 1);
+  assertEquals(
+    proofOf(bodies[0]).verificationMethod,
+    "https://example.com/users/alice#multikey-2",
+  );
+  // A message without the verification method IDs, e.g., one enqueued by
+  // an older version, is processed as before, naming the key ID:
+  const legacy: FanoutMessage = {
+    ...message,
+    id: crypto.randomUUID(),
+    keys: message.keys.map(({ keyId, privateKey }) => ({
+      keyId,
+      privateKey,
+    })),
+  };
+  const legacyBodies = await capture(() =>
+    worker.processQueuedTask(undefined, legacy),
+  );
+  assertEquals(legacyBodies.bodies.length, 1);
+  assertEquals(
+    proofOf(legacyBodies.bodies[0]).verificationMethod,
+    "https://example.com/users/alice#key-2",
+  );
 });
 
 test("actor key pairs follow the compound-proof key selection too", async () => {
