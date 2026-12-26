@@ -87,4 +87,12 @@ export const expectedTestNames = [
   "raw property writes discard signed documents and can be signed again",
   "delivery suspension bounds context expansion before materializing IRIs",
   "delivery suspension rejects fragmented expanded node descriptions",
+  "validateSendAttemptOptions() accepts sends with and without a limit",
+  "validateSendAttemptOptions() rejects invalid limits in order",
+  "validateSendAttemptOptions() reads only what each check needs",
+  "attempt limit validators accept callable options objects",
+  "validateForwardAttemptOptions() rejects any limit",
+  "readAttemptBudget() reads persisted budgets",
+  "readAttemptBudget() rejects malformed budgets",
+  "readFanoutMaxAttempts() reads persisted limits",
 ] as const;
