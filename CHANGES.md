@@ -130,6 +130,27 @@ To be released.
     `activitypub.verification.failure_reason` span attribute uses the same
     value.  \[[GHSA-4qhx-hhwf-8685], [#1318], [#1328]]
 
+ -  Added the `maxAttempts` option to `Context.sendActivity()`, so that a queued
+    send can stop retrying sooner than the federation's `outboxRetryPolicy`
+    would, for example to try a delivery only once from a federation debugging
+    tool.  The limit counts queued delivery rounds for each destination,
+    including the first one, and is kept in the queued messages, so it holds
+    across worker restarts.  Every built-in message queue enforces it: on
+    queues with native retries, Fedify retries limited deliveries itself
+    instead of leaving them to the queue.  Once a destination accepts a limited
+    delivery, a local failure afterwards is logged instead of retried.
+    The option cannot be combined with `immediate: true`, requires an outbox
+    queue, and is rejected by `forwardActivity()`.  Deploy the new version to
+    every fanout and outbox worker before using it, as older workers ignore
+    the limit.  [[#1475], [#1496] by Hong Minhee\]
+
+ -  Added the `SendActivityAttemptOptions` type, which declares
+    the `maxAttempts` option, and the `"attempt-limit-reached"`,
+    `"invalid-attempt-limit"`, and `"continuation-failed"` reasons to
+    the `abandoned` actions of `OutboundWorkerReport`.  A
+    `"continuation-failed"` action carries the `error` that kept Fedify from
+    scheduling the next round.  [[#1475], [#1496] by Hong Minhee\]
+
  -  Changed compound portable-object verification to check each map's proof
     policy before resolving its key or verifying its signature, avoiding work
     for maps that will be rejected.  Policy-rejected maps now appear in
@@ -208,7 +229,9 @@ To be released.
 [#1435]: https://github.com/fedify-dev/fedify/pull/1435
 [#1438]: https://github.com/fedify-dev/fedify/pull/1438
 [#1440]: https://github.com/fedify-dev/fedify/pull/1440
+[#1475]: https://github.com/fedify-dev/fedify/issues/1475
 [#1478]: https://github.com/fedify-dev/fedify/issues/1478
+[#1496]: https://github.com/fedify-dev/fedify/pull/1496
 [#1497]: https://github.com/fedify-dev/fedify/pull/1497
 
 ### @fedify/backfill
@@ -652,6 +675,11 @@ To be released.
 
 ### @fedify/testing
 
+ -  Added `maxAttempts` support to the mock `Context.sendActivity()`.  The mock
+    rejects invalid values and combinations with `immediate` with the same
+    errors as Fedify, and records the option in `getSentActivities()` and
+    `MockFederation.sentActivities`.  The mock `forwardActivity()` rejects
+    `maxAttempts` as Fedify does.  [[#1475], [#1496] by Hong Minhee\]
  -  Added outbound observer registration support to mock federations and
     dispatch IDs to recorded sends. Tests can inspect `dispatchId` through
     `context.getSentActivities()` and `federation.sentActivities` to assert

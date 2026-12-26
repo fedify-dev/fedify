@@ -143,6 +143,8 @@ import {
   type AttemptBudgetState,
   readAttemptBudget,
   readFanoutMaxAttempts,
+  validateForwardAttemptOptions,
+  validateSendAttemptOptions,
 } from "./attempt-limit.ts";
 import { isInAudience } from "./audience.ts";
 import {
@@ -6087,6 +6089,61 @@ interface ContextOptions<TContextData> {
 
 const FANOUT_THRESHOLD = 5;
 
+/** The options of `sendActivity()` that its snapshot reads explicitly. */
+const SEND_ACTIVITY_OPTION_KEYS = [
+  "dispatchId",
+  "preferSharedInbox",
+  "immediate",
+  "fanout",
+  "normalizeExistingProofs",
+  "excludeBaseUris",
+  "orderingKey",
+  "syncCollection",
+  "maxAttempts",
+] as const;
+
+/**
+ * Reads the options of a `sendActivity()` call once, when it is called, so
+ * that the send follows the values it validates even if the caller changes
+ * the options object while the send is in progress.  Each known option is read
+ * exactly once, including one given through a getter of a class or a proxy,
+ * and no other property is read.
+ *
+ * A failure to read an option, e.g., from a throwing getter, is returned
+ * instead of thrown, so that the send rejects with it as a validation failure,
+ * which its observers see.  The options read before it are kept, so that
+ * `dispatchId`, which is read first, is still validated first.
+ * @param options The options given to `sendActivity()`.
+ * @returns The options read, and the failure to read the rest, if any.
+ */
+function readSendActivityOptions(
+  options: SendActivityOptionsForCollection | null | undefined,
+): {
+  readonly options: SendActivityOptionsForCollection & {
+    readonly maxAttempts?: unknown;
+  };
+  readonly failure?: { readonly error: unknown };
+} {
+  const snapshot: Record<string, unknown> = {};
+  const read = snapshot as SendActivityOptionsForCollection & {
+    readonly maxAttempts?: unknown;
+  };
+  if (
+    options == null ||
+    (typeof options !== "object" && typeof options !== "function")
+  ) {
+    return { options: read };
+  }
+  try {
+    for (const key of SEND_ACTIVITY_OPTION_KEYS) {
+      snapshot[key] = (options as Record<string, unknown>)[key];
+    }
+  } catch (error) {
+    return { options: read, failure: { error } };
+  }
+  return { options: read };
+}
+
 /**
  * A portable actor whose gateway keys this server holds, as resolved through
  * the portable actor ID mapper.
@@ -6884,10 +6941,18 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     activity: Activity,
     options: SendActivityOptionsForCollection = {},
   ): Promise<void> {
+    const read = readSendActivityOptions(options);
+    options = read.options;
     return observeOutboundBroadcast(
       this,
       this.federation.outboundObservers,
       async (observation, provenance) => {
+        observation?.setPhase("validation");
+        if (read.failure != null) throw read.failure.error;
+        const maxAttempts = validateSendAttemptOptions(
+          options,
+          this.federation.outboxQueue != null,
+        );
         observation?.setPhase("signing");
         // Preserve the proof-covered representation before lazy accessors run.
         let activityJsonLd: unknown = undefined;
@@ -6949,7 +7014,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
                 sender,
                 recipients,
                 activity,
-                options,
+                { ...options, maxAttempts },
                 span,
                 observation,
                 provenance,
@@ -6980,7 +7045,10 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       | { username: string },
     recipients: Recipient | Recipient[] | "followers",
     activity: Activity,
-    options: SendActivityOptionsForCollection,
+    options: SendActivityOptionsForCollection & {
+      /** The validated attempt limit, or `undefined` for no limit. */
+      readonly maxAttempts?: number;
+    },
     span: Span,
     observation?: OutboundBroadcastObservation<TContextData>,
     provenance: OutboundProvenance = getOutboundProvenance(this),
@@ -7080,6 +7148,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       collectionSync,
       immediate: options.immediate,
       normalizeExistingProofs: options.normalizeExistingProofs,
+      maxAttempts: options.maxAttempts,
     };
     span.setAttribute("activitypub.inboxes", expandedRecipients.length);
     observation?.setPhase("transformation");
@@ -7320,6 +7389,9 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       collectionSync: opts.collectionSync,
       orderingKey: options.orderingKey,
       normalizeExistingProofs: proofCreated || options.normalizeExistingProofs,
+      ...(options.maxAttempts === undefined
+        ? {}
+        : { maxAttempts: options.maxAttempts }),
       traceContext: carrier,
     };
     if (!this.federation.manuallyStartQueue) {
@@ -8169,10 +8241,30 @@ function forwardActivity<TContextData>(
   recipients: Recipient | Recipient[] | "followers",
   options?: ForwardActivityOptions,
 ): Promise<boolean> {
+  // Read when it is called, as the observers may defer the validation; a
+  // failure to read it rejects as a validation failure:
+  let attemptOptions: { readonly maxAttempts?: unknown } | undefined;
+  let attemptOptionsFailure: { readonly error: unknown } | undefined;
+  try {
+    attemptOptions =
+      options == null
+        ? undefined
+        : {
+            maxAttempts: (options as { readonly maxAttempts?: unknown })
+              .maxAttempts,
+          };
+  } catch (error) {
+    attemptOptionsFailure = { error };
+  }
   return observeOutboundBroadcast(
     ctx,
     ctx.federation.outboundObservers,
     (observation, provenance) => {
+      // A synchronous throw still rejects, as the caller awaits this inside
+      // an async function:
+      observation?.setPhase("validation");
+      if (attemptOptionsFailure != null) throw attemptOptionsFailure.error;
+      validateForwardAttemptOptions(attemptOptions);
       observation?.setActivity({
         ...(ctx.activityId == null ? {} : { id: ctx.activityId }),
         type: ctx.activityType,
@@ -8630,10 +8722,20 @@ export class OutboxContextImpl<TContextData>
     activity: Activity,
     options: SendActivityOptionsForCollection = {},
   ): Promise<void> {
+    const read = readSendActivityOptions(options);
+    options = read.options;
     return observeOutboundBroadcast(
       this,
       this.federation.outboundObservers,
       (observation, provenance) => {
+        // A synchronous throw still rejects, as the caller awaits this inside
+        // an async function:
+        observation?.setPhase("validation");
+        if (read.failure != null) throw read.failure.error;
+        const maxAttempts = validateSendAttemptOptions(
+          options,
+          this.federation.outboxQueue != null,
+        );
         const tracer = this.tracerProvider.getTracer(
           metadata.name,
           metadata.version,
@@ -8677,7 +8779,7 @@ export class OutboxContextImpl<TContextData>
                 sender,
                 recipients,
                 activity,
-                options,
+                { ...options, maxAttempts },
                 span,
                 observation,
                 provenance,

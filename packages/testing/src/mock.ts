@@ -281,8 +281,68 @@ interface SentActivity {
   rawActivity?: unknown;
   /** Application-provided correlation identifier, if present. */
   dispatchId?: string;
+  /**
+   * The `maxAttempts` option of the send, if present.
+   *
+   * The mock does not check whether an outbox queue is configured, so this
+   * can be recorded with `queued: false` when the queue has not been started.
+   * The same call would need an outbox queue to succeed with Fedify.
+   * @since 2.5.0
+   */
+  maxAttempts?: number;
   /** The order in which the activity was sent (auto-incrementing counter). */
   sentOrder: number;
+}
+
+/**
+ * Validates the `dispatchId` option with the same rules and messages as
+ * Fedify.
+ * @returns The rejection, or `undefined` if the value is valid.
+ */
+function validateDispatchId(dispatchId: unknown): Error | undefined {
+  if (dispatchId !== undefined && typeof dispatchId !== "string") {
+    return new TypeError("dispatchId must be a string.");
+  }
+  if (
+    dispatchId !== undefined &&
+    (dispatchId.length > 1024 ||
+      new TextEncoder().encode(dispatchId).byteLength > 1024)
+  ) {
+    return new RangeError("dispatchId must not exceed 1,024 UTF-8 bytes.");
+  }
+  return undefined;
+}
+
+/**
+ * Validates the `maxAttempts` option of a `sendActivity()` call with the same
+ * rules, order, and messages as Fedify, except that the mock has no outbox
+ * queue to check.  Like Fedify, it reads `immediate` before `maxAttempts`,
+ * each once.
+ * @returns The limit, or `undefined` when the send does not limit retries.
+ */
+function validateMaxAttempts(options: unknown): number | undefined {
+  if (
+    options == null ||
+    (typeof options !== "object" && typeof options !== "function")
+  ) {
+    return undefined;
+  }
+  const immediate = (options as { readonly immediate?: unknown }).immediate;
+  const maxAttempts = (options as { readonly maxAttempts?: unknown })
+    .maxAttempts;
+  if (maxAttempts === undefined) return undefined;
+  if (typeof maxAttempts !== "number") {
+    throw new TypeError("maxAttempts must be a number.");
+  }
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
+    throw new RangeError("maxAttempts must be a positive safe integer.");
+  }
+  if (immediate !== undefined && immediate !== false) {
+    throw new TypeError(
+      "immediate must be false or omitted when maxAttempts is specified.",
+    );
+  }
+  return maxAttempts;
 }
 
 /**
@@ -316,6 +376,7 @@ interface TestContext<TContextData>
     activity: Activity;
     rawActivity?: unknown;
     dispatchId?: string;
+    maxAttempts?: number;
   }>;
   reset(): void;
 }
@@ -988,15 +1049,29 @@ class MockFederation<TContextData> implements Federation<TContextData> {
           recipients: any,
           options?: any,
         ) => {
+          // Each option is read once, and in the order Fedify reads it:
+          const dispatchId: unknown = options?.dispatchId;
+          const dispatchIdError = validateDispatchId(dispatchId);
+          if (dispatchIdError != null) throw dispatchIdError;
+          const maxAttempts = options?.maxAttempts;
+          if (maxAttempts !== undefined) {
+            throw new TypeError(
+              "maxAttempts is not supported by forwardActivity().",
+            );
+          }
           const hasProof = hasProofLike(rawActivity);
           const hasLds = hasSignatureLike(rawActivity);
           if (options?.skipIfUnsigned && !hasProof && !hasLds) {
             return;
           }
-          await baseContext.sendActivity(forwarder, recipients, activity, {
-            ...options,
-            rawActivity,
-          });
+          // Only the options the mock records are passed on:
+          const forwardOptions: any = { dispatchId, rawActivity };
+          await baseContext.sendActivity(
+            forwarder,
+            recipients,
+            activity,
+            forwardOptions,
+          );
           deliveryState.delivered = true;
         },
       });
@@ -1229,6 +1304,7 @@ class MockContext<TContextData> implements Context<TContextData> {
     activity: Activity;
     rawActivity?: unknown;
     dispatchId?: string;
+    maxAttempts?: number;
   }> = [];
 
   constructor(options: {
@@ -1758,18 +1834,15 @@ class MockContext<TContextData> implements Context<TContextData> {
     activity: Activity,
     options?: any,
   ): Promise<void> {
-    const dispatchId: unknown = options?.dispatchId;
-    if (dispatchId !== undefined && typeof dispatchId !== "string") {
-      return Promise.reject(new TypeError("dispatchId must be a string."));
-    }
-    if (
-      dispatchId !== undefined &&
-      (dispatchId.length > 1024 ||
-        new TextEncoder().encode(dispatchId).byteLength > 1024)
-    ) {
-      return Promise.reject(
-        new RangeError("dispatchId must not exceed 1,024 UTF-8 bytes."),
-      );
+    const rawDispatchId: unknown = options?.dispatchId;
+    const dispatchIdError = validateDispatchId(rawDispatchId);
+    if (dispatchIdError != null) return Promise.reject(dispatchIdError);
+    const dispatchId = rawDispatchId as string | undefined;
+    let maxAttempts: number | undefined;
+    try {
+      maxAttempts = validateMaxAttempts(options);
+    } catch (error) {
+      return Promise.reject(error);
     }
     this.sentActivities.push({
       sender,
@@ -1777,6 +1850,7 @@ class MockContext<TContextData> implements Context<TContextData> {
       activity,
       rawActivity: options?.rawActivity,
       ...(dispatchId === undefined ? {} : { dispatchId }),
+      ...(maxAttempts === undefined ? {} : { maxAttempts }),
     });
 
     // If this is a MockFederation, also record it there
@@ -1788,6 +1862,7 @@ class MockContext<TContextData> implements Context<TContextData> {
         activity,
         rawActivity: options?.rawActivity,
         ...(dispatchId === undefined ? {} : { dispatchId }),
+        ...(maxAttempts === undefined ? {} : { maxAttempts }),
         sentOrder: ++this.federation.sentCounter,
       });
     }
@@ -1816,6 +1891,7 @@ class MockContext<TContextData> implements Context<TContextData> {
     activity: Activity;
     rawActivity?: unknown;
     dispatchId?: string;
+    maxAttempts?: number;
   }> {
     return [...this.sentActivities];
   }
