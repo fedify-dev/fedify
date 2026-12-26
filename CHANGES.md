@@ -144,6 +144,26 @@ To be released.
     publish container terms such as Mastodon's `attributionDomains`
     verifiable.  [[#1234], [#1353]]
 
+ -  Changed the log message for a URL that the authenticated document loader or
+    an outgoing delivery rejects because its host is, or resolves to, a
+    non-public IP address.  It now includes the address and its source, e.g.,
+    `(address: 192.168.1.20, source: dns)`, and the log record also has
+    `hostname`, `address`, `source`, and `reason` properties.  Log filters that
+    compare the whole message template need to be updated.
+    [[#1478], [#1497] by Hong Minhee\]
+
+ -  Changed the built-in key cache to preserve `NonPublicAccessError`, so that
+    `InboxListenerSetters.onUnverifiedActivity()` receives its `hostname`,
+    `address`, and `source` for repeated deliveries as well, not only when the
+    key is actually fetched.  [[#1478], [#1497] by Hong Minhee\]
+
+     -  The `http_signatures.key_fetch_error` telemetry attribute is now
+        `NonPublicAccessError` instead of `UrlError` for these failures.
+        Queries and alerts that match the old value need to be updated.
+     -  Entries written by older versions can still be read, and older versions
+        sharing the same key–value store read the new entries the same way as
+        they did before.
+
  -  Fixed `FedifySpanExporter.forceFlush()` and `shutdown()` returning before
     pending trace writes finish.  Added a `waitUntil` exporter option to keep
     serverless invocations alive for each export attempt; use it with
@@ -158,26 +178,6 @@ To be released.
     background queue worker, which makes it possible to correlate a failure
     log with the specific activity it belongs to.
     [[#1030], [#1205] by Yujin Jung\]
-
- -  When the authenticated document loader or an outgoing delivery rejects a URL
-    because its host is, or resolves to, a non-public IP address, the log
-    message now includes the address and its source, e.g.,
-    `(address: 192.168.1.20, source: dns)`.  The log record also has
-    `hostname`, `address`, `source`, and `reason` properties.  Log filters that
-    compare the whole message template need to be updated.
-    [[#1478], [#1497] by Hong Minhee\]
-
- -  The built-in key cache now preserves `NonPublicAccessError`, so that
-    `InboxListenerSetters.onUnverifiedActivity()` receives its `hostname`,
-    `address`, and `source` for repeated deliveries as well, not only when
-    the key is actually fetched.  [[#1478], [#1497] by Hong Minhee\]
-
-     -  The `http_signatures.key_fetch_error` telemetry attribute is now
-        `NonPublicAccessError` instead of `UrlError` for these failures.
-        Queries and alerts that match the old value need to be updated.
-     -  Entries written by older versions can still be read, and older versions
-        sharing the same key–value store read the new entries the same way as
-        they did before.
 
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
