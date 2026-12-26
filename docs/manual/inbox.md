@@ -323,6 +323,44 @@ cause as a `DOMException`.  Entries written by older Fedify versions and
 unknown error classes remain generic `Error` instances with their original
 name and message.
 
+Since Fedify 2.5.0, if the key could not be fetched because a host is, or
+resolves to, a non-public IP address, the error is a `NonPublicAccessError`,
+a subclass of `UrlError`.  Its `hostname`, `address`, and `source` properties
+tell which address was rejected.  The rejected host is not necessarily the host
+of the key, as redirects and JSON-LD contexts are checked too.  You can use it
+to find hosts that your resolver maps to a non-public IP address:
+
+~~~~ typescript twoslash
+import { type Federation } from "@fedify/fedify";
+const federation = null as unknown as Federation<void>;
+// ---cut-before---
+import { NonPublicAccessError } from "@fedify/vocab-runtime";
+
+federation
+  .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+  .onUnverifiedActivity((ctx, activity, reason) => {
+    if (
+      reason.type === "keyFetchError" &&
+      "error" in reason.result &&
+      reason.result.error instanceof NonPublicAccessError &&
+      reason.result.error.source === "dns"
+    ) {
+      const { hostname, address } = reason.result.error;
+      console.warn(`${hostname} resolves to a non-public IP address: ${address}`);
+    }
+  });
+~~~~
+
+The built-in key cache preserves these properties as well.  The `instanceof`
+check requires that your application and Fedify use the same copy of
+`@fedify/vocab-runtime`.  If a key was looked up through several gateways, the
+error can be an `AggregateError` instead, and the cache does not preserve its
+members.
+
+> [!WARNING]
+> The address can reveal the layout of your internal network.  Do not include
+> it in the response.
+
 If the callback returns a `Response`, Fedify uses it as-is.  If it returns
 nothing (`void`), Fedify falls back to the default `401 Unauthorized`
 response.

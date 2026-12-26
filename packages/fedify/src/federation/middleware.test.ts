@@ -17,7 +17,12 @@ import {
   Offer,
   Person,
 } from "@fedify/vocab";
-import { FetchError, getDocumentLoader, UrlError } from "@fedify/vocab-runtime";
+import {
+  FetchError,
+  getDocumentLoader,
+  NonPublicAccessError,
+  UrlError,
+} from "@fedify/vocab-runtime";
 import type { LookupWebFingerOptions } from "@fedify/webfinger";
 import {
   configure,
@@ -3831,11 +3836,12 @@ test("Federation.setInboxListeners()", async (t) => {
 
     function createFederationWithLoader(
       documentLoader: typeof mockDocumentLoader,
+      contextLoader: typeof mockDocumentLoader = mockDocumentLoader,
     ) {
       const federation = createFederation<void>({
         kv: new MemoryKvStore(),
         documentLoaderFactory: () => documentLoader,
-        contextLoaderFactory: () => mockDocumentLoader,
+        contextLoaderFactory: () => contextLoader,
       });
       const verified: vocab.Create[] = [];
       federation.setActorDispatcher("/users/{identifier}", () => {
@@ -3972,6 +3978,83 @@ test("Federation.setInboxListeners()", async (t) => {
         410,
       );
     });
+
+    for (const rejected of ["key", "context"] as const) {
+      await t.step(
+        `preserves NonPublicAccessError of a ${rejected} across retries`,
+        async () => {
+          const keyId = new URL("https://key.example/key");
+          const contextUrl = "https://context.example/v1";
+          const url = rejected === "key" ? keyId.href : contextUrl;
+          const failure = new NonPublicAccessError(
+            "Invalid or private address: 192.168.1.20",
+            {
+              hostname: new URL(url).hostname,
+              address: "192.168.1.20",
+              source: "dns",
+            },
+          );
+          const requested: string[] = [];
+          const loader = async (requestedUrl: string) => {
+            if (requestedUrl !== keyId.href && requestedUrl !== contextUrl) {
+              return await mockDocumentLoader(requestedUrl);
+            }
+            requested.push(requestedUrl);
+            if (requestedUrl === url) throw failure;
+            return {
+              contextUrl: null,
+              documentUrl: requestedUrl,
+              document: { "@context": contextUrl, id: keyId.href },
+            };
+          };
+          const { federation, verified, inboxListeners } =
+            createFederationWithLoader(loader, loader);
+          const request = await createInboxRequest(
+            new vocab.Create({
+              id: new URL("https://key.example/activities/rejected"),
+              actor: new URL("https://key.example/actors/alice"),
+            }),
+            { privateKey: rsaPrivateKey3, keyId },
+          );
+          const errors: unknown[] = [];
+          for (const handler of [undefined, "first", "second"] as const) {
+            // The first request is answered without a callback, and
+            // the others with one that returns nothing:
+            if (handler === "first") {
+              inboxListeners.onUnverifiedActivity((_ctx, _activity, reason) => {
+                assert(reason.type === "keyFetchError");
+                assert("error" in reason.result);
+                errors.push(reason.result.error);
+              });
+            }
+            const response = await federation.fetch(
+              request.clone() as Request,
+              { contextData: undefined },
+            );
+            assertEquals(response.status, 401);
+            assertEquals(
+              await response.text(),
+              "Failed to verify the request signature.",
+            );
+          }
+          assertEquals(errors.length, 2);
+          for (const error of errors) {
+            assertInstanceOf(error, NonPublicAccessError);
+            assertEquals(error.name, "NonPublicAccessError");
+            assertEquals(error.message, failure.message);
+            assertEquals(error.reason, "disallowed");
+            assertEquals(error.hostname, failure.hostname);
+            assertEquals(error.address, failure.address);
+            assertEquals(error.source, failure.source);
+          }
+          assertEquals(
+            requested,
+            rejected === "key" ? [keyId.href] : [keyId.href, contextUrl],
+          );
+          assertEquals(verified, []);
+        },
+      );
+    }
 
     await t.step("falls back to 401 when handler returns void", async () => {
       const missingKeyId = new URL(

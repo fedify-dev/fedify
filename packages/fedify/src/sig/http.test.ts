@@ -11,10 +11,12 @@ import {
   exportSpki,
   FetchError,
   getDocumentLoader,
+  NonPublicAccessError,
   UrlError,
 } from "@fedify/vocab-runtime";
 import {
   openDirectFetch,
+  openPublicFetch,
   type PublicFetchSession,
 } from "@fedify/vocab-runtime/internal";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
@@ -58,6 +60,7 @@ import {
 } from "./http.ts";
 import { KvKeyCache } from "../federation/keycache.ts";
 import { MemoryKvStore } from "../federation/kv.ts";
+import { createAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import {
   exportJwk,
   type FetchErrorMetadataCache,
@@ -770,6 +773,85 @@ test("verifyRequestDetailed() records verification duration metric", async (t) =
   );
 });
 
+test("verifyRequestDetailed() reports the host whose address was rejected", async (t) => {
+  // The rejected host need not be the one that serves the key:
+  const keyId = new URL("https://key.example/key");
+  const contextUrl = "https://context.example/v1";
+  const redirectUrl = "https://redirect.example/key";
+  const lookup = (hostname: string) =>
+    Promise.resolve([
+      {
+        address: hostname === "key.example" ? "8.8.8.8" : "10.0.0.1",
+        family: 4,
+      },
+    ]);
+  const openHop = async (url: string) => {
+    await (await openPublicFetch(url, { lookup })).close();
+    return await openDirectFetch(url);
+  };
+  for (const [name, hostname] of [
+    ["context", "context.example"],
+    ["redirect", "redirect.example"],
+  ] as const) {
+    await t.step(name, async () => {
+      fetchMock.mockGlobal().catch(500);
+      fetchMock.get(
+        keyId.href,
+        name === "context"
+          ? {
+              body: { "@context": contextUrl, id: keyId.href },
+              headers: { "Content-Type": "application/activity+json" },
+            }
+          : Response.redirect(redirectUrl, 302),
+      );
+      try {
+        const loader = createAuthenticatedDocumentLoader(
+          {
+            keyId: new URL("https://example.com/key2"),
+            privateKey: rsaPrivateKey2,
+          },
+          {},
+          { openHop },
+        );
+        const kv = new MemoryKvStore();
+        for (const cached of [false, true]) {
+          const request = await signRequest(
+            new Request("https://example.com/inbox", {
+              method: "POST",
+              body: "Test activity",
+            }),
+            rsaPrivateKey2,
+            keyId,
+          );
+          const result = await verifyRequestDetailed(request, {
+            documentLoader: loader,
+            contextLoader: (url, options) =>
+              url === contextUrl
+                ? loader(url, options)
+                : mockDocumentLoader(url),
+            keyCache: new KvKeyCache(kv, ["pk"]),
+          });
+          assertFalse(result.verified);
+          assert(result.reason.type === "keyFetchError");
+          assert("error" in result.reason.result);
+          const { error } = result.reason.result;
+          assert(error instanceof NonPublicAccessError, String(error));
+          assertEquals(error.hostname, hostname);
+          assertEquals(error.address, "10.0.0.1");
+          assertEquals(error.source, "dns");
+          assertEquals(
+            fetchMock.callHistory.calls(keyId.href).length,
+            1,
+            cached ? "Cached failure was refetched" : "",
+          );
+        }
+      } finally {
+        fetchMock.hardReset();
+      }
+    });
+  }
+});
+
 test("verifyRequestDetailed() preserves cached key fetch errors", async (t) => {
   const keyId = new URL("https://unreachable.example/actors/alice#main-key");
   const timeout = new FetchError(
@@ -784,6 +866,11 @@ test("verifyRequestDetailed() preserves cached key fetch errors", async (t) => {
       cause: new TypeError("No usable IP addresses"),
     }),
     new UrlError("Private IP address is not allowed"),
+    new NonPublicAccessError("Invalid or private address: 10.0.0.1", {
+      hostname: "unreachable.example",
+      address: "10.0.0.1",
+      source: "dns",
+    }),
   ];
 
   for (const failure of failures) {
@@ -827,6 +914,13 @@ test("verifyRequestDetailed() preserves cached key fetch errors", async (t) => {
         } else {
           assert(error instanceof UrlError);
           assertEquals(error.reason, failure.reason);
+          assertEquals(error.constructor, failure.constructor);
+          if (failure instanceof NonPublicAccessError) {
+            assert(error instanceof NonPublicAccessError);
+            assertEquals(error.hostname, failure.hostname);
+            assertEquals(error.address, failure.address);
+            assertEquals(error.source, failure.source);
+          }
           if (failure.cause instanceof Error) {
             assert(error.cause instanceof Error);
             assertEquals(error.cause.name, failure.cause.name);
