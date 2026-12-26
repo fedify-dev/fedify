@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from "node:assert";
 import { test } from "node:test";
 import {
   arePortableUrisEqual,
+  assertPublicAddress,
   canonicalizePortableUri,
   createBoundedLookup,
   expandIPv6Address,
@@ -14,6 +15,7 @@ import {
   isGatewayUrl,
   isValidPublicIPv4Address,
   isValidPublicIPv6Address,
+  NonPublicAccessError,
   parseGatewayUrl,
   parseIri,
   parseJsonLdId,
@@ -1301,6 +1303,58 @@ test("UrlError reason is independent of its cause", () => {
   const dnsError = new UrlError("Lookup failed", { reason: "dns", cause });
   strictEqual(dnsError.reason, "dns");
   strictEqual(dnsError.cause, cause);
+});
+
+test("NonPublicAccessError keeps the rejected address and source", async () => {
+  await rejects(
+    () => validatePublicUrl("https://127.0.0.1"),
+    (error) =>
+      error instanceof NonPublicAccessError &&
+      error.name === "UrlError" &&
+      error.reason === "disallowed" &&
+      error.address === "127.0.0.1" &&
+      error.source === "ip-literal",
+  );
+  await rejects(
+    () => validatePublicUrl("https://[::1]"),
+    (error) =>
+      error instanceof NonPublicAccessError &&
+      error.address === "::1" &&
+      error.source === "ip-literal",
+  );
+  throws(
+    () => validateLookupAddresses([{ address: "10.0.0.1", family: 4 }]),
+    (error) =>
+      error instanceof NonPublicAccessError &&
+      error.reason === "disallowed" &&
+      error.address === "10.0.0.1" &&
+      error.source === "dns",
+  );
+  throws(
+    () =>
+      validateLookupAddresses([
+        { address: "8.8.8.8", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ]),
+    (error) =>
+      error instanceof NonPublicAccessError &&
+      error.address === "127.0.0.1",
+  );
+  throws(
+    () => assertPublicAddress({ address: "192.168.0.1", family: 4 }),
+    (error) =>
+      error instanceof NonPublicAccessError &&
+      error.address === "192.168.0.1" &&
+      error.source === "dns",
+  );
+  // DNS lookup failures are still plain UrlError instances:
+  throws(
+    () => validateLookupAddresses([]),
+    (error) =>
+      error instanceof UrlError &&
+      !(error instanceof NonPublicAccessError) &&
+      error.reason === "dns",
+  );
 });
 
 test("validatePublicUrl() classifies disallowed URLs", async () => {
