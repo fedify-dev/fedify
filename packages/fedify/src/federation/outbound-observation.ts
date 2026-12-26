@@ -616,21 +616,37 @@ export class OutboundWorkerObservation<TContextData> {
   }
 
   abandon(
+    reason: Exclude<WorkerAbandonment["reason"], "continuation-failed">,
+    inboxUrls: readonly string[],
+    preparationFailures?: WorkerPreparationDiagnostic,
+  ): void;
+  abandon(
+    reason: "continuation-failed",
+    inboxUrls: readonly string[],
+    preparationFailures: WorkerPreparationDiagnostic | undefined,
+    error: unknown,
+  ): void;
+  abandon(
     reason: WorkerAbandonment["reason"],
     inboxUrls: readonly string[],
     preparationFailures?: WorkerPreparationDiagnostic,
+    error?: unknown,
   ): void {
+    const common = {
+      type: "abandoned" as const,
+      inboxUrls: Object.freeze([...inboxUrls]),
+      ...(preparationFailures == null || preparationFailures.length === 0
+        ? {}
+        : {
+            preparationFailures: Object.freeze([...preparationFailures]),
+          }),
+    };
     this.#actions?.push(
-      Object.freeze({
-        type: "abandoned",
-        reason,
-        inboxUrls: Object.freeze([...inboxUrls]),
-        ...(preparationFailures == null || preparationFailures.length === 0
-          ? {}
-          : {
-              preparationFailures: Object.freeze([...preparationFailures]),
-            }),
-      }),
+      Object.freeze(
+        reason === "continuation-failed"
+          ? { ...common, reason, error }
+          : { ...common, reason },
+      ),
     );
   }
 
