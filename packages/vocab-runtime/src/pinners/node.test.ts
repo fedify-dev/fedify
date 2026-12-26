@@ -69,6 +69,84 @@ function isNoValidatedAddress(error: unknown): boolean {
   );
 }
 
+type Lookup = (
+  hostname: string,
+  options: { all?: boolean; family?: number | string },
+  callback: (
+    error: Error | null,
+    address: string | ResolvedAddress[],
+    family?: number,
+  ) => void,
+) => void;
+
+/**
+ * Creates a Node.js pinner whose undici agent the test can also inspect,
+ * by injecting an `Agent` class that captures the `lookup` passed to
+ * `connect`.
+ */
+function createPinnerWithLookup(options: ConnectionPinnerOptions): {
+  pinner: ConnectionPinner;
+  lookup: Lookup;
+} {
+  let lookup: Lookup | undefined;
+  class Agent {
+    constructor(agentOptions: Undici.Agent.Options) {
+      lookup = (agentOptions.connect as { lookup: Lookup }).lookup;
+    }
+    dispatch(): never {
+      throw new Error("The injected agent cannot dispatch requests.");
+    }
+  }
+  const pinner = createNodePinner({
+    ...options,
+    undici: { Agent } as unknown as Pick<typeof Undici, "Agent">,
+  });
+  ok(lookup != null);
+  return { pinner, lookup };
+}
+
+test("createNodePinner() calls the agent lookup callback asynchronously", async () => {
+  const { pinner, lookup } = createPinnerWithLookup(allowAll);
+
+  // dns.lookup() never invokes its callback synchronously, and undici
+  // attaches its socket error handlers after lookup() returns; a synchronous
+  // failure is emitted as an unhandled socket error instead:
+  let returned = false;
+  let synchronous: boolean | undefined;
+  await new Promise<void>((resolve) => {
+    lookup("no-grant.invalid", {}, (error) => {
+      synchronous = !returned;
+      ok(error instanceof UrlError);
+      resolve();
+    });
+    returned = true;
+  });
+  strictEqual(synchronous, false);
+
+  // Registers a grant by using it; the request itself is expected to fail
+  // because the injected agent cannot dispatch it:
+  const url = new URL("http://pinned-host.invalid:1/");
+  const grant = issuePinGrant(url, [ipv4("127.0.0.1")]);
+  try {
+    await pinner.fetch(grant, new Request(url));
+  } catch {
+    // Expected: the injected agent cannot dispatch requests.
+  }
+
+  returned = false;
+  synchronous = undefined;
+  await new Promise<void>((resolve) => {
+    lookup("pinned-host.invalid", { all: true }, (error, addresses) => {
+      synchronous = !returned;
+      strictEqual(error, null);
+      deepStrictEqual(addresses, [ipv4("127.0.0.1")]);
+      resolve();
+    });
+    returned = true;
+  });
+  strictEqual(synchronous, false);
+});
+
 /** Responds without keeping the connection alive. */
 function respondAndClose(_: IncomingMessage, res: ServerResponse): void {
   res.setHeader("Connection", "close");
