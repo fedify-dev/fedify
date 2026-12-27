@@ -200,6 +200,13 @@ To be released.
     log with the specific activity it belongs to.
     [[#1030], [#1205] by Yujin Jung\]
 
+ -  Fixed the `activitypub.outbox.activity` metric not recording `abandoned`
+    when an outbox worker without an outbox queue gave up on a failed
+    delivery to a single inbox.  Such a delivery was already reported as
+    abandoned with the `"queue-unavailable"` reason, and deliveries to
+    the gateways of a portable actor already recorded the metric; the
+    failure is now also logged.  [[#1496] by Hong Minhee\]
+
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
 [FEP-f799]: https://w3id.org/fep/f799

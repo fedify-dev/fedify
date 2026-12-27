@@ -2438,6 +2438,16 @@ export class FederationImpl<TContextData>
               [message.inbox],
               preparationFailures,
             );
+            logger.error(
+              "Failed to send activity {activityId} to {inbox}, and no " +
+                "outbox queue is configured to retry it; giving up:\n{error}",
+              { ...logData, error },
+            );
+            recordOutboxActivity(
+              this.meterProvider,
+              "abandoned",
+              message.activityType,
+            );
           }
         } else {
           tracker.abandon(

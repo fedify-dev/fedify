@@ -1342,6 +1342,41 @@ test("limited sends settle once the inbox accepts the activity", async (t) => {
   fetchMock.hardReset();
 });
 
+test("outbox workers without an outbox queue record giving up", async (t) => {
+  for (const budget of [2, null]) {
+    for (const gateway of [false, true]) {
+      await t.step(
+        `${budget == null ? "unlimited" : "limited"}${gateway ? " gateway" : ""}`,
+        async () => {
+          const requests = mockInboxes({
+            [INBOX]: 503,
+            [GATEWAYS[0]]: 503,
+            [GATEWAYS[1]]: 503,
+          });
+          const [meterProvider, recorder] = createTestMeterProvider();
+          const { federation, reports } = await setup({
+            noOutboxQueue: true,
+            meterProvider,
+          });
+          const overrides = gateway ? gatewayFields() : {};
+          await federation.processQueuedTask(
+            undefined,
+            budget == null
+              ? createMessage(overrides)
+              : limited(budget, overrides),
+          );
+          ok(requests.length > 0);
+          deepStrictEqual(outboxActivityResults(recorder), ["abandoned"]);
+          deepStrictEqual(lastActions(reports), [
+            "abandoned:queue-unavailable",
+          ]);
+        },
+      );
+    }
+  }
+  fetchMock.hardReset();
+});
+
 test("limited fanout messages pass their limit on", async (t) => {
   const keys = [
     {
