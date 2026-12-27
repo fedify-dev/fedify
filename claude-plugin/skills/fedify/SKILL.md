@@ -455,6 +455,10 @@ in development or tests.
 | *@fedify/amqp*      | no        | yes            |
 | *@fedify/cfworkers* | yes       | yes            |
 
+*@fedify/postgres* accepts Postgres.js `^3.4.7 || ^4.1.0`; install *postgres*
+explicitly alongside it.  Version 4 has extra requirements in CommonJS and Deno
+applications: see [*Postgres.js versions*][Postgres.js versions].
+
 Do not choose *@fedify/denokv* for new projects: it is deprecated since
 Fedify 2.5.0 and will be removed in Fedify 3.0.0.  It remains supported for
 existing Deno applications throughout the 2.x series.
@@ -604,6 +608,7 @@ index too.  Keep the original TTL columns and calendar semantics.
 
 See <https://fedify.dev/manual/kv.md> and <https://fedify.dev/manual/mq.md>.
 
+[Postgres.js versions]: https://fedify.dev/manual/kv.md#postgres-js-versions
 [atomic support matrix]: https://fedify.dev/manual/kv.md#current-support
 [PostgreSQL atomic scope]: https://fedify.dev/manual/kv#postgresql-atomic-operations
 [expiry expression index]: https://fedify.dev/manual/kv.md#postgresql-expiry-index

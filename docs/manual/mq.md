@@ -121,31 +121,34 @@ const federation = createFederation<void>({
 ### [`PostgresMessageQueue`]
 
 To use [`PostgresMessageQueue`], you need to install the *@fedify/postgres*
-package first:
+package and the *postgres* ([Postgres.js]) driver first:
 
 ::: code-group
 
 ~~~~ bash [npm]
-npm add @fedify/postgres
+npm add @fedify/postgres postgres
 ~~~~
 
 ~~~~ bash [pnpm]
-pnpm add @fedify/postgres
+pnpm add @fedify/postgres postgres
 ~~~~
 
 ~~~~ bash [Yarn]
-yarn add @fedify/postgres
+yarn add @fedify/postgres postgres
 ~~~~
 
 ~~~~ bash [Bun]
-bun add @fedify/postgres
+bun add @fedify/postgres postgres
 ~~~~
 
 ~~~~ bash [Deno]
-deno add jsr:@fedify/postgres
+deno add jsr:@fedify/postgres npm:postgres@^3.4.7
 ~~~~
 
 :::
+
+See [*Postgres.js versions*](./kv.md#postgres-js-versions) for the supported
+versions and their requirements.
 
 [`PostgresMessageQueue`] is a message queue implementation that uses
 a PostgreSQL database as the message queue backend.  Under the hood,
@@ -316,6 +319,7 @@ ordering keys, also build the live-lease index.  If either concurrent build
 fails, use the changelog's index verification query before rerunning it.
 
 [`PostgresMessageQueue`]: https://jsr.io/@fedify/postgres/doc/mq/~/PostgresMessageQueue
+[Postgres.js]: https://github.com/porsager/postgres
 [`LISTEN`]: https://www.postgresql.org/docs/current/sql-listen.html
 [`NOTIFY`]: https://www.postgresql.org/docs/current/sql-notify.html
 
@@ -868,7 +872,7 @@ bun add @fedify/postgres postgres
 ~~~~
 
 ~~~~ bash [Deno]
-deno add jsr:@fedify/postgres npm:postgres
+deno add jsr:@fedify/postgres npm:postgres@^3.4.7
 ~~~~
 
 :::

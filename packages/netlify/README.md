@@ -99,12 +99,17 @@ same CAS-capable ordering storage.  Install `@fedify/postgres`,
 `@netlify/database`, and `postgres` in addition to the base dependencies:
 
 ~~~~ sh
-npm  add     @fedify/postgres @netlify/database postgres          # npm
-pnpm add     @fedify/postgres @netlify/database postgres          # pnpm
-yarn add     @fedify/postgres @netlify/database postgres          # Yarn
-bun  add     @fedify/postgres @netlify/database postgres          # Bun
-deno add jsr:@fedify/postgres npm:@netlify/database npm:postgres  # Deno
+npm  add     @fedify/postgres @netlify/database postgres                 # npm
+pnpm add     @fedify/postgres @netlify/database postgres                 # pnpm
+yarn add     @fedify/postgres @netlify/database postgres                 # Yarn
+bun  add     @fedify/postgres @netlify/database postgres                 # Bun
+deno add jsr:@fedify/postgres npm:@netlify/database npm:postgres@^3.4.7  # Deno
 ~~~~
+
+With pnpm, the installation can warn that `waddler`, a dependency of
+`@netlify/database`, expects Postgres.js 3 as an optional peer dependency.  You
+can ignore the warning, because `@netlify/database` does not use that
+integration.
 
 Then replace the `kv` declaration from the main example:
 

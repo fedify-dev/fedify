@@ -54,12 +54,18 @@ Installation
 ------------
 
 ~~~~ sh
-npm  add     @fedify/postgres  # npm
-pnpm add     @fedify/postgres  # pnpm
-yarn add     @fedify/postgres  # Yarn
-bun  add     @fedify/postgres  # Bun
-deno add jsr:@fedify/postgres  # Deno
+npm  add     @fedify/postgres postgres             # npm
+pnpm add     @fedify/postgres postgres             # pnpm
+yarn add     @fedify/postgres postgres             # Yarn
+bun  add     @fedify/postgres postgres             # Bun
+deno add jsr:@fedify/postgres npm:postgres@^3.4.7  # Deno
 ~~~~
+
+The supported Postgres.js range is `^3.4.7 || ^4.1.0`.  See
+[*Postgres.js versions*][Postgres.js versions] for how to stay on version 3 and
+for the requirements of version 4 in CommonJS and Deno applications.
+
+[Postgres.js versions]: https://fedify.dev/manual/kv#postgres-js-versions
 
 
 Atomic key–value operations

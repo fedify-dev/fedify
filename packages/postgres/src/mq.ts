@@ -6,7 +6,7 @@ import type {
 } from "@fedify/fedify";
 import { getLogger } from "@logtape/logtape";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { JSONValue, Parameter, Sql } from "postgres";
+import type { Parameter, Sql } from "postgres";
 import postgres from "postgres";
 import { driverSerializesJson } from "./utils.ts";
 
@@ -1096,7 +1096,8 @@ export class PostgresMessageQueue implements MessageQueue {
   }
 
   #json(value: unknown): Parameter {
-    if (this.#driverSerializesJson) return this.#sql.json(value as JSONValue);
+    if (this.#driverSerializesJson)
+      return this.#sql.json(value as postgres.JSONValue);
     return this.#sql.json(JSON.stringify(value));
   }
 }
