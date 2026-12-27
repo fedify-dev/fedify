@@ -205,7 +205,7 @@ To be released.
     delivery to a single inbox.  Such a delivery was already reported as
     abandoned with the `"queue-unavailable"` reason, and deliveries to
     the gateways of a portable actor already recorded the metric; the
-    failure is now also logged.  [[#1496] by Hong Minhee\]
+    failure is now also logged.  [[#1475], [#1496] by Hong Minhee\]
 
 [atomic operations guide]: https://fedify.dev/manual/kv#atomic-operations-across-keys
 [FEP-7aa9]: https://w3id.org/fep/7aa9
