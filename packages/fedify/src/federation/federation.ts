@@ -1316,7 +1316,12 @@ export interface FederationOptions<TContextData> {
   /**
    * The retry policy for sending activities to recipients' inboxes.
    * By default, this uses an exponential backoff strategy with a maximum of
-   * 10 attempts and a maximum delay of 12 hours.
+   * 10 retries and a maximum delay of 12 hours.
+   *
+   * A send can lower this limit with the `maxAttempts` option of
+   * `Context.sendActivity()`.  On message queues with native retries, this
+   * policy applies only to the retries Fedify schedules itself, such as those
+   * of such a send.
    * @since 0.12.0
    */
   outboxRetryPolicy?: RetryPolicy;
@@ -1334,7 +1339,7 @@ export interface FederationOptions<TContextData> {
 
   /**
    * The retry policy for processing incoming activities.  By default, this
-   * uses an exponential backoff strategy with a maximum of 10 attempts and a
+   * uses an exponential backoff strategy with a maximum of 10 retries and a
    * maximum delay of 12 hours.
    * @since 0.12.0
    */
@@ -1342,7 +1347,7 @@ export interface FederationOptions<TContextData> {
 
   /**
    * The retry policy for processing custom background tasks.  By default,
-   * this uses an exponential backoff strategy with a maximum of 10 attempts
+   * this uses an exponential backoff strategy with a maximum of 10 retries
    * and a maximum delay of 12 hours.  A per-task retry policy
    * ({@link TaskDefinitionOptions.retryPolicy}) overrides this.
    * @since 2.4.0

@@ -39,8 +39,8 @@ export interface CreateExponentialBackoffPolicyOptions {
   readonly maxDelay?: Temporal.DurationLike;
 
   /**
-   * The maximum number of attempts before giving up.
-   * Defaults to 10.
+   * The maximum number of retries before giving up, not counting the first
+   * attempt.  Defaults to 10, which allows 11 attempts in all.
    */
   readonly maxAttempts?: number;
 
@@ -61,7 +61,7 @@ export interface CreateExponentialBackoffPolicyOptions {
  * Creates an exponential backoff retry policy.  The delay between retries
  * starts at the `initialDelay` and is multiplied by the `factor` for each
  * subsequent retry, up to the `maxDelay`.  The policy will give up after
- * `maxAttempts` attempts.  The actual delay is randomized to avoid
+ * `maxAttempts` retries.  The actual delay is randomized to avoid
  * synchronization (jitter).
  * @param options The options for the policy.
  * @returns The retry policy.

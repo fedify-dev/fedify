@@ -65,17 +65,26 @@ export type InboxActivityResult =
  *     fanout worker, not at the fanout-task enqueue itself.  Retry
  *     re-enqueues are recorded as `retried`, not `queued`.
  *  -  `retried`: Fedify scheduled a retry after a delivery failure.
- *  -  `abandoned`: Fedify gave up on the recipient.  Recorded both
- *     when the outbox retry policy returns `null` after exhausted
- *     attempts and when the remote responded with a permanent-failure
- *     status code (`permanentFailureStatusCodes`, by default `404` or
- *     `410`); the per-recipient permanent-failure detail still lives
- *     on `activitypub.delivery.permanent_failure`.
+ *  -  `abandoned`: Fedify gave up on the recipient.  Recorded, for
+ *     example, when the outbox retry policy returns `null` after exhausted
+ *     attempts, when a send that limits its retries with `maxAttempts`
+ *     used every allowed round, failed before it could submit the next
+ *     round to the queue, or carried a limit that is not valid, and
+ *     when the remote responded with a permanent-failure status code
+ *     (`permanentFailureStatusCodes`, by default `404` or `410`); the
+ *     per-recipient permanent-failure detail still lives on
+ *     `activitypub.delivery.permanent_failure`.
  *
  * The per-recipient `sent`/`failed` view lives on
  * `activitypub.delivery.sent` and `activitypub.delivery.permanent_failure`
- * and is not duplicated here.  Native-retry backends will not record
- * `retried` or `abandoned`.
+ * and is not duplicated here.  On backends with native retries, a failure
+ * whose retries are left to the backend records neither `retried` nor
+ * `abandoned`.  Fedify still records `retried` when it schedules a retry
+ * itself there, for example after a `Retry-After` response, and `abandoned`
+ * for the outcomes it handles itself, such as permanent failures, expired
+ * circuit-breaker holds, the exhaustion of the retries it schedules, and
+ * the deliveries it gives up on for sends that limit their retries with
+ * `maxAttempts`.
  * @since 2.3.0
  */
 export type OutboxActivityResult = "queued" | "retried" | "abandoned";

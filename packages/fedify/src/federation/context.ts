@@ -1937,11 +1937,14 @@ export interface SendActivityOptions {
    *
    * When omitted, no ordering is guaranteed (maximum parallelism).
    *
-   * A delivery that Fedify retries itself is enqueued again, so it takes a new
-   * position in the queue: a later activity with the same key can be delivered
-   * before the retried one.  This applies to every delivery on message queues
-   * without native retries, and to sends limited by
-   * {@link SendActivityAttemptOptions.maxAttempts} on every message queue.
+   * A delivery that Fedify retries or holds itself is enqueued again, so it
+   * takes a new position in the queue: a later activity with the same key can
+   * be delivered before it.  This applies to every retry on message queues
+   * without native retries, and, on every message queue, to retries after
+   * a `Retry-After` header on a 429 or 503 response, deliveries held for an
+   * open circuit, retries of a delivery to a portable actor that leave out
+   * a gateway that failed permanently, and retries of sends limited by
+   * {@link SendActivityAttemptOptions.maxAttempts}.
    *
    * @since 2.0.0
    */

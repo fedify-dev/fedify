@@ -92,9 +92,15 @@ export interface MessageQueueDepth {
 export interface MessageQueue {
   /**
    * Whether the message queue backend provides native retry mechanisms.
-   * When `true`, Fedify will skip its own retry logic and rely on the backend
-   * to handle retries. When `false` or omitted, Fedify will handle retries
-   * using its own retry policies.
+   * When `true`, Fedify will skip its own retry logic for ordinary failures
+   * and rely on the backend to handle retries. When `false` or omitted,
+   * Fedify will handle retries using its own retry policies.
+   *
+   * Even when `true`, Fedify schedules some outgoing retries itself, such as
+   * those after a `Retry-After` header on a 429 or 503 response and those of
+   * a send that limits its retries with the `maxAttempts` option of
+   * `Context.sendActivity()`, since the backend's redelivery would not respect
+   * that limit.
    *
    * @default `false`
    * @since 1.7.0

@@ -494,6 +494,33 @@ for (const sent of context.getSentActivities()) {
 }
 ~~~~
 
+A record also keeps the `maxAttempts` option of a send that
+[limits its retries](./send.md#limiting-automatic-retries-for-a-send).  The
+mock rejects an invalid limit, or one combined with `immediate: true`, as
+Fedify does, and `forwardActivity()` rejects the option.  It does not check
+for an outbox queue, so a record can have `queued: false` together with
+a `maxAttempts` value, even though the same call needs an outbox queue in
+production:
+
+~~~~ typescript twoslash
+import type { Create, Recipient } from "@fedify/vocab";
+declare const recipient: Recipient;
+declare const activity: Create;
+// ---cut-before---
+import { createFederation } from "@fedify/testing";
+
+const federation = createFederation();
+const context = federation.createContext(
+  new URL("https://example.com/"),
+  undefined
+);
+
+await context.sendActivity({ identifier: "alice" }, recipient, activity, {
+  maxAttempts: 1,
+});
+console.log(federation.sentActivities[0].maxAttempts);  // 1
+~~~~
+
 ### Simulating queue processing
 
 You can test queue-based activity processing by starting the mock queue:

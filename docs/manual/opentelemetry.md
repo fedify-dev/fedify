@@ -489,8 +489,19 @@ Fedify records the following OpenTelemetry metrics:
     [`activitypub.delivery.sent`](#instrumented-metrics) (with the
     `activitypub.delivery.success` attribute) and
     [`activitypub.delivery.permanent_failure`](#instrumented-metrics);
-    they are not duplicated on this counter.  Native-retrial backends
-    do not record `retried` or `abandoned`.
+    they are not duplicated on this counter.  On backends with native
+    retries, a failure whose retries are left to the backend records neither
+    `retried` nor `abandoned`.  Fedify still records `retried` when it
+    schedules a retry itself there, for example after a
+    [`Retry-After`] response, and `abandoned` for the outcomes it
+    handles itself, such as permanent failures, expired circuit-breaker
+    holds, the exhaustion of the retries it schedules, and deliveries of
+    sends that
+    [limit their retries](./send.md#limiting-automatic-retries-for-a-send)
+    that it gives up on, whether their rounds ran out, the next round failed
+    before it reached the queue, or the queued limit was not valid.  When
+    the queue rejects the next round, Fedify records neither, since the
+    queue may still have accepted it.
 
 `activitypub.fanout.recipients`
 :   `activitypub.activity.type` is recorded whenever known.  The
@@ -1020,6 +1031,7 @@ dashboard and alert authors.  The [runnable monitoring example]
 contains a Docker Compose stack with Prometheus, Grafana, OpenTelemetry
 Collector, provisioned alert rules, and a starter dashboard.
 
+[`Retry-After`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Retry-After
 [URI Template]: https://datatracker.ietf.org/doc/html/rfc6570
 [runnable monitoring example]: https://github.com/fedify-dev/fedify/tree/main/examples/monitoring
 

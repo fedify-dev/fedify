@@ -590,6 +590,14 @@ export type OutboundWorkerAction =
  * establish HTTP success or backend acknowledgment. Actions retain local route
  * decisions and actual enqueue settlement, separately from attempt outcomes.
  * A native rethrow does not establish a scheduled continuation or future replay.
+ *
+ * For a send that limits its retries with `maxAttempts`, a failure after
+ * a delivery round was used is contained rather than left to the queue, so
+ * the worker can still report `completed`; its actions show whether the next
+ * round was scheduled or the delivery was abandoned.  A failure that occurs
+ * only after the worker's own processing, such as in its instrumentation, can
+ * be reported as `failed` even though Fedify does not return the message to
+ * the queue for redelivery.
  * @since 2.5.0
  */
 export type OutboundWorkerReport = OutboundSourceMetadata & {

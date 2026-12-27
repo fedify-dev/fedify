@@ -88,8 +88,11 @@ console.log(sent[0].activity);
 Both `context.getSentActivities()` and `federation.sentActivities` retain the
 optional `dispatchId` supplied to `sendActivity()`. Reusing a dispatch ID
 records another send, so tests can check correlation across application-managed
-retries. Mock federations also accept `setOutboundObservers()` registration,
-but mock sends do not invoke those callbacks.
+retries.  They also retain the `maxAttempts` option, which the mock validates as
+Fedify does; since the mock does not check for an outbox queue, a record can
+have both `queued: false` and a `maxAttempts` value. Mock federations also
+accept `setOutboundObservers()` registration, but mock sends do not invoke
+those callbacks.
 
 ### Helper functions
 

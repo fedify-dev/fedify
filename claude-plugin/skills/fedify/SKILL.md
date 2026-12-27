@@ -242,6 +242,14 @@ the same `queue` provided to `createFederation()` or `.build()`.  Without
 a queue the call blocks until every recipient responds and failed
 deliveries have no retry.
 
+To lower the automatic retry limit for one send, pass `maxAttempts`, which
+counts delivery rounds per inbox including the first, so `{ maxAttempts: 1 }`
+tries once.  It requires an outbox queue, cannot be combined with
+`immediate: true`, and is rejected by `forwardActivity()`.  Watch for
+`abandoned` actions with the reason `"attempt-limit-reached"` in
+`setOutboundObservers({ onWorker })` to see a limited delivery give up.  See
+<https://fedify.dev/manual/send.md#limiting-automatic-retries-for-a-send>.
+
 > [!CAUTION]
 > Do not derive an activity's `id` from `(actor, object)`.  The same
 > actor can send the same activity shape to the same object more than
