@@ -486,9 +486,11 @@ destination inbox, including the first one.  A round is one run of the outbox
 worker for that inbox.  It can try several senders, such as the gateways of
 a [portable actor](#delivering-to-portable-actors), and each try can take
 several HTTP requests, for example to negotiate a signature.  A round counts
-once Fedify starts sending in it or fails to prepare the delivery, so
+once Fedify starts sending in it or fails to prepare the request, so
 `maxAttempts: 1` can end without any HTTP request.  Holding a delivery for an
-[open circuit](./circuit-breaker.md) before sending counts no round.
+[open circuit](./circuit-breaker.md) before sending counts no round, and
+neither does a failure to import the sender's keys: it is left to the queue,
+as for a send without a limit.
 
 The limit only lowers the `outboxRetryPolicy`; it never adds retries that the
 policy would not make.  Note that the `maxAttempts` option of

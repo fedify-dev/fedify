@@ -1994,8 +1994,9 @@ export type SendActivityAttemptOptions =
        * round after a retryable failure.
        *
        * A round counts once Fedify starts sending to the destination, or fails
-       * while preparing to send.  Waiting for an open circuit before sending
-       * does not count.  One round can try several gateways of an FEP-ef61
+       * while preparing the request.  Waiting for an open circuit before
+       * sending does not count, nor does a failure to import the sender's keys,
+       * which is left to the queue as for a send without a limit.  One round can try several gateways of an FEP-ef61
        * portable inbox, and can make several HTTP requests while negotiating
        * the signature format.
        *
