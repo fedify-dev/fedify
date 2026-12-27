@@ -1432,11 +1432,17 @@ disables the protection for every URL.
 > [!WARNING]
 > The address can reveal the layout of your internal network.  If people outside
 > your team can read your logs, or you forward them to an external service,
-> redact the address first.  It appears in the log message, in the `address`
-> property, and in the message of the attached `error`, so dropping only one of
-> them is not enough.
+> redact the address first.  Do not rely on removing individual fields.  The
+> address appears in the log message, the `address` property, and the attached
+> `error`, including its message and stack.  Other log records about the same
+> failure can include that error too.  If `source` is `ip-literal`, the URL and
+> the hostname also contain the address.  If your sink writes formatted text,
+> including JSON Lines, you can redact the whole output with LogTape's
+> [`redactByPattern()`].  If it sends structured records, redact the address
+> everywhere in them.
 
 [`validatePublicUrl()`]: https://jsr.io/@fedify/vocab-runtime/doc/~/validatePublicUrl
+[`redactByPattern()`]: https://logtape.org/manual/redaction#pattern-based-redaction
 
 ### Secret and key management
 
