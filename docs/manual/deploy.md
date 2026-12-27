@@ -1429,6 +1429,13 @@ change the DNS configuration it uses so that it gets the server's public
 address.  Do not set `allowPrivateAddress: true` to work around this, since it
 disables the protection for every URL.
 
+> [!WARNING]
+> The address can reveal the layout of your internal network.  If people outside
+> your team can read your logs, or you forward them to an external service,
+> redact the address first.  It appears in the log message, in the `address`
+> property, and in the message of the attached `error`, so dropping only one of
+> them is not enough.
+
 [`validatePublicUrl()`]: https://jsr.io/@fedify/vocab-runtime/doc/~/validatePublicUrl
 
 ### Secret and key management

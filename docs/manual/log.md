@@ -250,7 +250,7 @@ this category with the `"debug"` level.
 When a URL is rejected because its host is, or resolves to, a non-public IP
 address, the log message includes that address.  See
 [*Public hostnames that resolve to private addresses*](./deploy.md#public-hostnames-that-resolve-to-private-addresses)
-for what to do about it.
+for what to do about it, and for what to redact if you share your logs.
 
 ### `["fedify", "sig", "http"]`
 
