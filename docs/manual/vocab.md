@@ -599,10 +599,24 @@ and the activities passed to the `onOutboxError` callback.  So
 `create.getObject()` in an inbox listener verifies portable objects even
 without options.
 
-A [clone](#immutability) does not inherit the default, though.  Without
-a verifier, the clone's accessors no longer verify embedded portable objects,
-and refuse to dereference portable references.  So pass `verifyPortableObject`
-to `clone()` if you need it:
+Use [`deepClone()`](#deep-copies) when you need to dereference nested portable
+objects through a copy.  Each copied object keeps its own default verifier
+and loaders, so you can resolve properties without hydrating the source's
+nested objects.
+
+~~~~ typescript twoslash
+import type { Create } from "@fedify/vocab";
+declare const create: Create;
+// ---cut-before---
+const copy = create.deepClone({ summary: "A copy" });
+const object = await copy.getObject();
+if (object != null) await object.getAttribution();
+~~~~
+
+A [shallow copy](#immutability) made with `clone()` does not inherit the
+source's default verifier.  Without a verifier, its accessors do not verify
+embedded portable objects and refuse to dereference portable references.
+When a shallow copy is enough, pass `verifyPortableObject` explicitly:
 
 ~~~~ typescript twoslash
 import type { Context } from "@fedify/fedify";
@@ -621,10 +635,8 @@ Cloning an object that has a default verifier without
 the `verifyPortableObject` option logs a warning in the
 [`["fedify", "vocab", "portable"]`](./log.md#fedify-vocab-portable) category.
 Pass `verifyPortableObject: undefined` to drop the default deliberately
-without the warning.  Either way, nested objects that the clone shares with
-the source keep their own defaults.  To get a separate copy instead, serialize
-the object and re-parse it with `fromJsonLd()`, passing the verifier again,
-as the [*Immutability* section](#immutability) shows.
+without the warning.  Nested objects that the shallow copy shares with
+the source keep their own defaults.
 
 #### Compatible identifiers
 

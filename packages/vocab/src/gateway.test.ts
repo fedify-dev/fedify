@@ -17,7 +17,7 @@ import {
 } from "@fedify/vocab-runtime";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects } from "node:assert/strict";
+import { deepStrictEqual, match, ok, rejects } from "node:assert/strict";
 import { lookupObject, traverseCollection } from "./lookup.ts";
 import { assertInstanceOf } from "./utils.ts";
 import {
@@ -2450,6 +2450,8 @@ test("clone() warns when it drops the default portable object verifier", async (
     // Omitting the option drops the verifier with exactly one warning, even
     // through the subclass chain (Create -> Activity -> Object):
     const dropped = activity.clone();
+    deepStrictEqual(records[0]?.level, "warning");
+    match(String(records[0]?.rawMessage), /Use deepClone\(\)/);
     deepStrictEqual(takeWarnings(), [
       {
         typeName: "Create",
@@ -2529,6 +2531,37 @@ test("clone() warns when it drops the default portable object verifier", async (
     deepStrictEqual(takeWarnings(), []);
     assertInstanceOf(await warnedClone.getObject(options), Note);
     deepStrictEqual(given2.calls.length, 1);
+
+    // A deep copy keeps each node's default without logging the warning.
+    const rootVerifier = createRecordingVerifier();
+    const childVerifier = createRecordingVerifier();
+    const child = new Note(
+      { replyTarget: new URL(compatibleNoteId) },
+      { ...options, verifyPortableObject: childVerifier },
+    );
+    const source = new Create(
+      {
+        id: activity.id!,
+        object: child,
+        target: new URL(compatibleNoteId),
+      },
+      { ...options, verifyPortableObject: rootVerifier },
+    );
+    const deep = source.deepClone();
+    deepStrictEqual(takeWarnings(), []);
+    assertInstanceOf(await deep.getTarget(), Note);
+    deepStrictEqual(
+      [rootVerifier.calls.length, childVerifier.calls.length],
+      [1, 0],
+    );
+    const copiedChild = await deep.getObject();
+    assertInstanceOf(copiedChild, Note);
+    ok(copiedChild !== child);
+    assertInstanceOf(await copiedChild.getReplyTarget(), Note);
+    deepStrictEqual(
+      [rootVerifier.calls.length, childVerifier.calls.length],
+      [1, 1],
+    );
   } finally {
     await reset();
   }

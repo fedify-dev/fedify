@@ -3240,9 +3240,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Object.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -4959,10 +4960,11 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -29577,9 +29579,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Emoji.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -30264,9 +30267,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link ChatMessage.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -33055,9 +33059,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Activity.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -39340,9 +39345,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link EmojiReact.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -40069,9 +40075,10 @@ name?: string | LanguageString | null;value?: string | LanguageString | null;}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link PropertyValue.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -40165,10 +40172,11 @@ name?: string | LanguageString | null;value?: string | LanguageString | null;}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -41373,9 +41381,10 @@ unit?: string | null;numericalValue?: Decimal | null;}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Measure.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -41469,10 +41478,11 @@ unit?: string | null;numericalValue?: Decimal | null;}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -42579,9 +42589,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link AnnounceAuthorization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -44677,9 +44688,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link AnnounceRequest.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -45455,9 +45467,10 @@ canFeature?: InteractionRule | null;canLike?: InteractionRule | null;canReply?: 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link InteractionPolicy.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -45593,10 +45606,11 @@ canFeature?: InteractionRule | null;canLike?: InteractionRule | null;canReply?: 
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -47779,9 +47793,10 @@ manualApprovals?: (URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link InteractionRule.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -47971,10 +47986,11 @@ manualApprovals?: (URL)[];}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -49074,9 +49090,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link LikeAuthorization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -51171,9 +51188,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link LikeRequest.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -51827,9 +51845,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link ReplyAuthorization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -53924,9 +53943,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link ReplyRequest.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -54580,9 +54600,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link QuoteAuthorization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -56676,9 +56697,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link QuoteRequest.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -57568,9 +57590,10 @@ urls?: ((URL | Link))[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Translation.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -57822,10 +57845,11 @@ urls?: ((URL | Link))[];}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -60834,9 +60858,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link FeatureAuthorization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -62925,9 +62950,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link FeatureRequest.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -63794,9 +63820,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Collection.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -73706,9 +73733,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link OrderedCollection.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -75182,9 +75210,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link FeaturedCollection.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -76420,9 +76449,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link FeaturedItem.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -78649,9 +78679,10 @@ endpoints?: (URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link DidService.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -78779,10 +78810,11 @@ endpoints?: (URL)[];}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -79583,9 +79615,10 @@ endpoints?: (URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Export.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -80218,9 +80251,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link DeliverySuspension.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -82360,9 +82394,10 @@ cryptosuite?: \\"eddsa-jcs-2022\\" | null;verificationMethod?: Multikey | URL | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link DataIntegrityProof.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -82503,10 +82538,11 @@ cryptosuite?: \\"eddsa-jcs-2022\\" | null;verificationMethod?: Multikey | URL | 
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -84793,9 +84829,10 @@ owner?: Application | Group | Organization | Person | Service | URL | null;publi
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link CryptographicKey.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -84895,10 +84932,11 @@ owner?: Application | Group | Organization | Person | Service | URL | null;publi
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -86776,9 +86814,10 @@ controller?: Application | Group | Organization | Person | Service | URL | null;
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Multikey.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -86878,10 +86917,11 @@ controller?: Application | Group | Organization | Person | Service | URL | null;
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -88699,9 +88739,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Agreement.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -90082,9 +90123,10 @@ satisfies?: URL | null;resourceQuantity?: Measure | null;}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Commitment.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -90178,10 +90220,11 @@ satisfies?: URL | null;resourceQuantity?: Measure | null;}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -91480,9 +91523,10 @@ action?: string | null;resourceConformsTo?: URL | null;resourceQuantity?: Measur
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Intent.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -91618,10 +91662,11 @@ action?: string | null;resourceConformsTo?: URL | null;resourceQuantity?: Measur
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -93644,9 +93689,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Proposal.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -95410,9 +95456,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Accept.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -96040,9 +96087,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Add.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -96665,9 +96713,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Announce.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -98063,9 +98112,10 @@ services?: (DidService | URL)[];followedMessage?: string | null;cat?: boolean | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Application.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -113645,9 +113695,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link IntransitiveActivity.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -114282,9 +114333,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Arrive.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -114944,9 +114996,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Article.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -117376,9 +117429,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Document.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -118791,9 +118845,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Audio.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -119435,9 +119490,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Ignore.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -120065,9 +120121,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Block.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -120732,9 +120789,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link CollectionPage.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -123537,9 +123595,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Create.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -124161,9 +124220,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Delete.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -124783,9 +124843,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Dislike.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -125582,9 +125643,10 @@ proxyUrl?: URL | null;oauthAuthorizationEndpoint?: URL | null;oauthTokenEndpoint
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Endpoints.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -125748,10 +125810,11 @@ proxyUrl?: URL | null;oauthAuthorizationEndpoint?: URL | null;oauthTokenEndpoint
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -128147,9 +128210,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Event.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -128792,9 +128856,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Flag.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -129418,9 +129483,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Follow.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -130816,9 +130882,10 @@ services?: (DidService | URL)[];followedMessage?: string | null;cat?: boolean | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Group.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -146774,9 +146841,10 @@ names?: ((string | LanguageString))[];language?: Intl.Locale | null;height?: num
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Link.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -147135,10 +147203,11 @@ names?: ((string | LanguageString))[];language?: Intl.Locale | null;height?: num
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -150693,9 +150762,10 @@ names?: ((string | LanguageString))[];language?: Intl.Locale | null;height?: num
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Hashtag.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -151286,9 +151356,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Image.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -151931,9 +152002,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Offer.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -152559,9 +152631,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Invite.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -153183,9 +153256,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Join.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -153807,9 +153881,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Leave.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -154431,9 +154506,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Like.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -155053,9 +155129,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Listen.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -155654,9 +155731,10 @@ names?: ((string | LanguageString))[];language?: Intl.Locale | null;height?: num
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Mention.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -156256,9 +156334,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Move.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -156920,9 +156999,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Note.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -159371,9 +159451,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link OrderedCollectionPage.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -161847,9 +161928,10 @@ services?: (DidService | URL)[];followedMessage?: string | null;cat?: boolean | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Organization.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -177420,9 +177502,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Page.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -178838,9 +178921,10 @@ services?: (DidService | URL)[];followedMessage?: string | null;cat?: boolean | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Person.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -194498,9 +194582,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Place.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -196707,9 +196792,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Profile.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -198249,9 +198335,10 @@ instruments?: (Object | URL)[];exclusiveOptions?: (Object | URL)[];inclusiveOpti
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Question.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -202490,9 +202577,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Read.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -203114,9 +203202,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Reject.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -203889,9 +203978,10 @@ relationships?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Relationship.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -207073,9 +207163,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Remove.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -208471,9 +208562,10 @@ services?: (DidService | URL)[];followedMessage?: string | null;cat?: boolean | 
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Service.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -224205,9 +224297,10 @@ contents?: ((string | LanguageString))[];mediaType?: string | null;}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Source.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -224349,10 +224442,11 @@ contents?: ((string | LanguageString))[];mediaType?: string | null;}
     ) {
       getLogger([\\"fedify\\", \\"vocab\\", \\"portable\\"]).warn(
         \\"Cloning {typeName} {objectId} drops its default portable object \\" +
-          \\"verifier, since clone() does not inherit it.  Pass \\" +
-          \\"the verifyPortableObject option to clone() to keep verifying \\" +
-          \\"portable objects, or verifyPortableObject: undefined to drop \\" +
-          \\"the verifier deliberately without this warning.\\",
+          \\"verifier, since clone() does not inherit it.  Use deepClone() \\" +
+          \\"to preserve defaults when dereferencing portable objects \\" +
+          \\"from a copy.  For a shallow copy, pass verifyPortableObject \\" +
+          \\"to clone(), or pass verifyPortableObject: undefined to clone() \\" +
+          \\"to drop the verifier deliberately without this warning.\\",
         { typeName: this.constructor.name, objectId: this.id?.href ?? \\"(no id)\\" },
       );
     }
@@ -225439,9 +225533,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link TentativeAccept.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -226063,9 +226158,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link TentativeReject.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -226758,9 +226854,10 @@ formerTypes?: ($EntityType)[];deleted?: Temporal.Instant | null;}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Tombstone.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -228008,9 +228105,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Travel.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -228637,9 +228735,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Undo.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -229264,9 +229363,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Update.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -229880,9 +229980,10 @@ proofs?: (DataIntegrityProof | URL)[];interactionPolicy?: InteractionPolicy | nu
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link Video.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
@@ -230523,9 +230624,10 @@ instruments?: (Object | URL)[];}
    * instance was constructed, parsed, or fetched by an accessor, nor its
    * \`documentLoader\` or \`contextLoader\`.  Without a verifier, the clone's
    * accessors no longer verify embedded portable objects, and refuse to
-   * dereference portable references.  To keep verifying them, pass
-   * \`verifyPortableObject\` in \`options\`, or serialize this instance and
-   * re-parse it with \`fromJsonLd()\` and the verifier.  A verifier is only
+   * dereference portable references.  Use {@link View.deepClone}
+   * to preserve each copied object's defaults when dereferencing nested
+   * portable objects.  For a shallow copy, pass \`verifyPortableObject\`
+   * in \`options\` to set the clone's default verifier.  A verifier is only
    * a policy for dereferencing; passing one does not verify the clone itself.
    *
    * Cloning an instance that has a default verifier without passing
