@@ -359,7 +359,7 @@ run = "node scripts/test_npm_pack.mjs"
 [tasks."test:declarations:pack"]
 description = "Check npm declarations in isolated TypeScript consumers"
 run = """
-mise run prepare-each fedify vocab-runtime vocab vocab-tools webfinger
+mise run prepare-each fedify testing vocab-runtime vocab vocab-tools webfinger
 node scripts/test_declarations_pack.mjs
 """
 
