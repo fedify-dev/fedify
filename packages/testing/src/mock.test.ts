@@ -3403,6 +3403,65 @@ test("sendActivity reads immediate before maxAttempts as Fedify does", async () 
   strictEqual(federation.sentActivities.length, 0);
 });
 
+test("sendActivity reads every known option before maxAttempts as Fedify does", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const options = {
+    maxAttempts: 1,
+    // Fedify reads this before the limit, so it sees the changed limit:
+    get orderingKey(): string {
+      this.maxAttempts = 0;
+      return "key";
+    },
+  };
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      options as never,
+    ),
+    { name: "RangeError" },
+  );
+  strictEqual(federation.sentActivities.length, 0);
+});
+
+test("sendActivity reports an invalid dispatchId before a failed read", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const unreadable = (dispatchId: unknown) => ({
+    dispatchId,
+    get orderingKey(): string {
+      throw new SyntaxError("unreadable");
+    },
+  });
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      unreadable(1) as never,
+    ),
+    { name: "TypeError", message: "dispatchId must be a string." },
+  );
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      unreadable(undefined) as never,
+    ),
+    { name: "SyntaxError", message: "unreadable" },
+  );
+  strictEqual(federation.sentActivities.length, 0);
+});
+
 test("postOutboxActivity forwardActivity validates dispatchId first", async () => {
   const mockFederation = createFederation<{ test: string }>({
     contextData: { test: "data" },

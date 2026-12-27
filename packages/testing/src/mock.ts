@@ -314,10 +314,51 @@ function validateDispatchId(dispatchId: unknown): Error | undefined {
 }
 
 /**
+ * The options of `Context.sendActivity()` in the order Fedify reads them.
+ */
+const SEND_ACTIVITY_OPTION_KEYS = [
+  "dispatchId",
+  "preferSharedInbox",
+  "immediate",
+  "fanout",
+  "normalizeExistingProofs",
+  "excludeBaseUris",
+  "orderingKey",
+  "syncCollection",
+  "maxAttempts",
+] as const;
+
+/**
+ * Reads each known option of a `sendActivity()` call once, in the order
+ * Fedify reads them, so that a getter that changes another option has the
+ * same effect as in Fedify.
+ * @returns The values read, and the error of a read that threw, if any.
+ */
+function readSendActivityOptions(options: unknown): {
+  readonly options: Readonly<Record<string, unknown>>;
+  readonly failure?: { readonly error: unknown };
+} {
+  const snapshot: Record<string, unknown> = {};
+  if (
+    options == null ||
+    (typeof options !== "object" && typeof options !== "function")
+  ) {
+    return { options: snapshot };
+  }
+  try {
+    for (const key of SEND_ACTIVITY_OPTION_KEYS) {
+      snapshot[key] = (options as Record<string, unknown>)[key];
+    }
+  } catch (error) {
+    return { options: snapshot, failure: { error } };
+  }
+  return { options: snapshot };
+}
+
+/**
  * Validates the `maxAttempts` option of a `sendActivity()` call with the same
  * rules, order, and messages as Fedify, except that the mock has no outbox
- * queue to check.  Like Fedify, it reads `immediate` before `maxAttempts`,
- * each once.
+ * queue to check.  It takes the values that `readSendActivityOptions()` read.
  * @returns The limit, or `undefined` when the send does not limit retries.
  */
 function validateMaxAttempts(options: unknown): number | undefined {
@@ -1842,13 +1883,17 @@ class MockContext<TContextData> implements Context<TContextData> {
     activity: Activity,
     options?: any,
   ): Promise<void> {
-    const rawDispatchId: unknown = options?.dispatchId;
+    // As in Fedify, an invalid dispatchId is reported before a read that
+    // threw:
+    const read = readSendActivityOptions(options);
+    const rawDispatchId = read.options.dispatchId;
     const dispatchIdError = validateDispatchId(rawDispatchId);
     if (dispatchIdError != null) return Promise.reject(dispatchIdError);
+    if (read.failure != null) return Promise.reject(read.failure.error);
     const dispatchId = rawDispatchId as string | undefined;
     let maxAttempts: number | undefined;
     try {
-      maxAttempts = validateMaxAttempts(options);
+      maxAttempts = validateMaxAttempts(read.options);
     } catch (error) {
       return Promise.reject(error);
     }
