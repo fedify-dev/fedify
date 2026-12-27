@@ -9,7 +9,8 @@ export interface RetryContext {
   readonly elapsedTime: Temporal.Duration;
 
   /**
-   * The number of attempts so far.
+   * The number of attempts so far, not counting the first one: it is `0`
+   * after the first attempt fails.
    */
   readonly attempts: number;
 }
