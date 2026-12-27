@@ -3237,6 +3237,61 @@ test("postOutboxActivity forwardActivity reads maxAttempts once", async () => {
   );
 });
 
+test("postOutboxActivity forwardActivity reads maxAttempts before dispatchId", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  const reads: string[] = [];
+  let rejection: unknown;
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      // Fedify sees the limit before this getter removes it:
+      const options: Record<string, unknown> = { maxAttempts: 1 };
+      Object.defineProperty(options, "dispatchId", {
+        get() {
+          reads.push("dispatchId");
+          delete options.maxAttempts;
+          return undefined;
+        },
+      });
+      const maxAttempts = options.maxAttempts;
+      Object.defineProperty(options, "maxAttempts", {
+        configurable: true,
+        get() {
+          reads.push("maxAttempts");
+          return maxAttempts;
+        },
+      });
+      try {
+        await ctx.forwardActivity(
+          { identifier: ctx.identifier },
+          new Person({ id: new URL("https://example.com/users/bob") }),
+          options as never,
+        );
+      } catch (error) {
+        rejection = error;
+      }
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  deepStrictEqual(reads, ["maxAttempts", "dispatchId"]);
+  ok(rejection instanceof TypeError);
+  strictEqual(mockFederation.sentActivities.length, 0);
+});
+
 test("postOutboxActivity forwardActivity reads an inherited skipIfUnsigned", async () => {
   const mockFederation = createFederation<{ test: string }>({
     contextData: { test: "data" },

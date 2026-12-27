@@ -1049,11 +1049,19 @@ class MockFederation<TContextData> implements Federation<TContextData> {
           recipients: any,
           options?: any,
         ) => {
-          // Each option is read once, and in the order Fedify reads it:
+          // Each option is read once, and in the order Fedify reads it;
+          // as in Fedify, an invalid dispatchId is reported first:
+          let maxAttempts: unknown;
+          let maxAttemptsFailure: { readonly error: unknown } | undefined;
+          try {
+            maxAttempts = options?.maxAttempts;
+          } catch (error) {
+            maxAttemptsFailure = { error };
+          }
           const dispatchId: unknown = options?.dispatchId;
           const dispatchIdError = validateDispatchId(dispatchId);
           if (dispatchIdError != null) throw dispatchIdError;
-          const maxAttempts = options?.maxAttempts;
+          if (maxAttemptsFailure != null) throw maxAttemptsFailure.error;
           if (maxAttempts !== undefined) {
             throw new TypeError(
               "maxAttempts is not supported by forwardActivity().",
