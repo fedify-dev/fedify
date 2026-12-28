@@ -853,6 +853,73 @@ test("a delivery that fails before signing does not take the policy diagnosis", 
   });
 });
 
+test("a delivery to a disallowed destination does not take the policy diagnosis", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    // A private address, which destination validation rejects, and a public
+    // address literal, which passes it without a DNS lookup:
+    const disallowed = "https://10.0.0.1/inbox";
+    const inbox = "https://8.8.8.8/inbox";
+    // Only counted, as a pinned connection, which a public destination gets
+    // on some runtimes, calls fetch() without a Request for mockInbox() to
+    // record:
+    const calls = { disallowed: 0, inbox: 0 };
+    fetchMock.post(disallowed, () => {
+      calls.disallowed++;
+      return new Response(null, { status: 202 });
+    });
+    fetchMock.post(inbox, () => {
+      calls.inbox++;
+      return new Response(null, { status: 202 });
+    });
+    const messages: Message[] = [];
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      queue: {
+        enqueue(message) {
+          messages.push(message as Message);
+          return Promise.resolve();
+        },
+        listen: () => Promise.resolve(),
+      },
+      manuallyStartQueue: true,
+      signaturePolicy: {
+        httpMessageSignatures: { sign: false },
+        httpSignatures: { sign: { prefer: [rsa(4096)] } },
+      },
+    });
+    await sendToInboxes(
+      federation,
+      [keys.rsa2048],
+      "https://example.com/activities/disallowed-first",
+      [disallowed, inbox],
+      false,
+    );
+    const queued = messages.splice(0);
+    const first = queued.find(
+      (m) => m.type === "outbox" && m.inbox === disallowed,
+    );
+    const second = queued.find((m) => m.type === "outbox" && m.inbox === inbox);
+    ok(first != null && second != null);
+    const [, records] = await captureLogs(async () => {
+      // The first delivery fails at destination validation, before it plans
+      // the HTTP signing:
+      await federation.processQueuedTask(undefined, first).catch(() => {});
+      strictEqual(calls.disallowed, 0);
+      // The delivery of the same activity that gets to the signing is
+      // still diagnosed:
+      await federation.processQueuedTask(undefined, second);
+    });
+    deepStrictEqual(calls, { disallowed: 0, inbox: 1 });
+    const warnings = getPolicyWarnings(records);
+    strictEqual(
+      warnings.filter((r) => r.properties.inbox === disallowed).length,
+      0,
+    );
+    strictEqual(warnings.filter((r) => r.properties.inbox === inbox).length, 1);
+  });
+});
+
 test("createSigningPolicyDiagnosisClaim() diagnoses other policies and keys afresh", async () => {
   const keys = await generatePolicyTestKeys();
   const claim = createSigningPolicyDiagnosisClaim(2);
