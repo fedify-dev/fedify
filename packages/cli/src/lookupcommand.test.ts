@@ -44,6 +44,16 @@ async function runLookup(
   args: string[],
   nodePreload?: string,
   logFile?: string,
+  options: {
+    /** Global options, which precede the command name. */
+    readonly globalArgs?: readonly string[];
+    /** The content of the configuration file.  No configuration by default. */
+    readonly config?: string;
+    /** Environment variables to set, or to unset if `undefined`. */
+    readonly env?: Record<string, string | undefined>;
+    /** How long to leave stderr unread, in milliseconds. */
+    readonly stderrDelay?: number;
+  } = {},
 ) {
   // These diagnostic fixtures serve contexts and collection pages on localhost.
   args = ["--allow-private-address", ...args];
@@ -55,6 +65,7 @@ async function runLookup(
       XDG_CACHE_HOME: cache,
       LOCALAPPDATA: cache,
     };
+    Object.assign(env, options.env);
     if (denoDir != null) env.DENO_DIR = denoDir;
     if (logFile == null) delete env.FEDIFY_LOG_FILE;
     else env.FEDIFY_LOG_FILE = logFile;
@@ -74,6 +85,19 @@ async function runLookup(
       await writeFile(preload, nodePreload);
       nodeArgs.unshift("--require", preload);
     }
+    const globalArgs = [...(options.globalArgs ?? [])];
+    const bun = "Bun" in globalThis;
+    if (options.config == null) {
+      if (!bun) globalArgs.push("--ignore-config");
+    } else {
+      const config = join(cache, "config.toml");
+      await writeFile(config, options.config);
+      if (bun) env.FEDIFY_TEST_CONFIG = config;
+      else globalArgs.push("--config", config);
+      // Do not read the configuration of whoever runs this test.
+      env.XDG_CONFIG_HOME = env.XDG_CONFIG_DIRS = env.APPDATA = cache;
+      env.ProgramData = cache;
+    }
     const result = await new Promise<{
       code: number | null;
       stdout: string;
@@ -84,18 +108,32 @@ async function runLookup(
       // there; Deno and Node use the complete CLI entry point.
       const bunArgs = [
         "--eval",
-        `import { run } from "@optique/run";
+        `import { readFileSync } from "node:fs";
+         import { merge } from "@optique/core";
+         import { run } from "@optique/run";
+         import { parse } from "smol-toml";
          import { configContext } from "./dist/config.js";
          import { lookupOptions } from "./dist/lookup/command.js";
          import { runLookup } from "./dist/lookup.js";
-         const result = await run(lookupOptions, {
+         import { debugOption } from "./dist/options.js";
+         const result = await run(merge(lookupOptions, debugOption), {
            contexts: [configContext],
-           contextOptions: { load: () => undefined },
+           contextOptions: {
+             load: () => {
+               const path = process.env.FEDIFY_TEST_CONFIG;
+               if (path == null) return undefined;
+               return {
+                 config: parse(readFileSync(path, "utf8")),
+                 meta: undefined,
+               };
+             },
+           },
            args: process.argv.slice(1),
            onError: () => process.exit(1),
          });
          await runLookup(result);`,
         "--",
+        ...globalArgs,
         ...args,
       ];
       const child = spawn(
@@ -105,7 +143,7 @@ async function runLookup(
             ? bunArgs
             : [
                 ...(deno ? ["run", "-A", "src/mod.ts"] : nodeArgs),
-                "--ignore-config",
+                ...globalArgs,
                 "lookup",
                 ...args,
               ]),
@@ -121,7 +159,12 @@ async function runLookup(
       let stdout = "";
       let stderr = "";
       child.stdout.setEncoding("utf8").on("data", (s: string) => (stdout += s));
-      child.stderr.setEncoding("utf8").on("data", (s: string) => (stderr += s));
+      const readStderr = () =>
+        child.stderr
+          .setEncoding("utf8")
+          .on("data", (s: string) => (stderr += s));
+      if (options.stderrDelay == null) readStderr();
+      else setTimeout(readStderr, options.stderrDelay);
       child.on("error", reject);
       child.on("close", (code) => resolve({ code, stdout, stderr }));
     });
@@ -184,6 +227,22 @@ async function withServer(
       res.end("dns error");
       return;
     }
+    if (path === "/source" || path === "/chain") {
+      res.end(
+        JSON.stringify({
+          "@context": "https://www.w3.org/ns/activitystreams",
+          type: "Note",
+          id: url.href,
+          icon: `${origin}/icon`,
+          ...(path === "/chain" ? { inReplyTo: `${origin}/source` } : {}),
+          source: {
+            content: ` ${path} *text*\n\t"quoted" `,
+            mediaType: "text/markdown",
+          },
+        }),
+      );
+      return;
+    }
     if (path === "/malformed" || path === "/control") {
       res.end(path === "/malformed" ? "{" : "\x1b]0;fedify-test\x07\x1b[8m");
       return;
@@ -195,32 +254,40 @@ async function withServer(
           id: url.href,
           ...(path === "/collection-render"
             ? { items: [{ type: "Note", icon: `${origin}/404` }] }
-            : path === "/collection-render-timeout"
+            : path === "/collection-notes"
               ? {
-                  orderedItems: [
-                    {
-                      type: "Note",
-                      content: "First item",
-                      icon: `${origin}/icon`,
-                    },
-                    { type: "Note", content: "Second item" },
-                  ],
+                  orderedItems: ["First", "Second", "Third"].map((content) => ({
+                    type: "Note",
+                    id: `${origin}/notes/${content}`,
+                    content,
+                  })),
                 }
-              : {
-                  first: `${origin}/${
-                    path === "/collection403"
-                      ? "403"
-                      : path === "/collection-context"
-                        ? "page-context"
-                        : path === "/collection-timeout"
-                          ? "slow?token=fixture-value"
-                          : path === "/collection-log-timeout"
-                            ? "slow-past-default?token=fixture-value"
-                            : path === "/collection-partial-timeout"
-                              ? "first-page"
-                              : "500"
-                  }`,
-                }),
+              : path === "/collection-render-timeout"
+                ? {
+                    orderedItems: [
+                      {
+                        type: "Note",
+                        content: "First item",
+                        icon: `${origin}/icon`,
+                      },
+                      { type: "Note", content: "Second item" },
+                    ],
+                  }
+                : {
+                    first: `${origin}/${
+                      path === "/collection403"
+                        ? "403"
+                        : path === "/collection-context"
+                          ? "page-context"
+                          : path === "/collection-timeout"
+                            ? "slow?token=fixture-value"
+                            : path === "/collection-log-timeout"
+                              ? "slow-past-default?token=fixture-value"
+                              : path === "/collection-partial-timeout"
+                                ? "first-page"
+                                : "500"
+                    }`,
+                  }),
         }
       : path === "/first-page"
         ? {
@@ -610,3 +677,122 @@ test("lookup command reports invalid URLs without suggesting authorization", asy
   match(result.stderr, /Failed to fetch/);
   equal(result.stderr.includes("--authorized-fetch"), false);
 });
+
+for (const [option, expected] of [
+  ["--jq", '" /source *text*\\n\\t\\"quoted\\" "\n'],
+  ["-Q", ' /source *text*\n\t"quoted" \n'],
+]) {
+  test(`lookup command prints only filter results with ${option}`, () =>
+    withServer(async (origin, requests) => {
+      const result = await runLookup(
+        ["-r", option, ".source.content", `${origin}/source`],
+        undefined,
+        undefined,
+        { env: { NO_COLOR: undefined, FORCE_COLOR: "1" } },
+      );
+      equal(result.code, 0, result.stderr);
+      equal(result.stdout, expected);
+      // Images are not displayed, so not requested either.
+      deepStrictEqual(requests, ["/source"]);
+    }));
+}
+
+test("lookup command filters collection items until a failure", () =>
+  withServer(async (origin) => {
+    const url = `${origin}/collection-notes`;
+    const all = await runLookup(["-Ct", "-Q", ".content", url]);
+    equal(all.code, 0, all.stderr);
+    equal(all.stdout, "First\nSecond\nThird\n");
+
+    const failed = await runLookup([
+      "-CtS",
+      "-Q",
+      '.content, (select(.content == "Second") | .content.x)',
+      url,
+    ]);
+    equal(failed.code, 1, failed.stderr);
+    equal(failed.stdout, "First\nSecond\n");
+    ok(
+      failed.stderr.includes(
+        `Failed to apply the jq filter to ${origin}/notes/Second.\n  jq: error`,
+      ),
+      failed.stderr,
+    );
+    equal(failed.stderr.split("Failed to").length, 2, failed.stderr);
+  }));
+
+for (const [name, options] of [
+  ["--debug", { globalArgs: ["--debug"] }],
+  ["the configuration", { config: "debug = true\n" }],
+] as const) {
+  test(`lookup command keeps debug logs off filtered stdout with ${name}`, () =>
+    withServer(async (origin) => {
+      const url = `${origin}/source`;
+      const [filtered, unfiltered] = await Promise.all([
+        runLookup(["-r", "--jq", "empty", url], undefined, undefined, options),
+        runLookup(["-r", url], undefined, undefined, options),
+      ]);
+      equal(filtered.code, 0, filtered.stderr);
+      equal(filtered.stdout, "");
+      match(filtered.stderr, /\bDBG\b/);
+      equal(unfiltered.code, 0, unfiltered.stderr);
+      match(unfiltered.stdout, /\bDBG\b/);
+    }));
+}
+
+// Bun 1.2 loses what a child process wrote if the listener is added after the
+// child exits.
+test(
+  "lookup command writes long filter messages to a slow reader",
+  { ignore: "Bun" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const result = await runLookup(
+        ["-r", "--jq", '"x" * 2000000 | stderr | empty', `${origin}/source`],
+        undefined,
+        undefined,
+        { stderrDelay: 3_000 },
+      );
+      equal(result.code, 0);
+      equal(result.stdout, "");
+      equal(result.stderr.match(/x{1000,}/)?.[0].length, 2_000_000);
+    }),
+);
+
+test("lookup command does not repeat progress for each filtered object", () =>
+  withServer(async (origin) => {
+    const args = ["-r", "--recurse=replyTarget", `${origin}/chain`];
+    const filtered = await runLookup(["-Q", ".id", ...args]);
+    const unfiltered = await runLookup(args);
+    equal(filtered.code, 0, filtered.stderr);
+    equal(filtered.stdout, `${origin}/chain\n${origin}/source\n`);
+    const countLines = (text: string) => text.match(/^- /gm)?.length ?? 0;
+    equal(
+      countLines(filtered.stderr),
+      countLines(unfiltered.stderr),
+      `${filtered.stderr}\n---\n${unfiltered.stderr}`,
+    );
+  }));
+
+test(
+  "lookup command loads the jq engine only for filters",
+  { ignore: "Bun" in globalThis || "Deno" in globalThis },
+  () =>
+    withServer(async (origin) => {
+      const preload = `
+        require("node:module").registerHooks({
+          load(url, context, nextLoad) {
+            if (url.includes("jq-wasm")) console.error("Loaded jq-wasm.");
+            return nextLoad(url, context);
+          },
+        });
+      `;
+      const url = `${origin}/source`;
+      const unfiltered = await runLookup(["-r", url], preload);
+      equal(unfiltered.code, 0, unfiltered.stderr);
+      equal(unfiltered.stderr.includes("Loaded jq-wasm."), false);
+      const filtered = await runLookup(["-r", "--jq", ".id", url], preload);
+      equal(filtered.code, 0, filtered.stderr);
+      ok(filtered.stderr.includes("Loaded jq-wasm."), filtered.stderr);
+    }),
+);

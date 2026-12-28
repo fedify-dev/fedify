@@ -2,6 +2,7 @@ import { getFileSink } from "@logtape/file";
 import {
   configure,
   getConsoleSink,
+  type LogLevel,
   type LogRecord,
   type Sink,
 } from "@logtape/logtape";
@@ -63,11 +64,31 @@ await configure({
   reset: true,
 });
 
-export async function configureLogging() {
+// The methods of the console that LogTape uses for these levels write to stdout
+// unless mapped to console.error().
+const stderrLevelMap: Record<LogLevel, "error"> = {
+  trace: "error",
+  debug: "error",
+  info: "error",
+  warning: "error",
+  error: "error",
+  fatal: "error",
+};
+
+/**
+ * Turns on logging to the console.
+ * @param options Set `stderr` to print every log to stderr, for commands whose
+ *                stdout must contain nothing but results.
+ */
+export async function configureLogging(
+  options: { readonly stderr?: boolean } = {},
+) {
   const logFile = process.env["FEDIFY_LOG_FILE"];
   await configure({
     sinks: {
-      console: getConsoleSink(),
+      console: getConsoleSink(
+        options.stderr ? { levelMap: stderrLevelMap } : {},
+      ),
       recording: recordingSink,
       file: logFile == null ? () => undefined : getFileSink(logFile),
     },

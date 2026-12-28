@@ -21,6 +21,7 @@ import {
 } from "@optique/core";
 import { path } from "@optique/run";
 import { configContext } from "../config.ts";
+import type { JqOption } from "../jq.ts";
 import { createTunnelServiceOption, userAgentOption } from "../options.ts";
 import { gatewayUrl } from "../portable.ts";
 
@@ -41,6 +42,16 @@ export const recurseProperties = [
   FEDIBIRD_QUOTE_IRI,
 ] as const;
 export type RecurseProperty = (typeof recurseProperties)[number];
+
+/** The text to print between output objects. */
+export interface Separator {
+  readonly value: string;
+  /**
+   * Whether it was given on the command line, rather than by a configuration
+   * file or by default.
+   */
+  readonly explicit: boolean;
+}
 
 const suppressErrorsOption = bindConfig(
   flag("-S", "--suppress-errors", {
@@ -241,14 +252,41 @@ multiple times.`,
         default: "default",
       },
     ),
+    jq: optional(
+      or(
+        map(
+          option("--jq", string({ metavar: "FILTER" }), {
+            description: message`Print the results of a jq filter as JSON. \
+Requires a JSON-LD output format.`,
+          }),
+          (expression): JqOption => ({ mode: "json", expression }),
+        ),
+        map(
+          option("-Q", "--jq-raw", string({ metavar: "FILTER" }), {
+            description: message`Like ${optionNames(["--jq"])}, but print \
+strings without JSON quoting.`,
+          }),
+          (expression): JqOption => ({ mode: "raw", expression }),
+        ),
+      ),
+    ),
     separator: bindConfig(
-      option("-s", "--separator", string({ metavar: "SEPARATOR" }), {
-        description: message`Specify the separator between adjacent output objects or collection items.`,
-      }),
+      map(
+        option("-s", "--separator", string({ metavar: "SEPARATOR" }), {
+          description: message`Specify the separator between adjacent output \
+objects or collection items (default: ----).  With ${optionNames(["--jq"])} \
+or ${optionNames(["--jq-raw"])}, no separator is printed unless this option \
+is given on the command line.`,
+        }),
+        (value): Separator => ({ value, explicit: true }),
+      ),
       {
         context: configContext,
-        key: (config) => config.lookup?.separator ?? "----",
-        default: "----",
+        key: (config): Separator => ({
+          value: config.lookup?.separator ?? "----",
+          explicit: false,
+        }),
+        default: { value: "----", explicit: false },
       },
     ),
     output: optional(

@@ -189,7 +189,7 @@ traverse = false
 suppressErrors = false
 reverse = false
 defaultFormat = "default"  # "default", "raw", "compact", or "expand"
-separator = "----"
+separator = "----"  # ignored with --jq and --jq-raw
 timeout = 30  # seconds
 
 [inbox]
@@ -778,6 +778,7 @@ while the latter will stop on the first such error.
 
 During collection traversal, a document loader timeout is still reported
 with exit status 1.  Items already printed remain on standard output.
+Errors from a [jq filter](#jq-filter-with-jq) are not suppressed either.
 
 ### `-c`/`--compact`: Compact JSON-LD
 
@@ -1048,6 +1049,97 @@ The output will be like the below:
 }
 ~~~~
 
+### `--jq`: Filter with jq
+
+*This option is available since Fedify 2.5.0.*
+
+> [!NOTE]
+> This option is mutually exclusive with
+> [`-Q`/`--jq-raw`](#q-jq-raw-filter-with-jq-and-print-raw-strings).
+
+The `--jq` option applies a [jq] filter to the fetched object and prints its
+results.  The filter runs inside the `fedify` command, so you don't need to
+install jq:
+
+~~~~ sh
+fedify lookup --raw --jq '.attachment[0] | {type, url}' https://todon.eu/@hongminhee/112341925069749583
+~~~~
+
+Each result is printed as JSON on its own line:
+
+~~~~ json
+{"type":"Document","url":"https://todon.eu/system/media_attachments/files/112/341/916/300/016/369/original/f83659866f94054f.mp4"}
+~~~~
+
+The filter needs one of the JSON-LD output formats: `-r`/`--raw`,
+`-C`/`--compact`, or `-e`/`--expand`.  You can also set `defaultFormat` in the
+`[lookup]` section of the [configuration file](#configuration-file).
+The filter receives the same JSON-LD document that the chosen format would
+print, and its shape depends on the object.  A property such as `attributedTo`
+can hold a URL, an embedded object, or an array of them.  This filter prints
+the `id` if `attributedTo` is an embedded object, or `attributedTo` itself
+otherwise:
+
+~~~~ sh
+fedify lookup --raw --jq '.attributedTo | if type == "object" then .id else . end' https://todon.eu/@hongminhee/112341925069749583
+~~~~
+
+> [!TIP]
+> Prefer `--compact` when traversing a collection.  With `--raw`, items that
+> are embedded in the collection can have full IRIs as property names, such as
+> `https://www.w3.org/ns/activitystreams#content` instead of `content`.
+
+When there are multiple objects, for example with
+[`-t`/`--traverse`](#t-traverse-traverse-the-collection), the filter is applied
+to each of them separately, in output order.  No separator is printed between
+their results unless you give
+[`-s`/`--separator`](#s-separator-output-separator) on the command line.  A
+filter without results, such as `empty`, prints nothing.
+
+An invalid filter is reported before anything is fetched.  If a filter fails on
+an object, the command prints the results before the failure, reports the error
+on stderr, and exits with status 1 without processing the remaining objects.
+[`-S`/`--suppress-errors`](#s-suppress-errors-suppress-partial-errors-during-traversal-or-recursion)
+does not suppress these errors.
+
+With [`-o`/`--output`](#o-output-output-file-path), results are written to
+the file instead of stdout.  If the lookup succeeds without any results,
+the file is left empty.  If the command fails before the first result,
+an existing file stays as it was.
+
+Messages from jq functions such as `debug` go to stderr, and so do the logs
+that the global `--debug` option prints when a filter is given.
+
+> [!TIP]
+> [`-T`/`--timeout`](#t-timeout-request-timeout) limits requests, not filters.
+> Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop a filter that never ends.
+
+[jq]: https://jqlang.org/
+
+### `-Q`/`--jq-raw`: Filter with jq and print raw strings
+
+*This option is available since Fedify 2.5.0.*
+
+> [!NOTE]
+> This option is mutually exclusive with [`--jq`](#jq-filter-with-jq).
+
+The `-Q`/`--jq-raw` option works like [`--jq`](#jq-filter-with-jq), but prints
+strings without JSON quotes and escapes, keeping their whitespace and line
+breaks.  For example, the following command prints the original source text of
+a post:
+
+~~~~ sh
+fedify lookup --raw --jq-raw '.source.content' https://hollo.social/@hongminhee/01a2262a-7d7b-7af9-929b-9a45ac05e6d3
+~~~~
+
+Other values are printed as JSON, and an empty string is printed as a blank
+line.
+
+> [!CAUTION]
+> Strings are printed exactly as the remote server sent them, including any
+> terminal control sequences.  To avoid sending them to your terminal, save
+> the results to a file with [`-o`/`--output`](#o-output-output-file-path).
+
 ### `-a`/`--authorized-fetch`: Authorized fetch
 
 You can also use the `-a`/`--authorized-fetch` option to fetch the object with
@@ -1259,6 +1351,12 @@ fedify lookup -s ==== @fedify@hollo.social @hongminhee@fosstodon.org
 ~~~~
 
 It does not affect the output when looking up a single object.
+
+With [`--jq`](#jq-filter-with-jq) or
+[`-Q`/`--jq-raw`](#q-jq-raw-filter-with-jq-and-print-raw-strings), a separator
+is printed only if you give this option on the command line; the one in
+the configuration file is ignored.  It goes between objects that have results,
+not between the results of one object.
 
 > [!TIP]
 > The separator is also used when looking up a collection object with the
