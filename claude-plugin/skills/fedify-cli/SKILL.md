@@ -134,6 +134,17 @@ describes direct repository retrieval when neither tool is available.
     request may receive a different response from a server that requires
     signed fetch.
 
+    To extract a field, give `lookup` a jq filter along with a JSON-LD format.
+    `--jq` prints JSON, and `-Q`/`--jq-raw` prints strings without quoting:
+
+    ~~~~ sh
+    fedify lookup --raw --jq '{id, type}' https://example.com/users/alice
+    fedify lookup --raw --jq-raw '.source.content' https://example.com/posts/1
+    ~~~~
+
+    These options require Fedify CLI 2.5.0 or later. On older versions, pipe
+    `--raw` output into `jq` if it is installed.
+
 4.  Record the exact command, CLI version, exit status, and error. Check
     DNS/TLS, HTTP errors, redirects, and content negotiation as indicated by
     the evidence. Do not conclude from a single failed request that an account
@@ -170,7 +181,11 @@ Without `--traverse`, the result is the collection itself. With it, the
 command follows collection pages and prints their items. Each target must
 resolve to a collection, so passing the actor URL is insufficient. Separate
 results use `----` by default; do not treat the entire stream as one JSON
-array. Traversal can fetch many pages and objects. Keep errors visible while
+array. To get one JSON value per line instead, use a filter such as
+`--compact --jq '{id, type}'` (Fedify CLI 2.5.0 or later), which omits
+the default separator. Prefer `--compact` to `--raw` here, since the latter can
+print items embedded in the collection with full IRIs as property names.
+Traversal can fetch many pages and objects. Keep errors visible while
 diagnosing; `--suppress-errors` can produce partial results and does not prove
 every item was retrieved. Use the CLI reference for separators, output files,
 and relationship recursion rather than guessing flags.

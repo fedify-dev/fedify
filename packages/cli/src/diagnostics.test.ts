@@ -29,6 +29,7 @@ import fetchMock from "fetch-mock";
 import {
   createLookupDiagnostics,
   describeLookupFailure,
+  escapeControlCharacters,
   lookupWithDiagnostics,
 } from "./diagnostics.ts";
 
@@ -330,4 +331,16 @@ test("lookup diagnostics retains swallowed, wrapped, and directly thrown timeout
   });
   assertStrictEquals(direct.thrownError, timeout);
   assertStrictEquals(direct.failure?.error, timeout);
+});
+
+test("escapeControlCharacters()", () => {
+  const text = "a\n\tb\r\x1b[2J\x7f\x9b";
+  assertStrictEquals(
+    escapeControlCharacters(text),
+    "a\\x0a\\x09b\\x0d\\x1b[2J\\x7f\\x9b",
+  );
+  assertStrictEquals(
+    escapeControlCharacters(text, { keepLayout: true }),
+    "a\n\tb\\x0d\\x1b[2J\\x7f\\x9b",
+  );
 });

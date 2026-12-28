@@ -262,6 +262,12 @@ To be released.
     (FEPs), find citations, and print attached JSON-LD contexts.  After the
     first download, these commands can use the local snapshot offline.
     [[#1490] by Hong Minhee\]
+ -  Added the `--jq` and `-Q`/`--jq-raw` options to `fedify lookup`, which
+    print the results of a [jq] filter instead of whole objects, without
+    needing a separate jq installation.  `--jq` prints results as JSON, and
+    `--jq-raw` prints strings without quoting.  Both require a JSON-LD output
+    format: `--raw`, `--compact`, or `--expand`.
+    [[#1456], [#1500] by Hong Minhee\]
  -  Changed debug logs for suppressed recursive lookup errors to preserve the
     original error as a cause alongside the failed target.  [[#901], [#1265]]
  -  Changed `fedify init` to exclude the `actor-profile-url-required` lint
@@ -286,6 +292,7 @@ To be released.
     reporting the resource as not found.  [[#897], [#1296] by Jae-Hyuk-Jang\]
 
 [Fediverse Enhancement Proposals]: https://w3id.org/fep/
+[jq]: https://jqlang.org/
 [#893]: https://github.com/fedify-dev/fedify/issues/893
 [#894]: https://github.com/fedify-dev/fedify/issues/894
 [#897]: https://github.com/fedify-dev/fedify/issues/897
@@ -300,7 +307,9 @@ To be released.
 [#1340]: https://github.com/fedify-dev/fedify/pull/1340
 [#1346]: https://github.com/fedify-dev/fedify/pull/1346
 [#1352]: https://github.com/fedify-dev/fedify/pull/1352
+[#1456]: https://github.com/fedify-dev/fedify/issues/1456
 [#1490]: https://github.com/fedify-dev/fedify/pull/1490
+[#1500]: https://github.com/fedify-dev/fedify/pull/1500
 
 ### @fedify/debugger
 

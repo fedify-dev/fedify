@@ -1,11 +1,24 @@
-import { Activity, Collection, Note } from "@fedify/vocab";
+import {
+  Activity,
+  Collection,
+  Link,
+  Note,
+  type Object as APObject,
+} from "@fedify/vocab";
 import type { Annotations } from "@optique/core/annotations";
+import { formatDocPage, getDocPageSync } from "@optique/core";
 import { parse, type Parser, type Result } from "@optique/core/parser";
-import { FetchError, UrlError } from "@fedify/vocab-runtime";
+import {
+  type DocumentLoader,
+  FetchError,
+  UrlError,
+} from "@fedify/vocab-runtime";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createWriteStream } from "node:fs";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -14,6 +27,7 @@ import test from "node:test";
 import { serve } from "srvx";
 import { configContext } from "./config.ts";
 import { getContextLoader } from "./docloader.ts";
+import { JqFilterError } from "./jq.ts";
 import { runCli } from "./runner.ts";
 import {
   authorizedFetchOption,
@@ -1318,7 +1332,8 @@ function createLookupRunCommand(
     timeout: undefined,
     reverse: false,
     format: "raw",
-    separator: "----",
+    jq: undefined,
+    separator: { value: "----", explicit: false },
     output: undefined,
     debug: false,
     ignoreConfig: false,
@@ -2009,7 +2024,7 @@ test("runLookup - writes separators between adjacent traversed items", async () 
       createLookupRunCommand({
         urls: ["collection-a", "collection-b"],
         traverse: true,
-        separator,
+        separator: { value: separator, explicit: true },
         output: testFile,
       }),
       {
@@ -2071,7 +2086,7 @@ test("runLookup - writes separators between adjacent traversed items in reverse 
         urls: ["collection-a", "collection-b"],
         traverse: true,
         reverse: true,
-        separator,
+        separator: { value: separator, explicit: true },
         output: testFile,
       }),
       {
@@ -2171,4 +2186,560 @@ test("runLookup - times out a stalled request with --timeout", async () => {
     release();
     await server.close(true);
   }
+});
+
+test("lookupCommand - parses --jq and --jq-raw", () => {
+  const parseArgs = (...args: string[]) =>
+    parse(lookupCommand, ["lookup", ...args, "https://example.com/notes/1"]);
+  for (const [args, mode, expression] of [
+    [["--jq", ".id"], "json", ".id"],
+    [["--jq=--help"], "json", "--help"],
+    [["--jq-raw", ".id"], "raw", ".id"],
+    [["-Q", ".id"], "raw", ".id"],
+    [["-Q", "-1"], "raw", "-1"],
+    [["-rQ", ""], "raw", ""],
+  ] as const) {
+    const result = parseArgs(...args);
+    assert.ok(result.success, args.join(" "));
+    assert.deepEqual(result.value.jq, { mode, expression });
+  }
+  const none = parseArgs("-r");
+  assert.ok(none.success);
+  assert.strictEqual(none.value.jq, undefined);
+  assert.ok(!parseArgs("--jq", ".id", "-Q", ".id").success);
+  assert.ok(!parseArgs("--jq", ".id", "--jq", ".id").success);
+  assert.ok(!parseArgs("-Q", ".id", "--jq-raw", ".id").success);
+});
+
+test("lookupCommand - tells where the separator came from", async () => {
+  const url = "https://example.com/notes/1";
+  const config = { lookup: { separator: "====" } };
+  for (const [args, settings, separator] of [
+    [[], {}, { value: "----", explicit: false }],
+    [[], config, { value: "====", explicit: false }],
+    [["-s", "----"], {}, { value: "----", explicit: true }],
+    [["-s", ""], config, { value: "", explicit: true }],
+  ] as const) {
+    const result = await parseWithConfig(
+      lookupCommand,
+      ["lookup", ...args, url],
+      settings,
+    );
+    assert.ok(result.success);
+    assert.deepEqual(result.value.separator, separator);
+  }
+});
+
+function createJqNote(name: string, values: Record<string, unknown> = {}) {
+  return new Note({
+    id: new URL(`https://example.com/${name}`),
+    content: name,
+    ...values,
+  });
+}
+
+/**
+ * Looks up the given objects, whose URLs are their names, with a jq filter.
+ * @returns The exit code, or 0 if the command returned; the content of the
+ *          output file, or `null` if it does not exist; and stderr.
+ */
+async function lookupWithJq(
+  expression: string,
+  objects: Record<string, APObject | null>,
+  overrides: Partial<Parameters<typeof runLookup>[0]> = {},
+  deps: Parameters<typeof runLookup>[1] = {},
+  existing?: string,
+): Promise<{ code: number; output: string | null; stderr: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "fedify-lookup-jq-"));
+  const output = join(dir, "output");
+  try {
+    if (existing != null) await writeFile(output, existing);
+    const { result: code, stderr } = await captureStderr(() =>
+      runLookupAndCaptureExitCode(
+        createLookupRunCommand({
+          urls: Object.keys(objects),
+          jq: { mode: "raw", expression },
+          output,
+          ...overrides,
+        }),
+        {
+          lookupObject: (url) =>
+            Promise.resolve(
+              objects[
+                (typeof url === "string" ? url : url.href).replace(
+                  "https://example.com/",
+                  "",
+                )
+              ] ?? null,
+            ),
+          ...deps,
+        },
+      ),
+    );
+    let content: string | null = null;
+    try {
+      content = await readFile(output, "utf8");
+    } catch {
+      // The file does not exist.
+    }
+    return { code: code ?? 0, output: content, stderr };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Yields the given items, and then throws the error, if any. */
+function traverseItems(
+  items: readonly (APObject | Link)[],
+  error?: Error,
+): Parameters<typeof runLookup>[1] {
+  return {
+    async *traverseCollection() {
+      yield* items;
+      if (error != null) throw error;
+    },
+  };
+}
+
+test("runLookup - applies a filter to the selected representation", async () => {
+  const note = createJqNote("a");
+  for (const [format, expression] of [
+    ["raw", ".id"],
+    ["compact", ".id"],
+    ["expand", '.[0]["@id"]'],
+  ] as const) {
+    const { code, output } = await lookupWithJq(
+      expression,
+      { a: note },
+      { format },
+    );
+    assert.equal(code, 0);
+    assert.equal(output, "https://example.com/a\n", format);
+  }
+  const { output } = await lookupWithJq(
+    ".id, 1, empty",
+    { a: note },
+    { jq: { mode: "json", expression: ".id, 1, empty" } },
+  );
+  assert.equal(output, '"https://example.com/a"\n1\n');
+});
+
+test("runLookup - accepts a JSON-LD format from the configuration", async () => {
+  const url = "a";
+  const parsed = await parseWithConfig(
+    lookupCommand,
+    ["lookup", "--jq", ".id", url],
+    { lookup: { defaultFormat: "compact" } },
+  );
+  assert.ok(parsed.success);
+  const { code, output } = await lookupWithJq(
+    ".id",
+    { a: createJqNote("a") },
+    { format: parsed.value.format },
+  );
+  assert.equal(code, 0);
+  assert.equal(output, "https://example.com/a\n");
+});
+
+test("runLookup - rejects filters that cannot be used before any request", async () => {
+  const unreachable = (): never => assert.fail("The lookup has started.");
+  for (const [overrides, deps, expected] of [
+    [
+      { format: "default" },
+      {},
+      /`-Q`\/`--jq-raw` requires a JSON-LD output format: `-r`\/`--raw`/,
+    ],
+    [
+      { format: "default", jq: { mode: "json", expression: "." } },
+      {},
+      /`--jq` requires a JSON-LD output format/,
+    ],
+    [
+      { jq: { mode: "json", expression: ".foo[" } },
+      {},
+      /Error: Invalid jq filter\.\n {2}jq: error: syntax error[^\n]*\n {2}/,
+    ],
+    [
+      {},
+      {
+        loadJqFilter: () =>
+          Promise.reject(new JqFilterError("load", "no\x1b\nWebAssembly")),
+      },
+      /Error: Failed to load the jq engine\.\n {2}no\\x1b\n {2}WebAssembly\n$/,
+    ],
+  ] as const) {
+    const { code, output, stderr } = await lookupWithJq(
+      ".",
+      { a: createJqNote("a") },
+      { authorizedFetch: true, ...overrides },
+      {
+        lookupObject: unreachable,
+        getDocumentLoader: unreachable,
+        ...deps,
+      },
+      "existing",
+    );
+    assert.equal(code, 1);
+    assert.equal(output, "existing");
+    assert.match(stderr, expected);
+    // Nor has the spinner started.
+    assert.doesNotMatch(stderr, /Looking up/);
+  }
+});
+
+test("runLookup - prints filter results in the order of objects", async () => {
+  const a = createJqNote("a", {
+    replyTarget: new URL("https://example.com/b"),
+  });
+  const b = createJqNote("b", {
+    replyTarget: new URL("https://example.com/c"),
+  });
+  const c = createJqNote("c");
+  const collection = new Collection({});
+  // "b" has no results.
+  const expression =
+    'if .content == "b" then empty else .content, .content + "2" end';
+  for (const [objects, overrides, deps] of [
+    [{ a, b, c }, {}, {}],
+    [{ a, b, c }, { urls: ["a"], recurse: "replyTarget", recurseDepth: 5 }, {}],
+    [{ list: collection }, { traverse: true }, traverseItems([a, b, c])],
+  ] as const) {
+    for (const [separator, reverse, expected] of [
+      [{ value: "====", explicit: false }, false, "a\na2\nc\nc2\n"],
+      [{ value: "====", explicit: false }, true, "c\nc2\na\na2\n"],
+      [{ value: "====", explicit: true }, false, "a\na2\n====\nc\nc2\n"],
+      [{ value: "====", explicit: true }, true, "c\nc2\n====\na\na2\n"],
+      [{ value: "", explicit: true }, false, "a\na2\n\nc\nc2\n"],
+    ] as const) {
+      const { code, output, stderr } = await lookupWithJq(
+        expression,
+        objects,
+        { ...overrides, separator, reverse } as Partial<
+          Parameters<typeof runLookup>[0]
+        >,
+        deps,
+      );
+      assert.equal(code, 0, stderr);
+      assert.equal(output, expected);
+    }
+  }
+});
+
+test("runLookup - separates filter results across collections and chains", async () => {
+  const separator = { value: "====", explicit: true };
+  const expected = "a\n====\nb\n====\na\n====\nb\n";
+  const a = createJqNote("a", {
+    replyTarget: new URL("https://example.com/b"),
+  });
+  const b = createJqNote("b");
+  const traversed = await lookupWithJq(
+    ".content",
+    { x: new Collection({}), y: new Collection({}) },
+    { traverse: true, separator },
+    traverseItems([a, b]),
+  );
+  assert.equal(traversed.output, expected);
+  const recursed = await lookupWithJq(
+    ".content",
+    { a, b },
+    { urls: ["a", "a"], recurse: "replyTarget", recurseDepth: 5, separator },
+  );
+  assert.equal(recursed.output, expected);
+});
+
+test("runLookup - stops at the first filter failure", async () => {
+  const a = createJqNote("a", {
+    replyTarget: new URL("https://example.com/b"),
+  });
+  const b = createJqNote("b", {
+    replyTarget: new URL("https://example.com/c"),
+  });
+  const c = createJqNote("c");
+  const expression =
+    '.content, (if .content == "b" then .content | .x else empty end)';
+  for (const suppressErrors of [false, true]) {
+    for (const [objects, overrides, deps] of [
+      [{ a, b, c }, {}, {}],
+      [
+        { a, b, c },
+        { urls: ["a"], recurse: "replyTarget", recurseDepth: 5 },
+        {},
+      ],
+      [
+        { list: new Collection({}) },
+        { traverse: true },
+        traverseItems([a, b, c]),
+      ],
+    ] as const) {
+      for (const reverse of [false, true]) {
+        const { code, output, stderr } = await lookupWithJq(
+          expression,
+          objects,
+          { ...overrides, reverse, suppressErrors } as Partial<
+            Parameters<typeof runLookup>[0]
+          >,
+          deps,
+        );
+        assert.equal(code, 1);
+        assert.equal(output, reverse ? "c\nb\n" : "a\nb\n");
+        assert.match(
+          stderr,
+          /Failed to apply the jq filter to https:\/\/example\.com\/b\.\n {2}jq: error [^\n]*Cannot index string/,
+        );
+        assert.equal(stderr.split("Cannot index string").length, 2);
+        assert.doesNotMatch(stderr, /Failed to write output/);
+      }
+    }
+  }
+});
+
+test("runLookup - keeps preceding results if the jq engine aborts", async () => {
+  let calls = 0;
+  const { code, output, stderr } = await lookupWithJq(
+    ".",
+    { a: createJqNote("a"), b: createJqNote("b") },
+    {},
+    {
+      loadJqFilter: () =>
+        Promise.resolve({
+          apply: () =>
+            calls++ < 1
+              ? { output: "first\n", messages: "" }
+              : { output: "", messages: "", failure: "Aborted()" },
+        }),
+    },
+  );
+  assert.equal(code, 1);
+  assert.equal(output, "first\n");
+  assert.match(
+    stderr,
+    /filter to https:\/\/example\.com\/b\.\n {2}Aborted\(\)\n/,
+  );
+});
+
+test("runLookup - reports filter failures along with lookup failures", async () => {
+  // The object is printed after the rest of the chain cannot be fetched.
+  const recursed = await lookupWithJq(
+    "error",
+    {
+      a: createJqNote("a", {
+        replyTarget: new URL("https://example.com/missing"),
+      }),
+    },
+    { recurse: "replyTarget", recurseDepth: 5, reverse: true },
+  );
+  assert.equal(recursed.code, 1);
+  assert.match(recursed.stderr, /Failed to apply the jq filter/);
+  assert.doesNotMatch(recursed.stderr, /Failed to recursively fetch/);
+
+  const traversed = await lookupWithJq(
+    ".content",
+    { list: new Collection({}) },
+    { traverse: true, reverse: true },
+    traverseItems([createJqNote("a"), createJqNote("b")], new Error("boom")),
+  );
+  assert.equal(traversed.code, 1);
+  assert.equal(traversed.output, "b\na\n");
+  assert.match(traversed.stderr, /Failed to complete the traversal/);
+  assert.doesNotMatch(traversed.stderr, /jq filter/);
+});
+
+test("runLookup - identifies the object that a filter failed on", async () => {
+  const did = "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2";
+  for (const [item, expected] of [
+    [
+      new Note({ id: new URL(`ap+ef61://${encodeURIComponent(did)}/note`) }),
+      `Failed to apply the jq filter to ap+ef61://${did}/note.\n`,
+    ],
+    [new Note({}), "Failed to apply the jq filter.\n"],
+    [
+      new Link({ id: new URL("https://example.com/link") }),
+      "Failed to apply the jq filter to https://example.com/link.\n",
+    ],
+    [new Link({}), "Failed to apply the jq filter.\n"],
+  ] as const) {
+    const { code, stderr } = await lookupWithJq(
+      '"a\\u001b[2J\\r\\n✔ Forged\\t!" | halt_error',
+      { list: new Collection({}) },
+      { traverse: true },
+      traverseItems([item]),
+    );
+    assert.equal(code, 1);
+    assert.ok(stderr.includes(expected), stderr);
+    assert.ok(stderr.includes("\n  a\\x1b[2J\\x0d\n  ✔ Forged\t!\n"), stderr);
+  }
+});
+
+test("runLookup - prints messages of a successful filter", async () => {
+  for (const [expression, output, message] of [
+    [
+      '.content | debug("a\\u001b\\nb")',
+      "a\n",
+      '  ["DEBUG:","a\\u001b\\nb"]\n',
+    ],
+    ['"a\\u009b\\nb" | stderr | empty', "", "  a\\x9b\n  b\n"],
+    ['"bye\\n" | halt_error(0)', "", "  bye\n"],
+  ] as const) {
+    const result = await lookupWithJq(expression, { a: createJqNote("a") });
+    assert.equal(result.code, 0);
+    assert.equal(result.output, output);
+    assert.ok(result.stderr.includes(message), result.stderr);
+    assert.doesNotMatch(result.stderr, /jq filter/);
+  }
+});
+
+test("runLookup - opens the output file only for results or success", async () => {
+  const a = createJqNote("a", {
+    replyTarget: new URL("https://example.com/missing"),
+  });
+  const recurse = { recurse: "replyTarget", recurseDepth: 5 } as const;
+  const list = { list: new Collection({}) };
+  const timeout = traverseItems([
+    Object.assign(createJqNote("slow"), {
+      toJsonLd: () => Promise.reject(createDocumentLoaderTimeoutError()),
+    }),
+  ]);
+  for (const [name, expression, objects, overrides, deps, code, output] of [
+    ["success", "empty", { a }, {}, {}, 0, ""],
+    ["empty string", '""', { a }, {}, {}, 0, "\n"],
+    [
+      "empty collection",
+      ".",
+      list,
+      { traverse: true },
+      traverseItems([]),
+      0,
+      "",
+    ],
+    ["filter failure", "error", { a }, {}, {}, 1, "existing"],
+    ["lookup failure", "empty", { a, b: null }, {}, {}, 1, "existing"],
+    ["partial lookup failure", ".content", { a, b: null }, {}, {}, 1, "a\n"],
+    ["recursion failure", "empty", { a }, recurse, {}, 1, "existing"],
+    [
+      "suppressed recursion failure",
+      "empty",
+      { a },
+      { ...recurse, suppressErrors: true },
+      {},
+      0,
+      "",
+    ],
+    [
+      "suppressed recursion failure with results",
+      ".content",
+      { a },
+      { ...recurse, suppressErrors: true },
+      {},
+      0,
+      "a\n",
+    ],
+    [
+      "traversal failure",
+      "empty",
+      list,
+      { traverse: true },
+      traverseItems([a], new Error("boom")),
+      1,
+      "existing",
+    ],
+    [
+      "suppressed serialization timeout",
+      ".",
+      list,
+      { traverse: true, suppressErrors: true },
+      timeout,
+      1,
+      "existing",
+    ],
+  ] as const) {
+    const result = await lookupWithJq(
+      expression,
+      objects as Record<string, APObject | null>,
+      overrides as Partial<Parameters<typeof runLookup>[0]>,
+      deps,
+      "existing",
+    );
+    assert.equal(result.code, code, `${name}: ${result.stderr}`);
+    assert.equal(result.output, output, name);
+  }
+});
+
+test("runLookup - reports an output file that cannot be opened", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fedify-lookup-jq-"));
+  try {
+    for (const [expression, overrides, message] of [
+      ["empty", {}, "Failed to finalize output."],
+      ["empty", { traverse: true }, "Failed to finalize output."],
+      [".content", {}, "Failed to write output."],
+    ] as const) {
+      const note = createJqNote("a");
+      const { code, stderr } = await lookupWithJq(
+        expression,
+        { x: "traverse" in overrides ? new Collection({}) : note },
+        { ...overrides, output: join(dir, "missing", "output") },
+        traverseItems([note]),
+      );
+      assert.equal(code, 1);
+      assert.equal(stderr.split(message).length, 2, stderr);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runLookup - serializes filtered objects with their own context loaders", async () => {
+  // A private URL, which only the loader for the first object may load.
+  const server = createServer((_, res) => {
+    res.setHeader("Content-Type", "application/ld+json");
+    res.end('{"@context":{}}');
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/context`;
+    const failures: Record<string, unknown> = {};
+    const spyOn = (name: string, note: Note) =>
+      Object.assign(note, {
+        async toJsonLd(options?: { contextLoader?: DocumentLoader }) {
+          try {
+            await options!.contextLoader!(url);
+            failures[name] = null;
+          } catch (error) {
+            failures[name] = error;
+          }
+          return { content: name };
+        },
+      });
+    const { code, output } = await lookupWithJq(
+      ".content",
+      {
+        a: spyOn(
+          "a",
+          createJqNote("a", { replyTarget: new URL("https://example.com/b") }),
+        ),
+        b: spyOn("b", createJqNote("b")),
+      },
+      { urls: ["a"], recurse: "replyTarget", recurseDepth: 5 },
+    );
+    assert.equal(code, 0);
+    assert.equal(output, "a\nb\n");
+    assert.equal(failures.a, null);
+    assert.ok(failures.b instanceof UrlError);
+  } finally {
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+  }
+});
+
+test("lookupCommand - describes how filters affect the separator", () => {
+  const page = getDocPageSync(lookupCommand, ["lookup"]);
+  assert.ok(page != null);
+  const help = formatDocPage("fedify", page, { colors: false, maxWidth: 1000 });
+  const line = help.split("\n").find((line) => /^ *-s, --separator/.test(line));
+  assert.match(line ?? "", /default: ----/);
+  assert.match(line ?? "", /With `--jq` or `--jq-raw`, no separator/);
 });
