@@ -1100,7 +1100,9 @@ An invalid filter is reported before anything is fetched.  If a filter fails on
 an object, the command prints the results before the failure, reports the error
 on stderr, and exits with status 1 without processing the remaining objects.
 [`-S`/`--suppress-errors`](#s-suppress-errors-suppress-partial-errors-during-traversal-or-recursion)
-does not suppress these errors.
+does not suppress these errors.  If the jq engine itself crashes, for example
+because of endless recursion, results for the object being processed are lost,
+but those for earlier objects are kept.
 
 With [`-o`/`--output`](#o-output-output-file-path), results are written to
 the file instead of stdout.  If the lookup succeeds without any results,
