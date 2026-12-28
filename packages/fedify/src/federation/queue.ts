@@ -1,3 +1,4 @@
+import type { SigningSettings } from "../sig/policy.ts";
 import type { AuthenticatedObjectDocument } from "../sig/proof.ts";
 import type { OutboundProvenance } from "./outbound-report.ts";
 import type { SerializedInboxAuthentication } from "./inbox-authentication.ts";
@@ -91,6 +92,13 @@ export interface FanoutMessage {
    * `false`/`undefined` preserves existing proofs as-is.
    */
   readonly normalizeExistingProofs?: boolean;
+  /**
+   * How each signature scheme signs the activity, as decided when it was
+   * sent: by `SendActivityOptions.signing` and the signing callbacks.
+   * A scheme that is left out follows the policy of the worker.  Absent on
+   * messages from producers that decided nothing, or that predate it.
+   */
+  readonly signing?: SigningSettings;
   readonly traceContext: Readonly<Record<string, string>>;
 }
 
@@ -109,6 +117,13 @@ export interface OutboxMessage {
   readonly inbox: string;
   readonly sharedInbox: boolean;
   readonly actorIds?: readonly string[];
+  /**
+   * How each HTTP signature scheme signs the delivery, as decided when
+   * the activity was sent.  A scheme that is left out follows the policy of
+   * the worker.  Absent on messages from producers that decided nothing, or
+   * that predate it.
+   */
+  readonly signing?: SigningSettings;
   readonly started: string;
   readonly attempt: number;
   readonly headers: Readonly<Record<string, string>>;

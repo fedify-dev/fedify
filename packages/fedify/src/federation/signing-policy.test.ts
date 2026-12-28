@@ -938,6 +938,10 @@ test("createSigningPolicyDiagnosisClaim() diagnoses other policies and keys afre
   };
   strictEqual(claim(changed, id, [keys.rsa2048]), true);
   strictEqual(claim(changed, id, [keys.rsa2048]), false);
+  // The deliveries with the first policy are not forgotten, since activities
+  // can be sent with different policies at the same time, e.g., with signing
+  // settings of their own:
+  strictEqual(claim(policy, id, [keys.rsa2048]), false);
   // Without an explicit policy, keys, or an activity ID, nothing is
   // remembered:
   strictEqual(claim(undefined, id, [keys.rsa2048]), true);
@@ -1417,17 +1421,19 @@ test("Context.getDocumentLoader() gives a custom factory the keys the policy cho
         ...(custom
           ? {
               authenticatedDocumentLoaderFactory: (identity, options) => {
+                const signingKeys = options?.signingKeys;
+                // Without a signing callback, the keys are known already:
+                ok(typeof signingKeys !== "function");
                 factoryCalls.push({
                   identity: identity.keyId.href,
                   signingKeys:
-                    options?.signingKeys == null
+                    signingKeys == null
                       ? undefined
                       : {
                           httpSignatures:
-                            options.signingKeys.httpSignatures?.keyId.href,
+                            signingKeys.httpSignatures?.keyId.href,
                           httpMessageSignatures:
-                            options.signingKeys.httpMessageSignatures?.keyId
-                              .href,
+                            signingKeys.httpMessageSignatures?.keyId.href,
                         },
                 });
                 return getAuthenticatedDocumentLoader(identity, {
@@ -1782,12 +1788,13 @@ test("Context.getDocumentLoader() gives a custom factory an Ed25519 key for RFC 
         ...(custom
           ? {
               authenticatedDocumentLoaderFactory: (identity, options) => {
+                const signingKeys = options?.signingKeys;
+                ok(typeof signingKeys !== "function");
                 factoryCalls.push({
                   identity: identity.keyId.href,
-                  httpSignatures:
-                    options?.signingKeys?.httpSignatures?.keyId.href,
+                  httpSignatures: signingKeys?.httpSignatures?.keyId.href,
                   httpMessageSignatures:
-                    options?.signingKeys?.httpMessageSignatures?.keyId.href,
+                    signingKeys?.httpMessageSignatures?.keyId.href,
                 });
                 return getAuthenticatedDocumentLoader(identity, {
                   ...options,

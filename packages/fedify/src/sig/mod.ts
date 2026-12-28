@@ -70,6 +70,8 @@ export type {
   SignaturePolicyViolation,
   SignatureSchemePolicy,
   SigningPolicy,
+  SigningSetting,
+  SigningSettings,
   VerificationPolicy,
 } from "./policy.ts";
 export {

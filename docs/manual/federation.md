@@ -423,6 +423,19 @@ makes a loader.  Fedify has already diagnosed the `signaturePolicy` and
 values, e.g., by passing the options on as they are, does not warn again,
 while one made with another policy or other keys does.
 
+If the policy has a [signing callback](#deciding-how-to-sign-in-a-callback)
+for an HTTP signature scheme, how to sign is decided for each document, after
+the factory has been called.  The factory then gets the key that would sign
+if every callback chose the default behavior, and `signingKeys` is a function
+that takes the URL of a document, calls the callbacks, and returns the keys
+that they choose.  `getAuthenticatedDocumentLoader()` calls the function each
+time its loader is called, and signs every request that follows from that
+call, i.e., redirects, alternate document links, and signature retries, with
+the keys that it returned, or with no signature if it returned none.
+So a factory that passes its options on still signs as the default loader
+does, while a factory that reads `signingKeys` has to tell the two forms
+apart.
+
 ### `contextLoaderFactory`
 
 *This API is available since Fedify 1.4.0.*
@@ -642,7 +655,11 @@ Each scheme takes a `sign` and a `verify` setting:
  -  `sign: false` makes Fedify send nothing signed with the scheme.
     `sign: { prefer: [...] }` lists, in order of preference, what to sign
     with; Fedify signs with the first of the actor's keys that matches the
-    first entry that any key matches.
+    first entry that any key matches.  `sign: "default"` is the same as
+    omitting the setting.  `sign` can also be
+    a [callback](#deciding-how-to-sign-in-a-callback), and
+    `~Context.sendActivity()` can override it for [a single
+    activity](./send.md#choosing-signatures-for-a-single-activity).
  -  `verify: false` makes the scheme unable to authenticate anything.
     `verify: { allow: [...] }` lists what the scheme accepts.
  -  An omitted setting keeps the default behavior below.  So does omitting
@@ -852,6 +869,128 @@ that you pass to `~Context.sendActivity()`, never sign HTTP requests,
 whatever the policy prefers, since their IDs do not lead verifiers to
 a `CryptographicKey`; they only make Object Integrity Proofs.
 
+#### Deciding how to sign in a callback
+
+The `sign` setting of a scheme can be a function, which decides the setting
+for each activity instead of once for the whole application.  E.g.,
+an application that moves its actors to Object Integrity Proofs in stages can
+keep some of them from attaching new proofs to their `Create` activities:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+import { Create } from "@fedify/vocab";
+
+interface AppData {
+  useLegacySignatures(identifier: string): Promise<boolean>;
+}
+
+const federation = createFederation<AppData>({
+  kv,
+  signaturePolicy: {
+    objectIntegrityProofs: {
+      async sign(ctx, { activity, sender }) {
+        if (
+          activity instanceof Create &&
+          sender.type === "actor" &&
+          await ctx.data.useLegacySignatures(sender.identifier)
+        ) {
+          return false;
+        }
+        return { prefer: ["eddsa-jcs-2022"] };
+      },
+    },
+  },
+});
+~~~~
+
+A callback gets the `Context` and what is about to be signed, and returns what
+the `sign` setting would otherwise be: `false`, `{ prefer: [...] }`, or
+`"default"`.  Returning `undefined` is the same as returning `"default"`.
+It can be asynchronous.  The `verify` settings cannot be callbacks.
+
+The callbacks of `linkedDataSignatures` and `objectIntegrityProofs` get
+the `activity` and its `sender`, which is either
+`{ type: "actor", identifier }` or, if key pairs were passed to
+`~Context.sendActivity()`, `{ type: "keys", keyIds }`.  Fedify calls
+the callback of each scheme once per `~Context.sendActivity()` call, after
+the [activity transformers](./send.md#activity-transformers) and before it
+creates any signature or proof.  A scheme that the call sets in
+its [`signing` option](./send.md#choosing-signatures-for-a-single-activity)
+does not have its callback called.
+
+The callbacks of `httpSignatures` and `httpMessageSignatures` are called for
+two kinds of requests, which the `kind` of their input tells apart:
+
+`"delivery"`
+:   The requests that deliver an activity.  The input has the `activity` and
+    its `sender` as above.
+
+`"document-fetch"`
+:   The requests of an [authenticated document
+    loader](./context.md#getting-an-authenticated-documentloader).  The input
+    has the `url` that the loader was called with and the `signer`, which has
+    the same shape as a `sender`.  Fedify calls the callbacks each time
+    the loader is called, and signs the redirects, alternate document links,
+    and signature retries that follow from that call as decided for that URL.
+
+E.g., an application can sign the documents that one of its actors fetches
+from a server that is known to accept Ed25519 keys with such a key, while
+deliveries and other fetches are signed as usual:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpMessageSignatures: {
+      sign(_ctx, input) {
+        if (
+          input.kind === "document-fetch" &&
+          input.signer.type === "actor" &&
+          input.signer.identifier === "alice" &&
+          input.url.origin === "https://social.example"
+        ) {
+          return { prefer: [{ name: "Ed25519" }] };
+        }
+        return undefined;
+      },
+    },
+  },
+});
+~~~~
+
+What the callbacks decide for an activity is stored in its queued messages,
+with `undefined` stored as `"default"`, so
+[fan-out](./send.md#how-fan-out-works) and retries sign as decided without
+calling the callbacks again, even if the workers have another policy.  The
+workers therefore have to run Fedify 2.5.0 or later before such an activity is
+enqueued.
+
+If a callback returns an invalid setting, or throws, the call of
+`~Context.sendActivity()` or of the document loader fails with that error.
+
+Fedify does not call the callbacks, so that their schemes sign by default,
+in these cases:
+
+ -  When `~InboxContext.forwardActivity()` or [portable inbox
+    forwarding](./portable.md) forwards an activity.
+ -  When a queue worker loads documents to parse a queued activity.
+ -  When a queue worker gets a message that stores no decision for a scheme,
+    e.g., one that was enqueued before the callback was added.
+
+> [!TIP]
+> TypeScript widens the type of the only literal that an `async` function
+> returns, so an `async` callback that returns nothing but `false`, or nothing
+> but `"default"`, does not type-check.  Write `return false as const;`,
+> declare the return type, or make the callback synchronous.
+
 #### How the policy applies
 
 When sending:
@@ -895,6 +1034,12 @@ When sending:
     forwarding](./portable.md) keep the Linked Data Signatures and Object
     Integrity Proofs of the forwarded activity as they are, since Fedify does
     not create them.  The policy only chooses how to sign the HTTP requests.
+ -  The settings that the [`signing`
+    option](./send.md#choosing-signatures-for-a-single-activity) of
+    `~Context.sendActivity()` or a [signing
+    callback](#deciding-how-to-sign-in-a-callback) gives for an activity are
+    stored in its queued messages.  Unlike the policy itself, they do not
+    change for the messages already in the queue when you change the policy.
  -  Fedify creates Linked Data Signatures and Object Integrity Proofs before it
     enqueues an activity for delivery, but signs HTTP requests when the queue
     delivers them.  So if you change the policy and restart the server, the

@@ -120,11 +120,14 @@ import {
 } from "../sig/ld.ts";
 import { getKeyOwner, type GetKeyOwnerOptions } from "../sig/owner.ts";
 import {
+  applySigningSettings,
   getSignaturePolicyWarnings,
   getSigningAlgorithms,
   isSigningDisabled,
   normalizeSignaturePolicy,
+  normalizeSigningSettings,
   type SignaturePolicy,
+  type SigningSettings,
 } from "../sig/policy.ts";
 import {
   getAuthenticationOrigin,
@@ -295,6 +298,14 @@ import {
   type SigningPolicyDiagnosisClaim,
   type SigningSubject,
 } from "./signing-policy.ts";
+import {
+  hasHttpSigningCallback,
+  resolveHttpSigningSettings,
+  resolveSigningSettings,
+  type SigningCallbacks,
+  type SigningIdentity,
+  splitSignaturePolicy,
+} from "./signing.ts";
 import {
   assertSupportedCompoundProofShape,
   signOutgoingActivity,
@@ -876,6 +887,18 @@ export class FederationImpl<TContextData>
     plan: HttpSigningPlan,
     factoryOpts?: DocumentLoaderFactoryOptions,
   ) => DocumentLoader;
+  /**
+   * Gets a document loader that plans how to sign each time it is called,
+   * with the URL it is called with, and signs every request that follows
+   * from that call as planned.  It does not sign them if the plan is empty.
+   * A custom authenticated document loader factory, which is called once,
+   * gets the given identity, and a function that gives the planned keys.
+   */
+  authenticatedDocumentLoaderForPlanner: (
+    planner: (url: URL) => Promise<HttpSigningPlan>,
+    identity: SenderKeyPair<CryptoKeyLike>,
+    factoryOpts?: DocumentLoaderFactoryOptions,
+  ) => DocumentLoader;
   allowPrivateAddress: boolean;
   userAgent?: GetUserAgentOptions | string;
   onOutboxError?: OutboxErrorHandler;
@@ -883,8 +906,14 @@ export class FederationImpl<TContextData>
   signatureTimeWindow: Temporal.Duration | Temporal.DurationLike | false;
   maxHttpSignatures: number;
   skipSignatureVerification: boolean;
-  /** The normalized {@link FederationOptions.signaturePolicy}. */
+  /**
+   * The normalized {@link FederationOptions.signaturePolicy}, without its
+   * signing callbacks: a scheme whose `sign` setting is a callback has no
+   * `sign` setting here.
+   */
   signaturePolicy?: SignaturePolicy;
+  /** The signing callbacks of {@link FederationOptions.signaturePolicy}. */
+  signingCallbacks?: SigningCallbacks<TContextData>;
   /**
    * Tells whether a delivery should warn if no key satisfies the signature
    * policy, so that an activity sent to many inboxes warns once.
@@ -931,7 +960,11 @@ export class FederationImpl<TContextData>
     if (options.maxHttpSignatures !== undefined) {
       validateMaxSignatures(options.maxHttpSignatures, "maxHttpSignatures");
     }
-    this.signaturePolicy = normalizeSignaturePolicy(options.signaturePolicy);
+    const signaturePolicyParts = splitSignaturePolicy(options.signaturePolicy);
+    this.signaturePolicy = normalizeSignaturePolicy(
+      signaturePolicyParts.policy,
+    );
+    this.signingCallbacks = signaturePolicyParts.callbacks;
     for (const warning of getSignaturePolicyWarnings(this.signaturePolicy, {
       firstKnock: options.firstKnock,
       skipSignatureVerification: options.skipSignatureVerification,
@@ -1228,6 +1261,53 @@ export class FederationImpl<TContextData>
           // The authenticated document loader does not cache.
           cacheEnabled: userAuthFactory == null ? false : undefined,
         },
+      );
+    };
+    this.authenticatedDocumentLoaderForPlanner = (
+      planner,
+      identity,
+      factoryOpts,
+    ) => {
+      if (userAuthFactory == null) {
+        // The built-in loader for a plan signs the redirects, alternate
+        // document links, and signature retries of a call with that plan,
+        // and is instrumented, so one is made for each call:
+        return async (url, loadOptions) => {
+          loadOptions?.signal?.throwIfAborted();
+          const plan = await planner(new URL(url));
+          return await this.authenticatedDocumentLoaderForPlan(
+            plan,
+            factoryOpts,
+          )(url, loadOptions);
+        };
+      }
+      // A custom factory is called once, before any document is known, so
+      // it gets a function that gives the keys for each document; if it
+      // passes its options on to getAuthenticatedDocumentLoader(),
+      // the loader signs as the built-in one does:
+      const signingKeys = async (url: URL) =>
+        getHttpSigningKeys(await planner(url));
+      return instrumentDocumentLoader(
+        userAuthFactory(
+          {
+            keyId: identity.keyId,
+            privateKey: asCryptoKey(identity.privateKey),
+          },
+          {
+            ...factoryOpts,
+            ...(this.signaturePolicy == null
+              ? { signingKeys }
+              : {
+                  signaturePolicy: this.signaturePolicy,
+                  // The planner diagnoses the keys that it chooses:
+                  signingKeys: markDiagnosedSigningKeys(
+                    signingKeys,
+                    this.signaturePolicy,
+                  ),
+                }),
+          },
+        ),
+        { meterProvider: this._meterProvider, kind: "object" },
       );
     };
     this.authenticatedDocumentLoaderFactory = (identity, factoryOpts) =>
@@ -1770,6 +1850,7 @@ export class FederationImpl<TContextData>
       collectionSync: message.collectionSync,
       orderingKey: message.orderingKey,
       normalizeExistingProofs: message.normalizeExistingProofs,
+      signing: message.signing,
       activityJsonLd: message.activity,
       observation,
       worker,
@@ -2027,10 +2108,13 @@ export class FederationImpl<TContextData>
         observation,
         allowPrivateAddress: this.allowPrivateAddress,
         keys,
-        signaturePolicy: this.signaturePolicy,
+        signaturePolicy: applySigningSettings(
+          this.signaturePolicy,
+          message.signing,
+        ),
         diagnoseSigningPolicy: () =>
           this.claimSigningPolicyDiagnosis(
-            this.signaturePolicy,
+            applySigningSettings(this.signaturePolicy, message.signing),
             message.activityId,
             keys,
           ),
@@ -2555,10 +2639,13 @@ export class FederationImpl<TContextData>
           observation,
           allowPrivateAddress: this.allowPrivateAddress,
           keys,
-          signaturePolicy: this.signaturePolicy,
+          signaturePolicy: applySigningSettings(
+            this.signaturePolicy,
+            message.signing,
+          ),
           diagnoseSigningPolicy: () =>
             this.claimSigningPolicyDiagnosis(
-              this.signaturePolicy,
+              applySigningSettings(this.signaturePolicy, message.signing),
               message.activityId,
               keys,
             ),
@@ -3815,6 +3902,69 @@ export class FederationImpl<TContextData>
     return this.authenticatedDocumentLoaderForPlan(plan, factoryOpts);
   }
 
+  /**
+   * Gets a document loader that asks the signing callbacks of the HTTP
+   * signature schemes how to sign each document it fetches.  The callbacks
+   * are called each time the loader is called, with the URL it is called
+   * with, and the requests that follow from that call, i.e., redirects,
+   * alternate document links, and signature retries, are signed as they
+   * decided.
+   * @param context The context to call the callbacks with.
+   * @param keys The keys of the signer.
+   * @param signer Who signs the requests.
+   * @param subject What the loader signs, for diagnostics.
+   * @param defaultKey Chooses the key for a scheme that signs by default.
+   *                   The first RSA key that uses SHA-256 by default.
+   * @returns The document loader, which does not sign the requests if no key
+   *          can sign HTTP requests.
+   */
+  getAuthenticatedDocumentLoaderForCallbacks<
+    K extends SenderKeyPair<CryptoKeyLike>,
+  >(
+    context: Context<TContextData>,
+    keys: readonly K[],
+    signer: SigningIdentity,
+    subject: SigningSubject,
+    defaultKey: (keys: readonly K[]) => K | null = getFirstRsaSha256Key,
+  ): DocumentLoader {
+    // A custom factory takes a single identity before any document is
+    // known: the one that would sign if every callback chose the default,
+    // or else any key that can sign HTTP requests:
+    const identity =
+      getPrimaryIdentity(
+        planHttpSigning(
+          this.signaturePolicy,
+          keys,
+          { ...subject, diagnose: false },
+          defaultKey,
+        ),
+      ) ?? keys.find(canSignHttpRequests);
+    if (identity == null) return this.documentLoaderFactory();
+    // The settings that the callbacks return are applied to the policy,
+    // which gives the same policy object for the same settings, so each
+    // policy is diagnosed once for this loader:
+    const diagnosed = new WeakSet<object>();
+    return this.authenticatedDocumentLoaderForPlanner(async (url) => {
+      const signaturePolicy = applySigningSettings(
+        this.signaturePolicy,
+        await resolveHttpSigningSettings(this.signingCallbacks, context, {
+          kind: "document-fetch",
+          url,
+          signer,
+        }),
+      );
+      const diagnose =
+        signaturePolicy == null || !diagnosed.has(signaturePolicy);
+      if (signaturePolicy != null) diagnosed.add(signaturePolicy);
+      return planHttpSigning(
+        signaturePolicy,
+        keys,
+        { ...subject, diagnose },
+        defaultKey,
+      );
+    }, identity);
+  }
+
   #getLoaderOptions(origin: URL | string): DocumentLoaderFactoryOptions {
     origin =
       typeof origin === "string" ? new URL(origin).origin : origin.origin;
@@ -3854,6 +4004,12 @@ export class FederationImpl<TContextData>
       worker,
       provenance = getOutboundProvenance(ctx),
     } = options;
+    // The settings decided when the activity was sent replace the `sign`
+    // settings of the policy of this stage:
+    const signaturePolicy = applySigningSettings(
+      this.signaturePolicy,
+      options.signing,
+    );
     observation?.setPhase("validation");
     const validateActivity = () => {
       if (activity.id == null) {
@@ -3889,7 +4045,7 @@ export class FederationImpl<TContextData>
       }
       const rsaKey = ldSignable
         ? resolveSigningKey(
-            this.signaturePolicy,
+            signaturePolicy,
             "linkedDataSignatures",
             keys.filter(({ keyId }) => !isPortableKeyId(keyId)),
             getFirstRsaSha256Key,
@@ -3920,7 +4076,7 @@ export class FederationImpl<TContextData>
           contextLoader,
           tracerProvider: this.tracerProvider,
           appendToExistingProofs: false,
-          signaturePolicy: this.signaturePolicy,
+          signaturePolicy,
           // Context.sendActivity(), which every activity sent here comes
           // through, has already signed it with the same policy, and logged
           // why no proof is created, if the policy is the reason:
@@ -3970,7 +4126,7 @@ export class FederationImpl<TContextData>
       // If the policy says anything about signing Linked Data Signatures,
       // resolveSigningKey() has already logged why no key is chosen.
       if (
-        getSigningAlgorithms(this.signaturePolicy, "linkedDataSignatures") ===
+        getSigningAlgorithms(signaturePolicy, "linkedDataSignatures") ===
         undefined
       ) {
         logger.warn(
@@ -4016,7 +4172,7 @@ export class FederationImpl<TContextData>
     // when Context.sendActivity() called it.
     if (
       !hasProof &&
-      getSigningAlgorithms(this.signaturePolicy, "objectIntegrityProofs") ===
+      getSigningAlgorithms(signaturePolicy, "objectIntegrityProofs") ===
         undefined
     ) {
       logger.warn(
@@ -4084,10 +4240,10 @@ export class FederationImpl<TContextData>
                 observation: delivery,
                 allowPrivateAddress: this.allowPrivateAddress,
                 keys,
-                signaturePolicy: this.signaturePolicy,
+                signaturePolicy,
                 diagnoseSigningPolicy: () =>
                   this.claimSigningPolicyDiagnosis(
-                    this.signaturePolicy,
+                    signaturePolicy,
                     sendActivityId,
                     keys,
                   ),
@@ -4175,6 +4331,7 @@ export class FederationImpl<TContextData>
             ...observation?.continuation(inbox),
             sharedInbox: inboxes[inbox].sharedInbox,
             actorIds: [...inboxes[inbox].actorIds],
+            ...(options.signing == null ? {} : { signing: options.signing }),
             started: new Date().toISOString(),
             attempt: 0,
             headers:
@@ -6504,6 +6661,18 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       }
       return identifierPromise.then(async (identifier) => {
         if (identifier == null) return this.documentLoader;
+        if (hasHttpSigningCallback(this.federation.signingCallbacks)) {
+          return this.federation.getAuthenticatedDocumentLoaderForCallbacks(
+            this,
+            await this.getKeyPairsFromIdentifier(identifier),
+            { type: "actor", identifier },
+            {
+              description:
+                "the document loader's requests for actor {identifier}",
+              properties: { identifier },
+            },
+          );
+        }
         if (hasHttpSigningPolicy(this.federation.signaturePolicy)) {
           return this.federation.getAuthenticatedDocumentLoaderForKeys(
             await this.getKeyPairsFromIdentifier(identifier),
@@ -6522,6 +6691,20 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
               privateKey: asCryptoKey(pair.privateKey),
             });
       });
+    }
+    if (hasHttpSigningCallback(this.federation.signingCallbacks)) {
+      return this.federation.getAuthenticatedDocumentLoaderForCallbacks(
+        this,
+        [identity],
+        { type: "keys", keyIds: [identity.keyId] },
+        {
+          description: "the authenticated document loader's requests",
+          properties: { keyId: identity.keyId.href },
+        },
+        // As without a callback, a scheme that signs by default signs with
+        // the given key:
+        (keys) => keys[0] ?? null,
+      );
     }
     return this.federation.authenticatedDocumentLoaderFactory({
       keyId: identity.keyId,
@@ -6745,6 +6928,8 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     activityJsonLd?: unknown,
   ): Promise<boolean> {
     const logger = getLogger(["fedify", "federation", "outbox"]);
+    // Invalid settings are rejected before anything is prepared:
+    const explicitSigning = normalizeSigningSettings(options.signing);
     observation?.setPhase("sender-resolution");
     let keys: SenderKeyPair<CryptoKeyLike>[];
     let identifier: string | null = null;
@@ -6911,6 +7096,27 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
         "The activity to send must have at least one actor property.",
       );
     }
+    // How each signature scheme signs this send is decided once, here, after
+    // the activity transformers and before any new signature or proof is
+    // created: a scheme set by the call signs as the call says, and any other
+    // scheme with a signing callback signs as the callback says.  The decision
+    // travels with the activity, so every stage that signs it follows it.
+    const signing = await resolveSigningSettings(
+      this.federation.signingCallbacks,
+      explicitSigning,
+      this,
+      {
+        activity,
+        sender:
+          identifier == null
+            ? { type: "keys", keyIds: keys.map(({ keyId }) => keyId) }
+            : { type: "actor", identifier },
+      },
+    );
+    const signaturePolicy = applySigningSettings(
+      this.federation.signaturePolicy,
+      signing,
+    );
     // Pre-sign with Object Integrity Proofs before fanout so that all
     // recipients receive the same signed activity.  Uses Multikey IDs so that
     // verifiers can look up the correct key type in the actor document.
@@ -6934,10 +7140,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     observation?.setPhase("signing");
     if (
       actorKeyPairs != null &&
-      !isSigningDisabled(
-        this.federation.signaturePolicy,
-        "objectIntegrityProofs",
-      ) &&
+      !isSigningDisabled(signaturePolicy, "objectIntegrityProofs") &&
       activityJsonLd != null &&
       !contextMatches &&
       actorKeyPairs.some(
@@ -6976,7 +7179,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
         contextLoader: this.contextLoader,
         tracerProvider: this.tracerProvider,
         appendToExistingProofs: actorKeyPairs != null,
-        signaturePolicy: this.federation.signaturePolicy,
+        signaturePolicy,
       },
     );
     activity = signed.activity;
@@ -7035,6 +7238,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     ) {
       await this.federation.sendActivity(keys, inboxes, activity, {
         ...opts,
+        signing,
         activityJsonLd,
         normalizeExistingProofs:
           proofCreated || options.normalizeExistingProofs,
@@ -7098,6 +7302,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       collectionSync: opts.collectionSync,
       orderingKey: options.orderingKey,
       normalizeExistingProofs: proofCreated || options.normalizeExistingProofs,
+      ...(signing == null ? {} : { signing }),
       traceContext: carrier,
     };
     if (!this.federation.manuallyStartQueue) {
@@ -8563,6 +8768,11 @@ interface SendActivityInternalOptions<TContextData> {
   readonly collectionSync?: string;
   readonly orderingKey?: string;
   readonly normalizeExistingProofs?: boolean;
+  /**
+   * How each signature scheme signs the activity, as decided when it was
+   * sent.  A scheme that is left out follows the signature policy.
+   */
+  readonly signing?: SigningSettings;
   /**
    * The compact JSON-LD document the activity was already serialized into,
    * when the caller has one.  Reusing it keeps a document that embeds a

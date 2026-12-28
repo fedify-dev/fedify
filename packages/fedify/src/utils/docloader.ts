@@ -5,6 +5,7 @@ import {
   type DocumentLoaderFactoryOptions,
   type DocumentLoaderOptions,
   FetchError,
+  getDocumentLoader,
   getRemoteDocument,
   logRequest,
   type RemoteDocument,
@@ -94,6 +95,18 @@ export interface HttpSigningKeys {
   readonly httpMessageSignatures?: {
     readonly keyId: URL;
     readonly privateKey: CryptoKeyLike;
+    /**
+     * How many HTTP Message Signatures (RFC 9421) a request may carry.
+     * With `"first-match"`, a request carries a single signature, so
+     * an `Accept-Signature` challenge that asks for more than one is not
+     * answered.  If omitted, every signature a challenge asks for is made.
+     *
+     * Fedify sets it when an explicit `sign` setting has chosen the key.
+     * An explicit `sign` setting of
+     * the {@link AuthenticatedDocumentLoaderFactoryOptions.signaturePolicy}
+     * takes precedence over it.
+     */
+    readonly mode?: "first-match";
   };
 }
 
@@ -147,8 +160,27 @@ export interface AuthenticatedDocumentLoaderFactoryOptions extends DocumentLoade
    * diagnosed them with the policy.  A factory that signs requests with
    * another identity than the one it gets should remove this property from
    * the options it passes on.
+   *
+   * It can also be a function that gives the keys for each document.
+   * {@link getAuthenticatedDocumentLoader} calls it once each time
+   * the loader is called, with the URL that the loader was called with, and
+   * signs every request that follows from that call with the keys it
+   * returns, i.e., redirects, alternate document links, and signature
+   * retries as well.  If it returns no key that can sign, or the policy
+   * rules all of them out, the document is fetched without a signature.
+   * An invalid key, or an error that the function throws, fails that call
+   * of the loader.
+   *
+   * Fedify gives a custom
+   * `FederationOptions.authenticatedDocumentLoaderFactory` such a function
+   * when `FederationOptions.signaturePolicy` has a signing callback for
+   * an HTTP signature scheme, since the callback decides how to sign for
+   * each document.  The function calls the callbacks and returns the keys
+   * that they choose.
    */
-  signingKeys?: HttpSigningKeys;
+  signingKeys?:
+    | HttpSigningKeys
+    | ((url: URL) => HttpSigningKeys | Promise<HttpSigningKeys>);
 }
 
 /**
@@ -196,6 +228,11 @@ export interface GetAuthenticatedDocumentLoaderOptions extends AuthenticatedDocu
  * @throws {TypeError} If the key is invalid or unsupported, or if
  *                    the {@link AuthenticatedDocumentLoaderFactoryOptions.signaturePolicy}
  *                    lets no HTTP signature scheme sign with the key.
+ *                    If the {@link AuthenticatedDocumentLoaderFactoryOptions.signingKeys}
+ *                    option is a function, the keys are not known yet, so
+ *                    it is not thrown here: the loader rejects with it for
+ *                    an invalid key, and fetches without a signature if no
+ *                    scheme signs.
  * @throws {RangeError} If the `timeout` option is invalid.
  * @since 0.4.0
  */
@@ -203,6 +240,12 @@ export function getAuthenticatedDocumentLoader(
   identity: { keyId: URL; privateKey: CryptoKeyLike },
   options: GetAuthenticatedDocumentLoaderOptions = {},
 ): DocumentLoader {
+  if (typeof options.signingKeys === "function") {
+    return createDeferredAuthenticatedDocumentLoader(
+      options.signingKeys,
+      options,
+    );
+  }
   if (options.signingKeys != null) {
     return createAuthenticatedDocumentLoader(
       planHttpSigningWithKeys(options.signaturePolicy, options.signingKeys, {
@@ -235,6 +278,53 @@ export function getAuthenticatedDocumentLoader(
     (keys) => keys[0] ?? null,
   );
   return createAuthenticatedDocumentLoader(plan, options);
+}
+
+/**
+ * Makes an authenticated document loader that learns the keys to sign with
+ * each time it is called.  The requests that follow from a call, i.e.,
+ * redirects, alternate document links, and signature retries, are signed as
+ * planned for the URL that the loader was called with.
+ * @param resolveKeys Gives the keys for the URL that the loader is called
+ *                    with.
+ * @param options The options for the document loader.
+ * @returns The document loader.
+ */
+function createDeferredAuthenticatedDocumentLoader(
+  resolveKeys: (url: URL) => HttpSigningKeys | Promise<HttpSigningKeys>,
+  options: GetAuthenticatedDocumentLoaderOptions,
+): DocumentLoader {
+  const { signaturePolicy } = options;
+  // The function that Fedify gives a custom factory returns keys that Fedify
+  // has chosen and diagnosed, so they are not diagnosed again:
+  const diagnose = !isDiagnosedSigningKeys(resolveKeys, signaturePolicy);
+  let unsigned: DocumentLoader | undefined;
+  return async (url, loadOptions) => {
+    loadOptions?.signal?.throwIfAborted();
+    const plan = planHttpSigningWithKeys(
+      signaturePolicy,
+      await resolveKeys(new URL(url)),
+      {
+        description: "the requests of the authenticated document loader",
+        diagnose,
+      },
+    );
+    if (plan.rfc9421 == null && plan.draft == null) {
+      // No scheme signs this document, so it is fetched as it is without
+      // an identity:
+      unsigned ??= getDocumentLoader({
+        allowPrivateAddress: options.allowPrivateAddress,
+        userAgent: options.userAgent,
+        maxRedirection: options.maxRedirection,
+        timeout: options.timeout,
+      });
+      return await unsigned(url, loadOptions);
+    }
+    return await createAuthenticatedDocumentLoader(plan, options)(
+      url,
+      loadOptions,
+    );
+  };
 }
 
 /**

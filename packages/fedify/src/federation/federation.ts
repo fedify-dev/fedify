@@ -18,7 +18,6 @@ import type {
 import type { MeterProvider, TracerProvider } from "@opentelemetry/api";
 import type { ActivityTransformer } from "../compat/types.ts";
 import type { HttpMessageSignaturesSpec } from "../sig/http.ts";
-import type { SignaturePolicy } from "../sig/policy.ts";
 import type { AuthenticatedDocumentLoaderFactoryOptions } from "../utils/docloader.ts";
 import type {
   ActorAliasMapper,
@@ -60,6 +59,7 @@ import type {
 import type { MessageQueue } from "./mq.ts";
 import type { Message } from "./queue.ts";
 import type { RetryPolicy } from "./retry.ts";
+import type { FederationSignaturePolicy } from "./signing.ts";
 import type { TaskRegistry } from "./tasks/mod.ts";
 
 /**
@@ -1161,6 +1161,14 @@ export interface FederationOptions<TContextData> {
    * that does not pass its options on therefore signs requests only with
    * HTTP Message Signatures.
    *
+   * If the policy has a signing callback for an HTTP signature scheme, how
+   * to sign is decided for each document, after the factory has been called.
+   * The identity is then the key that would sign if every callback chose
+   * the default behavior, and `signingKeys` is a function that takes the URL
+   * of a document, calls the callbacks, and returns the keys that they
+   * choose, which `getAuthenticatedDocumentLoader()` calls each time its
+   * loader is called.
+   *
    * Any `AuthenticatedDocumentLoaderFactory` of `@fedify/vocab-runtime`
    * can be set; the options are typed as
    * {@link AuthenticatedDocumentLoaderFactoryOptions} since Fedify 2.5.0.
@@ -1330,8 +1338,9 @@ export interface FederationOptions<TContextData> {
    * signatures whose keys (or cryptosuites, for Object Integrity Proofs)
    * match one of the entries.
    *
-   * An omitted scheme or direction keeps Fedify's default behavior.  Setting
-   * this option to `null` is equivalent to omitting it.
+   * An omitted scheme or direction keeps Fedify's default behavior, and so
+   * does a `sign` direction set to `"default"`.  Setting this option to
+   * `null` is equivalent to omitting it.
    *
    * ```typescript
    * import { createFederation, MemoryKvStore } from "@fedify/fedify";
@@ -1350,17 +1359,66 @@ export interface FederationOptions<TContextData> {
    * });
    * ```
    *
-   * The policy is plain data, so it can be read from a configuration file.
+   * A policy made only of such values is plain data, so it can be read from
+   * a configuration file.
+   *
+   * A `sign` direction can also be a callback, which decides the setting
+   * for each activity that `Context.sendActivity()` sends: it gets
+   * the context and the activity with its sender, and returns what
+   * the `sign` direction would otherwise be set to, or `undefined` for
+   * the default behavior.  It runs once per scheme and activity, after
+   * the activity transformers and before any signature or proof is created,
+   * and what it returns is stored in the queued messages, so the workers
+   * sign as it decided.  The callbacks of the two HTTP signature schemes are
+   * also called for the documents that an authenticated document loader
+   * fetches, with the URL that the loader was called with and the signer;
+   * their input tells the two cases apart by its `kind`.
+   * `SendActivityOptions.signing` overrides the `sign` directions for
+   * a single send, without calling the callbacks of the schemes it sets.
+   * The `verify` directions cannot be callbacks.
+   *
+   * ```typescript
+   * import { createFederation, MemoryKvStore } from "@fedify/fedify";
+   * import { Create } from "@fedify/vocab";
+   *
+   * createFederation<{ legacyActors: Set<string> }>({
+   *   kv: new MemoryKvStore(),
+   *   signaturePolicy: {
+   *     objectIntegrityProofs: {
+   *       // No new proof on the Create activities of some actors:
+   *       sign(ctx, { activity, sender }) {
+   *         if (
+   *           activity instanceof Create &&
+   *           sender.type === "actor" &&
+   *           ctx.data.legacyActors.has(sender.identifier)
+   *         ) {
+   *           return false;
+   *         }
+   *         return { prefer: ["eddsa-jcs-2022"] };
+   *       },
+   *     },
+   *   },
+   * });
+   * ```
+   *
+   * Where a callback is not called, its scheme signs by default: when
+   * an activity is forwarded with `InboxContext.forwardActivity()` or by
+   * portable inbox forwarding, when a queue worker gets a message that
+   * records no decision for the scheme, e.g., one that an application
+   * without the callback enqueued, and when a queue worker loads documents
+   * to parse a queued activity.
    *
    * [HTTP Signatures (draft-cavage-http-signatures-12)]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
    * [HTTP Message Signatures (RFC 9421)]: https://www.rfc-editor.org/rfc/rfc9421
    * [Object Integrity Proofs]: https://w3id.org/fep/8b32
    * @throws {TypeError} Thrown when the federation is created if the policy
    *         is invalid, e.g., a `prefer` or `allow` list is empty, or an
-   *         entry names an unsupported algorithm.
+   *         entry names an unsupported algorithm.  What a callback returns
+   *         is checked when it returns, and an invalid value makes the send
+   *         or the fetch fail with a `TypeError`.
    * @since 2.5.0
    */
-  signaturePolicy?: SignaturePolicy | null;
+  signaturePolicy?: FederationSignaturePolicy<TContextData> | null;
 
   /**
    * The HTTP Signatures specification to use for the first signature

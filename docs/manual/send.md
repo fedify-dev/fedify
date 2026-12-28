@@ -1973,6 +1973,59 @@ do not otherwise validate a proof created with a single key.
 > key pairs for each actor, and store them in the database.
 
 
+Choosing signatures for a single activity
+-----------------------------------------
+
+*This API is available since Fedify 2.5.0.*
+
+The [`signaturePolicy`](./federation.md#signaturepolicy) option decides how
+every activity is signed.  The `~SendActivityOptions.signing` option
+overrides it for a single `~Context.sendActivity()` call, separately for each
+signature scheme.  E.g., an application that still creates Linked Data
+Signatures can send an activity to a test server without one:
+
+~~~~ typescript twoslash
+import type { Context } from "@fedify/fedify";
+import type { Activity, Actor } from "@fedify/vocab";
+const ctx = null as unknown as Context<void>;
+const testPeer = null as unknown as Actor;
+const activity = null as unknown as Activity;
+// ---cut-before---
+await ctx.sendActivity({ identifier: "alice" }, testPeer, activity, {
+  signing: {
+    linkedDataSignatures: false,
+    objectIntegrityProofs: { prefer: ["eddsa-jcs-2022"] },
+  },
+});
+~~~~
+
+This call creates no Linked Data Signature, creates an Object Integrity Proof
+with the first key that can make an `eddsa-jcs-2022` proof, and signs the HTTP
+requests as the policy says.  Each field takes what the `sign` setting of
+its scheme takes in the policy:
+
+ -  An omitted field follows the `signaturePolicy` option.
+ -  `false` creates no signature of the scheme.
+ -  `{ prefer: [...] }` lists what to sign with, in order of preference.
+ -  `"default"` makes the scheme sign the way Fedify does by default, whatever
+    the policy says.  E.g., an application whose policy turns off Linked Data
+    Signatures can set `linkedDataSignatures: "default"` to send one activity
+    to a server that accepts nothing else.
+
+A signature or a proof that the activity already carries is kept or replaced
+as described in the sections above; the option only decides what Fedify
+creates.  If the policy has a [signing
+callback](./federation.md#deciding-how-to-sign-in-a-callback) for a scheme
+that the option sets, the callback is not called.
+`~Context.sendActivity()` throws a `TypeError` if the option is invalid,
+e.g., if a `prefer` list is empty.
+
+The settings are stored in the queued messages of the activity, so
+[fan-out](#how-fan-out-works) and retries sign as they say.  The workers
+that process the queue therefore have to run Fedify 2.5.0 or later before
+you send an activity with this option; an older worker ignores it.
+
+
 JSON-LD compatibility workarounds
 ---------------------------------
 

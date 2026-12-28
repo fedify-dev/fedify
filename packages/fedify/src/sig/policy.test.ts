@@ -9,6 +9,7 @@ import {
   throws,
 } from "node:assert/strict";
 import {
+  applySigningSettings,
   checkKeyAlgorithm,
   describeKeyAlgorithm,
   getProofVerificationCacheVariant,
@@ -17,6 +18,7 @@ import {
   getVerificationPolicy,
   keyMatchesAlgorithm,
   normalizeSignaturePolicy,
+  normalizeSigningSettings,
   selectSigningKey,
   type SignaturePolicy,
 } from "./policy.ts";
@@ -77,6 +79,136 @@ test("normalizeSignaturePolicy() keeps valid policies", () => {
   strictEqual(normalizeSignaturePolicy(normalized), normalized);
   // A copy does not share the input's mutability:
   notStrictEqual(normalized, policy);
+});
+
+test('normalizeSignaturePolicy() takes "default" as an omitted sign setting', () => {
+  deepStrictEqual(
+    normalizeSignaturePolicy({
+      httpSignatures: { sign: "default" },
+      objectIntegrityProofs: { sign: "default", verify: false },
+    }),
+    { httpSignatures: {}, objectIntegrityProofs: { verify: false } },
+  );
+  strictEqual(
+    getSigningAlgorithms(
+      { httpSignatures: { sign: "default" } },
+      "httpSignatures",
+    ),
+    undefined,
+  );
+  // It is a signing setting only:
+  throws(
+    () =>
+      normalizeSignaturePolicy({
+        httpSignatures: { verify: "default" },
+      } as unknown as SignaturePolicy),
+    TypeError,
+  );
+});
+
+test("normalizeSigningSettings()", () => {
+  strictEqual(normalizeSigningSettings(undefined), undefined);
+  strictEqual(normalizeSigningSettings(null), undefined);
+  strictEqual(normalizeSigningSettings({}), undefined);
+  strictEqual(
+    normalizeSigningSettings({ httpSignatures: undefined }),
+    undefined,
+  );
+  const settings = normalizeSigningSettings({
+    httpSignatures: false,
+    httpMessageSignatures: "default",
+    linkedDataSignatures: {
+      prefer: [{ signatureType: "RsaSignature2017", algorithm: rsaSha256 }],
+    },
+    objectIntegrityProofs: { prefer: ["eddsa-jcs-2022"] },
+  });
+  deepStrictEqual(settings, {
+    httpSignatures: false,
+    httpMessageSignatures: "default",
+    linkedDataSignatures: {
+      prefer: [{ signatureType: "RsaSignature2017", algorithm: rsaSha256 }],
+    },
+    objectIntegrityProofs: { prefer: ["eddsa-jcs-2022"] },
+  });
+  ok(Object.isFrozen(settings));
+  ok(Object.isFrozen(settings?.linkedDataSignatures));
+  // Normalized settings are returned as they are:
+  strictEqual(normalizeSigningSettings(settings), settings);
+  for (const invalid of [
+    "default",
+    [],
+    { httpSignature: false },
+    { httpSignatures: true },
+    { httpSignatures: "disabled" },
+    { httpSignatures: () => false },
+    { httpSignatures: { prefer: [] } },
+    { httpSignatures: { prefer: [{ name: "Ed25519" }] } },
+    { httpSignatures: { allow: [rsaSha256] } },
+    { objectIntegrityProofs: { prefer: ["unknown"] } },
+  ]) {
+    throws(() => normalizeSigningSettings(invalid), TypeError);
+  }
+  throws(
+    () => normalizeSigningSettings({ httpSignatures: true }),
+    /signing\.httpSignatures must be false, "default", or an object/,
+  );
+});
+
+test("applySigningSettings()", () => {
+  const policy = normalizeSignaturePolicy({
+    httpSignatures: { sign: false, verify: { allow: [rsaSha256] } },
+    httpMessageSignatures: { sign: false },
+    linkedDataSignatures: { sign: false },
+  });
+  // Without settings, the policy is returned as it is:
+  strictEqual(applySigningSettings(policy, undefined), policy);
+  strictEqual(applySigningSettings(policy, {}), policy);
+  strictEqual(applySigningSettings(undefined, undefined), undefined);
+  const applied = applySigningSettings(policy, {
+    httpSignatures: { prefer: [rsaSha256] },
+    httpMessageSignatures: "default",
+    objectIntegrityProofs: false,
+  });
+  deepStrictEqual(applied, {
+    // The verify setting is kept:
+    httpSignatures: {
+      sign: { prefer: [rsaSha256] },
+      verify: { allow: [rsaSha256] },
+    },
+    // A scheme that the settings leave out is kept:
+    linkedDataSignatures: { sign: false },
+    objectIntegrityProofs: { sign: false },
+  });
+  // The result is a normalized policy:
+  strictEqual(normalizeSignaturePolicy(applied), applied);
+  // Equal settings give the same policy object:
+  strictEqual(
+    applySigningSettings(policy, {
+      objectIntegrityProofs: false,
+      httpMessageSignatures: "default",
+      httpSignatures: { prefer: [{ ...rsaSha256 }] },
+    }),
+    applied,
+  );
+  notStrictEqual(
+    applySigningSettings(policy, { objectIntegrityProofs: false }),
+    applied,
+  );
+  // Settings apply without a policy too, and nothing may be left:
+  deepStrictEqual(applySigningSettings(undefined, { httpSignatures: false }), {
+    httpSignatures: { sign: false },
+  });
+  strictEqual(
+    applySigningSettings(
+      { httpSignatures: { sign: false } },
+      { httpSignatures: "default" },
+    ),
+    undefined,
+  );
+  throws(
+    () => applySigningSettings(policy, { httpSignatures: true as never }),
+    TypeError,
+  );
 });
 
 test("normalizeSignaturePolicy() reflects changes to a reused policy", () => {

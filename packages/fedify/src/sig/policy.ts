@@ -154,6 +154,63 @@ export interface VerificationPolicy<T> {
 }
 
 /**
+ * How a signature scheme signs outgoing messages.
+ *
+ *  -  `false`: The scheme does not sign.
+ *  -  `"default"`: The scheme signs the way Fedify does by default, whatever
+ *     the setting it replaces says.
+ *  -  A signing policy: The scheme signs as the policy says.
+ * @template TSign The type of the signing policy.
+ * @since 2.5.0
+ */
+export type SigningSetting<TSign> = false | "default" | TSign;
+
+/**
+ * The signing settings of the signature schemes for a single send, i.e.,
+ * the value of `SendActivityOptions.signing`.  Each property replaces
+ * the `sign` setting of the scheme in `FederationOptions.signaturePolicy`
+ * for that send.  A scheme that is omitted keeps the setting of the policy.
+ * Every value is plain data.
+ * @since 2.5.0
+ */
+export interface SigningSettings {
+  /**
+   * How the requests are signed with [HTTP Signatures
+   * (draft-cavage-http-signatures-12)].
+   *
+   * [HTTP Signatures (draft-cavage-http-signatures-12)]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
+   */
+  readonly httpSignatures?: SigningSetting<
+    SigningPolicy<HttpSignatureAlgorithm>
+  >;
+
+  /**
+   * How the requests are signed with [HTTP Message Signatures (RFC 9421)].
+   *
+   * [HTTP Message Signatures (RFC 9421)]: https://www.rfc-editor.org/rfc/rfc9421
+   */
+  readonly httpMessageSignatures?: SigningSetting<
+    MultipleSigningPolicy<HttpMessageSignatureSigningAlgorithm>
+  >;
+
+  /**
+   * How the activity is signed with Linked Data Signatures.
+   */
+  readonly linkedDataSignatures?: SigningSetting<
+    SigningPolicy<LinkedDataSignatureSuite>
+  >;
+
+  /**
+   * How the activity is signed with [Object Integrity Proofs].
+   *
+   * [Object Integrity Proofs]: https://w3id.org/fep/8b32
+   */
+  readonly objectIntegrityProofs?: SigningSetting<
+    MultipleSigningPolicy<ObjectIntegrityCryptosuite>
+  >;
+}
+
+/**
  * The policy of a signature scheme for both directions.
  * @template TSign The type of the signing policy.
  * @template TVerify The type of the verification policy.
@@ -162,9 +219,10 @@ export interface VerificationPolicy<T> {
 export interface SignatureSchemePolicy<TSign, TVerify> {
   /**
    * How outgoing messages are signed.  `false` disables signing with
-   * the scheme.  If omitted, Fedify signs the way it does by default.
+   * the scheme.  If omitted or `"default"`, Fedify signs the way it does
+   * by default.
    */
-  readonly sign?: false | TSign;
+  readonly sign?: SigningSetting<TSign>;
 
   /**
    * Which incoming signatures are accepted.  `false` disables
@@ -292,7 +350,7 @@ function assertKnownProperties(
   known: readonly string[],
   path: string,
 ): void {
-  for (const key of globalThis.Object.keys(value)) {
+  for (const key of Object.keys(value)) {
     if (!known.includes(key)) {
       throw new TypeError(`Unknown property ${path}.${key}.`);
     }
@@ -394,7 +452,7 @@ function normalizeCryptosuite(
   ) {
     throw new TypeError(
       `Unsupported cryptosuite at ${path}: ${describe(value)}.  Supported: ` +
-        globalThis.Object.keys(CRYPTOSUITE_ALGORITHMS)
+        Object.keys(CRYPTOSUITE_ALGORITHMS)
           .map((s) => JSON.stringify(s))
           .join(", ") +
         ".",
@@ -442,7 +500,10 @@ function normalizeDirection<T>(
   if (value === undefined || value === false) return value;
   if (!isRecord(value)) {
     throw new TypeError(
-      `${path} must be false or an object, but got ${describe(value)}.`,
+      listName === "prefer"
+        ? `${path} must be false, "default", or an object, but got ` +
+            `${typeof value === "function" ? "a function" : describe(value)}.`
+        : `${path} must be false or an object, but got ${describe(value)}.`,
     );
   }
   assertKnownProperties(
@@ -486,6 +547,27 @@ function normalizeScheme(
     );
   }
   assertKnownProperties(value, ["sign", "verify"], path);
+  const { verifyEntry } = getSchemeNormalizers(scheme);
+  // In a policy, "default" is the same as omitting the setting:
+  const sign = normalizeSigningSetting(scheme, value.sign, `${path}.sign`);
+  const verify = normalizeDirection(
+    value.verify,
+    `${path}.verify`,
+    "allow",
+    verifyEntry,
+    false,
+  );
+  return Object.freeze({
+    ...(sign === undefined || sign === "default" ? {} : { sign }),
+    ...(verify === undefined ? {} : { verify }),
+  });
+}
+
+function getSchemeNormalizers(scheme: SignatureScheme): {
+  signEntry: (entry: unknown, path: string) => unknown;
+  verifyEntry: (entry: unknown, path: string) => unknown;
+  multiple: boolean;
+} {
   let signEntry: (entry: unknown, path: string) => unknown;
   let verifyEntry: (entry: unknown, path: string) => unknown;
   let multiple = false;
@@ -513,24 +595,139 @@ function normalizeScheme(
       multiple = true;
       break;
   }
-  const sign = normalizeDirection(
-    value.sign,
-    `${path}.sign`,
-    "prefer",
-    signEntry,
-    multiple,
-  );
-  const verify = normalizeDirection(
-    value.verify,
-    `${path}.verify`,
-    "allow",
-    verifyEntry,
-    false,
-  );
-  return Object.freeze({
-    ...(sign === undefined ? {} : { sign }),
-    ...(verify === undefined ? {} : { verify }),
-  });
+  return { signEntry, verifyEntry, multiple };
+}
+
+type NormalizedSigningSetting = SigningSetting<
+  Readonly<{ prefer: readonly unknown[]; mode?: "first-match" }>
+>;
+
+/**
+ * Checks the signing setting of a scheme and makes a validated, deeply
+ * frozen copy of it.
+ * @param scheme The scheme.
+ * @param value The setting to check.
+ * @param path Where the setting is, for error messages.
+ * @returns The normalized setting, or `undefined` if none is given.
+ * @throws {TypeError} If the setting is invalid.
+ * @internal
+ */
+export function normalizeSigningSetting(
+  scheme: SignatureScheme,
+  value: unknown,
+  path: string,
+): NormalizedSigningSetting | undefined {
+  if (value === "default") return value;
+  const { signEntry, multiple } = getSchemeNormalizers(scheme);
+  return normalizeDirection(value, path, "prefer", signEntry, multiple) as
+    | NormalizedSigningSetting
+    | undefined;
+}
+
+// The settings that normalizeSigningSettings() returned, which are deeply
+// frozen, so they can be returned as they are:
+const normalizedSettings = new WeakSet<object>();
+
+/**
+ * Checks signing settings for a single send and makes a validated, deeply
+ * frozen copy of them.  Normalizing normalized settings returns them as they
+ * are.
+ * @param settings The settings to check.
+ * @param path Where the settings are, for error messages.
+ * @returns The normalized settings, or `undefined` if no scheme is set.
+ * @throws {TypeError} If the settings are invalid.
+ * @internal
+ */
+export function normalizeSigningSettings(
+  settings: unknown,
+  path: string = "signing",
+): SigningSettings | undefined {
+  if (settings == null) return undefined;
+  if (normalizedSettings.has(settings)) return settings as SigningSettings;
+  if (!isRecord(settings)) {
+    throw new TypeError(
+      `${path} must be an object, but got ${describe(settings)}.`,
+    );
+  }
+  assertKnownProperties(settings, SCHEMES, path);
+  const normalized: Record<string, unknown> = {};
+  for (const scheme of SCHEMES) {
+    const value = normalizeSigningSetting(
+      scheme,
+      settings[scheme],
+      `${path}.${scheme}`,
+    );
+    if (value !== undefined) normalized[scheme] = value;
+  }
+  if (Object.keys(normalized).length < 1) return undefined;
+  const result = Object.freeze(normalized) as SigningSettings;
+  normalizedSettings.add(result);
+  return result;
+}
+
+// The policies that applySigningSettings() made, by the policy they were
+// made from and the settings applied to it.  A send gets the same policy
+// object as another send with equal settings, so that what is remembered by
+// the identity of a policy, e.g., which deliveries have been diagnosed, holds
+// across the deliveries of an activity:
+const appliedPolicies = new WeakMap<
+  object,
+  Map<string, SignaturePolicy | undefined>
+>();
+const NO_POLICY = Object.freeze({});
+const MAX_APPLIED_POLICIES = 64;
+
+/**
+ * Makes the policy that signs as the settings for a single send say: each
+ * scheme that the settings name gets its `sign` setting from them, where
+ * `"default"` removes the setting of the policy, and any other scheme keeps
+ * the setting of the policy.  The `verify` settings are kept.
+ * @param policy The policy.  It is normalized if it is not yet.
+ * @param settings The settings.  They are normalized if they are not yet.
+ * @returns The normalized policy, which is the given policy itself if
+ *          no scheme is set, or `undefined` if nothing is left of it.
+ * @throws {TypeError} If the policy or the settings are invalid.
+ * @internal
+ */
+export function applySigningSettings(
+  policy: SignaturePolicy | null | undefined,
+  settings: SigningSettings | null | undefined,
+): SignaturePolicy | undefined {
+  const base = normalizeSignaturePolicy(policy);
+  const normalized = normalizeSigningSettings(settings);
+  if (normalized == null) return base;
+  const owner = base ?? NO_POLICY;
+  let applied = appliedPolicies.get(owner);
+  if (applied == null) appliedPolicies.set(owner, (applied = new Map()));
+  const key = JSON.stringify(SCHEMES.map((s) => normalized[s] ?? null));
+  if (applied.has(key)) return applied.get(key);
+  const next: Record<string, unknown> = {};
+  for (const scheme of SCHEMES) {
+    const current: SignatureSchemePolicy<unknown, unknown> | undefined =
+      base?.[scheme];
+    const setting = normalized[scheme];
+    if (setting === undefined) {
+      if (current !== undefined) next[scheme] = current;
+      continue;
+    }
+    const verify = current?.verify;
+    if (setting === "default" && verify === undefined) continue;
+    next[scheme] = Object.freeze({
+      ...(setting === "default" ? {} : { sign: setting }),
+      ...(verify === undefined ? {} : { verify }),
+    });
+  }
+  let result: SignaturePolicy | undefined;
+  if (Object.keys(next).length > 0) {
+    result = Object.freeze(next) as SignaturePolicy;
+    normalizedPolicies.add(result);
+  }
+  if (applied.size >= MAX_APPLIED_POLICIES) {
+    const [oldest] = applied.keys();
+    applied.delete(oldest);
+  }
+  applied.set(key, result);
+  return result;
 }
 
 /**
@@ -580,6 +777,8 @@ export function getSigningAlgorithms(
 ): false | undefined | readonly SignatureKeyAlgorithm[] {
   const sign = normalizeSignaturePolicy(policy)?.[scheme]?.sign;
   if (sign === false || sign === undefined) return sign;
+  // A normalized policy never has "default", which is the same as omission:
+  if (sign === "default") return undefined;
   return toKeyAlgorithms(scheme, sign.prefer);
 }
 

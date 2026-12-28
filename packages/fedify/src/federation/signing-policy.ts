@@ -219,7 +219,9 @@ export function planHttpSigningWithKeys(
   policy: SignaturePolicy | undefined,
   keys: {
     readonly httpSignatures?: SigningKeyPair;
-    readonly httpMessageSignatures?: SigningKeyPair;
+    readonly httpMessageSignatures?: SigningKeyPair & {
+      readonly mode?: HttpSigningPlan["rfc9421Mode"];
+    };
   },
   subject: SigningSubject,
 ): HttpSigningPlan {
@@ -255,6 +257,7 @@ export function planHttpSigningWithKeys(
     policy,
     resolve("httpSignatures"),
     resolve("httpMessageSignatures"),
+    keys.httpMessageSignatures?.mode,
   );
 }
 
@@ -262,9 +265,19 @@ function toPlan(
   policy: SignaturePolicy | undefined,
   draft: SigningKeyPair | null,
   rfc9421: SigningKeyPair | null,
+  rfc9421Mode?: HttpSigningPlan["rfc9421Mode"],
 ): HttpSigningPlan {
   const rfc9421Policy =
     normalizeSignaturePolicy(policy)?.httpMessageSignatures?.sign;
+  // An explicit signing policy creates as many signatures as its mode says.
+  // Otherwise, the mode that came with the key applies, i.e., that of
+  // the policy that chose the key, e.g., what a signing callback decided:
+  const mode =
+    rfc9421Policy == null ||
+    rfc9421Policy === false ||
+    rfc9421Policy === "default"
+      ? rfc9421Mode
+      : (rfc9421Policy.mode ?? "first-match");
   return {
     ...(draft == null
       ? {}
@@ -272,10 +285,7 @@ function toPlan(
     ...(rfc9421 == null
       ? {}
       : { rfc9421: { keyId: rfc9421.keyId, privateKey: rfc9421.privateKey } }),
-    // An explicit signing policy creates as many signatures as its mode says:
-    ...(rfc9421 == null || rfc9421Policy == null || rfc9421Policy === false
-      ? {}
-      : { rfc9421Mode: rfc9421Policy.mode ?? "first-match" }),
+    ...(rfc9421 == null || mode == null ? {} : { rfc9421Mode: mode }),
   };
 }
 
@@ -288,14 +298,17 @@ const diagnosedSigningKeys = new WeakMap<object, SignaturePolicy>();
  * that {@link isDiagnosedSigningKeys} tells a loader made with them not to
  * diagnose them again.  The keys are frozen, so that what was diagnosed
  * cannot change afterwards.
- * @param keys The keys for each HTTP signature scheme.
+ * @param keys The keys for each HTTP signature scheme, or the function that
+ *             gives the keys that Fedify chooses and diagnoses for each
+ *             document.
  * @param policy The policy that chose them.
  * @returns The frozen keys.
  * @internal
  */
-export function markDiagnosedSigningKeys<
-  T extends Partial<Record<"httpSignatures" | "httpMessageSignatures", object>>,
->(keys: T, policy: SignaturePolicy): T {
+export function markDiagnosedSigningKeys<T extends object>(
+  keys: T,
+  policy: SignaturePolicy,
+): T {
   for (const key of Object.values(keys)) Object.freeze(key);
   Object.freeze(keys);
   diagnosedSigningKeys.set(keys, policy);
@@ -325,7 +338,11 @@ export function isDiagnosedSigningKeys(
  */
 export function getHttpSigningKeys(plan: HttpSigningPlan): {
   httpSignatures?: { keyId: URL; privateKey: CryptoKey };
-  httpMessageSignatures?: { keyId: URL; privateKey: CryptoKey };
+  httpMessageSignatures?: {
+    keyId: URL;
+    privateKey: CryptoKey;
+    mode?: NonNullable<HttpSigningPlan["rfc9421Mode"]>;
+  };
 } {
   return {
     ...(plan.draft == null
@@ -342,6 +359,10 @@ export function getHttpSigningKeys(plan: HttpSigningPlan): {
           httpMessageSignatures: {
             keyId: plan.rfc9421.keyId,
             privateKey: asCryptoKey(plan.rfc9421.privateKey),
+            // The mode travels with the key, since the policy that
+            // a loader gets with the keys may not say it, e.g., when
+            // a signing callback has decided it:
+            ...(plan.rfc9421Mode == null ? {} : { mode: plan.rfc9421Mode }),
           },
         }),
   };
@@ -392,7 +413,12 @@ export function createSigningPolicyDiagnosisClaim(
   capacity: number = 1024,
 ): SigningPolicyDiagnosisClaim {
   const diagnosed = new Set<string>();
-  let diagnosedPolicy: SignaturePolicy | undefined;
+  // Policies are told apart by their identity.  Deliveries of different
+  // activities can follow different policies at the same time, e.g., when
+  // signing settings are given for a single send, so each policy gets
+  // a number instead of the deliveries of the previous one being forgotten:
+  const policyNumbers = new WeakMap<object, number>();
+  let policyCount = 0;
   return (policy, activityId, keys) => {
     // Nothing is diagnosed without an explicit policy or keys, and a delivery
     // without an activity ID cannot be told apart from others:
@@ -403,12 +429,16 @@ export function createSigningPolicyDiagnosisClaim(
     ) {
       return true;
     }
-    if (policy !== diagnosedPolicy) {
-      diagnosed.clear();
-      diagnosedPolicy = policy;
+    let policyNumber = policyNumbers.get(policy!);
+    if (policyNumber == null) {
+      policyNumbers.set(policy!, (policyNumber = policyCount++));
     }
     // The policy chooses keys by their IDs' order and algorithms only:
-    const entry = JSON.stringify([activityId, describeSigningKeys(keys)]);
+    const entry = JSON.stringify([
+      policyNumber,
+      activityId,
+      describeSigningKeys(keys),
+    ]);
     if (diagnosed.has(entry)) return false;
     if (diagnosed.size >= capacity) {
       const [oldest] = diagnosed;

@@ -435,7 +435,14 @@ Signatures, Object Integrity Proofs), and which keys each scheme accepts from
 peers; e.g., `linkedDataSignatures: { sign: false }` stops sending Linked
 Data Signatures, and preferring `{ name: "Ed25519" }` in
 `httpMessageSignatures.sign` signs RFC 9421 with the Ed25519 key while HTTP
-Signatures keep the RSA key.  Omitted settings keep the defaults.  A key that
+Signatures keep the RSA key.  Omitted settings keep the defaults.  A `sign`
+setting can also be a callback `(ctx, input) => setting` that decides per
+activity (and, for the two HTTP schemes, per authenticated document fetch,
+told apart by `input.kind`), and the `signing` option of
+`ctx.sendActivity()` overrides the `sign` settings for one call, e.g.,
+`signing: { linkedDataSignatures: false }`; `"default"` there brings back
+the built-in behavior.  Both are stored in queued messages, so update queue
+workers to Fedify 2.5.0 or later before using them.  A key that
 the policy can choose for HTTP Signatures, RFC 9421, or Linked Data
 Signatures has to be published in the actor's `publicKeys` under its key ID,
 e.g., `publicKeys: keys.map((key) => key.cryptographicKey)`, not only as

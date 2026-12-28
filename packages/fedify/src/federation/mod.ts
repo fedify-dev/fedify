@@ -35,6 +35,14 @@ export type { Message } from "./queue.ts";
 export * from "./retry.ts";
 export * from "./router.ts";
 export type {
+  ActivitySigningInput,
+  FederationSignaturePolicy,
+  FederationSignatureSchemePolicy,
+  HttpSigningInput,
+  SigningCallback,
+  SigningIdentity,
+} from "./signing.ts";
+export type {
   TaskDefinition,
   TaskDefinitionOptions,
   TaskEnqueueOptions,
