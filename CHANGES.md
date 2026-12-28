@@ -248,6 +248,9 @@ To be released.
 
 ### @fedify/cli
 
+ -  Added `--jq` and `-Q`/`--jq-raw` options to `fedify lookup` for filtering
+    JSON-LD documents with [jq] without installing it.  They require `--raw`,
+    `--compact`, or `--expand`.  [[#1456]]
  -  Added SVG favicon support to `fedify nodeinfo`.  SVG icons are now
     rasterized and shown as terminal art instead of being skipped, so servers
     that only declare an SVG favicon get an icon too.  Bitmap icons are still
@@ -285,6 +288,7 @@ To be released.
     malformed response, or an unexpected server error—instead of always
     reporting the resource as not found.  [[#897], [#1296] by Jae-Hyuk-Jang\]
 
+[jq]: https://jqlang.org/
 [Fediverse Enhancement Proposals]: https://w3id.org/fep/
 [#893]: https://github.com/fedify-dev/fedify/issues/893
 [#894]: https://github.com/fedify-dev/fedify/issues/894
@@ -300,6 +304,7 @@ To be released.
 [#1340]: https://github.com/fedify-dev/fedify/pull/1340
 [#1346]: https://github.com/fedify-dev/fedify/pull/1346
 [#1352]: https://github.com/fedify-dev/fedify/pull/1352
+[#1456]: https://github.com/fedify-dev/fedify/issues/1456
 [#1490]: https://github.com/fedify-dev/fedify/pull/1490
 
 ### @fedify/debugger

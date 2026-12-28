@@ -188,6 +188,21 @@ async function withServer(
       res.end(path === "/malformed" ? "{" : "\x1b]0;fedify-test\x07\x1b[8m");
       return;
     }
+    if (path === "/jq-collection") {
+      res.end(
+        JSON.stringify({
+          "@context": "https://www.w3.org/ns/activitystreams",
+          type: "Collection",
+          id: url.href,
+          items: [
+            { type: "Note", content: " First\n  item " },
+            { type: "Note", name: "No content" },
+            { type: "Note", content: "Last item" },
+          ],
+        }),
+      );
+      return;
+    }
     const document = path.startsWith("/collection")
       ? {
           "@context": "https://www.w3.org/ns/activitystreams",
@@ -610,3 +625,82 @@ test("lookup command reports invalid URLs without suggesting authorization", asy
   match(result.stderr, /Failed to fetch/);
   equal(result.stderr.includes("--authorized-fetch"), false);
 });
+
+for (const format of ["--raw", "--compact", "--expand"]) {
+  const filter =
+    format === "--expand"
+      ? '.[0]["https://www.w3.org/ns/activitystreams#content"][0]["@value"]'
+      : ".content";
+  test(`lookup command applies --jq and -Q to ${format} output`, () =>
+    withServer(async (origin) => {
+      const urls = [`${origin}/success`, `${origin}/success`];
+      const json = await runLookup([format, "--jq", filter, ...urls]);
+      equal(json.code, 0, json.stderr);
+      equal(json.stdout, '"Successful lookup"\n"Successful lookup"\n');
+      const raw = await runLookup([format, "-Q", filter, ...urls]);
+      equal(raw.code, 0, raw.stderr);
+      equal(raw.stdout, "Successful lookup\nSuccessful lookup\n");
+    }));
+}
+
+test("lookup command applies a jq filter to collection items", () =>
+  withServer(async (origin) => {
+    const args = [
+      "--traverse",
+      // Embedded items are printed in expanded form with --raw:
+      "--compact",
+      "--jq-raw",
+      ".content // empty",
+      `${origin}/jq-collection`,
+    ];
+    const result = await runLookup(args);
+    equal(result.code, 0, result.stderr);
+    equal(result.stdout, " First\n  item \nLast item\n");
+    const separated = await runLookup(["--separator", "====", ...args]);
+    equal(separated.code, 0, separated.stderr);
+    equal(separated.stdout, " First\n  item \n====\nLast item\n");
+    const reversed = await runLookup(["--reverse", ...args]);
+    equal(reversed.code, 0, reversed.stderr);
+    equal(reversed.stdout, "Last item\n First\n  item \n");
+  }));
+
+test("lookup command writes nothing for a jq filter without results", () =>
+  withServer(async (origin) => {
+    const result = await runLookup([
+      "--raw",
+      "--jq",
+      "empty",
+      `${origin}/success`,
+      `${origin}/success`,
+    ]);
+    equal(result.code, 0, result.stderr);
+    equal(result.stdout, "");
+  }));
+
+for (const filter of [".[", 'error("boom")']) {
+  test(`lookup command reports the failure of jq filter ${filter}`, () =>
+    withServer(async (origin) => {
+      for (const mode of [[], ["--traverse"]]) {
+        const result = await runLookup([
+          ...mode,
+          "--raw",
+          "--jq",
+          filter,
+          `${origin}/jq-collection`,
+        ]);
+        equal(result.code, 1, result.stderr);
+        equal(result.stdout, "");
+        match(result.stderr, /Failed to apply the jq filter/);
+        match(result.stderr, /jq: (?:\d+ compile )?error/);
+      }
+    }));
+}
+
+test("lookup command requires a JSON-LD format for a jq filter", () =>
+  withServer(async (origin, requests) => {
+    const result = await runLookup(["--jq", ".id", `${origin}/success`]);
+    equal(result.code, 1, result.stderr);
+    equal(result.stdout, "");
+    match(result.stderr, /require a JSON-LD/);
+    deepStrictEqual(requests, []);
+  }));

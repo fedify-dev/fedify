@@ -198,6 +198,34 @@ which can make an ancestor chain easier to read. Relationship recursion and
 and traversal for collection membership. This can help locate a broken link
 or a serialization difference between servers.
 
+### Extract a field from a fetched document
+
+`--jq` and `-Q`/`--jq-raw` run a jq filter inside `lookup`, without a separate
+`jq` installation.  Both require `--raw`, `--compact`, or `--expand`:
+
+~~~~ sh
+fedify lookup --raw --jq '.source.content' https://example.com/posts/1
+fedify lookup --raw -Q '.source.content' https://example.com/posts/1
+~~~~
+
+`--jq` prints JSON, while `-Q` prints strings without quotes and escapes.  With
+multiple documents, the filter applies to each one and no separator is printed
+unless `--separator` is given.
+
+### Extract a field from a fetched document
+
+`--jq` and `-Q`/`--jq-raw` run a jq filter inside `lookup`, without a separate
+`jq` installation.  Both require `--raw`, `--compact`, or `--expand`:
+
+~~~~ sh
+fedify lookup --raw --jq '.source.content' https://example.com/posts/1
+fedify lookup --raw -Q '.source.content' https://example.com/posts/1
+~~~~
+
+`--jq` prints JSON, while `-Q` prints strings without quotes and escapes.  With
+multiple documents, the filter applies to each one and no separator is printed
+unless `--separator` is given.
+
 ### Compare discovery before and after an account move
 
 Use multiple targets to inspect both handles in one terminal session:

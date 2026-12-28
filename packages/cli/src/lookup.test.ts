@@ -530,6 +530,40 @@ test("lookupCommand - reads allowPrivateAddress from config", async () => {
   }
 });
 
+for (const [option, raw] of [
+  ["--jq", false],
+  ["--jq-raw", true],
+  ["-Q", true],
+] as const) {
+  test(`lookupCommand - parses ${option}`, () => {
+    const result = parse(lookupCommand, [
+      "lookup",
+      "--raw",
+      option,
+      ".content",
+      "https://example.com/notes/1",
+    ]);
+    assert.ok(result.success);
+    if (result.success) {
+      assert.deepStrictEqual(result.value.jq, { filter: ".content", raw });
+      assert.strictEqual(result.value.separator, undefined);
+    }
+  });
+}
+
+test("lookupCommand - rejects --jq with --jq-raw", () => {
+  const result = parse(lookupCommand, [
+    "lookup",
+    "--raw",
+    "--jq",
+    ".id",
+    "--jq-raw",
+    ".id",
+    "https://example.com/notes/1",
+  ]);
+  assert.ok(!result.success);
+});
+
 test("lookupCommand - parses --reverse", () => {
   const result = parse(lookupCommand, [
     "lookup",
@@ -1318,6 +1352,7 @@ function createLookupRunCommand(
     timeout: undefined,
     reverse: false,
     format: "raw",
+    jq: undefined,
     separator: "----",
     output: undefined,
     debug: false,
@@ -2170,5 +2205,44 @@ test("runLookup - times out a stalled request with --timeout", async () => {
   } finally {
     release();
     await server.close(true);
+  }
+});
+
+test("runLookup - applies a jq filter to a reversed chain in a file", async () => {
+  const testDir = getTestOutputDir("runlookup_jq_recurse");
+  const testFile = `${testDir}/out.txt`;
+  await mkdir(testDir, { recursive: true });
+  try {
+    const parent = new Note({
+      id: new URL("https://example.com/notes/parent"),
+      content: "parent",
+    });
+    const child = new Note({
+      id: new URL("https://example.com/notes/child"),
+      content: "child",
+      replyTarget: new URL("https://example.com/notes/parent"),
+    });
+    const exitCode = await runLookupAndCaptureExitCode(
+      createLookupRunCommand({
+        urls: ["https://example.com/notes/child"],
+        recurse: "replyTarget",
+        recurseDepth: 20,
+        reverse: true,
+        format: "compact",
+        jq: { filter: ".content", raw: true },
+        separator: undefined,
+        output: testFile,
+      }),
+      {
+        lookupObject: (url) => {
+          const key = typeof url === "string" ? url : url.href;
+          return Promise.resolve(key.endsWith("child") ? child : parent);
+        },
+      },
+    );
+    assert.equal(exitCode, 0);
+    assert.equal(await readFile(testFile, "utf8"), "parent\nchild\n");
+  } finally {
+    await rm(testDir, { recursive: true });
   }
 });

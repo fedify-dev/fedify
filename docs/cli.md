@@ -1048,6 +1048,44 @@ The output will be like the below:
 }
 ~~~~
 
+### `--jq`, `-Q`/`--jq-raw`: Filter with jq
+
+*This option is available since Fedify 2.5.0.*
+
+You can run a [jq] filter over the JSON-LD documents inside `fedify lookup`,
+without installing jq.  Both options require one of the JSON-LD output formats:
+[`-r`/`--raw`](#r-raw-raw-json), [`-C`/`--compact`](#c-compact-compact-json-ld),
+or [`-e`/`--expand`](#e-expanded-expanded-json-ld).  The filter is applied to
+the document in that format.
+
+The `--jq` option prints each result as JSON on its own line, so strings keep
+their quotes and escapes:
+
+~~~~ sh
+fedify lookup --raw --jq '.source.content' https://hollo.social/@fedify/019c8522-b247-79d3-b0e7-c6a2293bb1cf
+~~~~
+
+The `-Q`/`--jq-raw` option prints strings directly, preserving whitespace and
+line breaks.  Other values are still printed as JSON:
+
+~~~~ sh
+fedify lookup --raw -Q '.source.content' https://hollo.social/@fedify/019c8522-b247-79d3-b0e7-c6a2293bb1cf
+~~~~
+
+The two options cannot be used together.  When looking up multiple objects, or
+with [`-t`/`--traverse`](#t-traverse-traverse-the-collection) or
+[`--recurse`](#recurse-recurse-through-object-relationships), the filter is
+applied to each document separately in output order, and no
+[separator](#s-separator-output-separator) is printed unless you specify one.
+A filter that produces no results, such as `empty`, writes nothing.  If the
+filter fails, the error is printed to standard error and the command exits with
+a nonzero status.
+
+The filter runs in a WebAssembly sandbox, so `env` and `$ENV` do not expose
+your environment variables, and modules cannot be imported.
+
+[jq]: https://jqlang.org/
+
 ### `-a`/`--authorized-fetch`: Authorized fetch
 
 You can also use the `-a`/`--authorized-fetch` option to fetch the object with
@@ -1259,6 +1297,8 @@ fedify lookup -s ==== @fedify@hollo.social @hongminhee@fosstodon.org
 ~~~~
 
 It does not affect the output when looking up a single object.
+With [`--jq` or `-Q`/`--jq-raw`](#jq-q-jq-raw-filter-with-jq), no separator is
+printed unless you specify one.
 
 > [!TIP]
 > The separator is also used when looking up a collection object with the

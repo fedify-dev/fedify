@@ -241,15 +241,37 @@ multiple times.`,
         default: "default",
       },
     ),
-    separator: bindConfig(
-      option("-s", "--separator", string({ metavar: "SEPARATOR" }), {
-        description: message`Specify the separator between adjacent output objects or collection items.`,
-      }),
-      {
-        context: configContext,
-        key: (config) => config.lookup?.separator ?? "----",
-        default: "----",
-      },
+    jq: optional(
+      or(
+        map(
+          option("--jq", string({ metavar: "FILTER" }), {
+            description: message`Apply a jq filter to each JSON-LD document \
+and print the results as JSON.  Requires ${optionNames(["-r", "--raw"])}, \
+${optionNames(["-C", "--compact"])}, or ${optionNames(["-e", "--expand"])}.`,
+          }),
+          (filter) => ({ filter, raw: false }),
+        ),
+        map(
+          option("-Q", "--jq-raw", string({ metavar: "FILTER" }), {
+            description: message`Like ${optionNames(["--jq"])}, but print \
+string results without quotes and escapes.`,
+          }),
+          (filter) => ({ filter, raw: true }),
+        ),
+      ),
+    ),
+    separator: optional(
+      bindConfig(
+        option("-s", "--separator", string({ metavar: "SEPARATOR" }), {
+          description: message`Specify the separator between adjacent output \
+objects or collection items.  Defaults to ${"----"}, or to no separator with \
+a jq filter.`,
+        }),
+        {
+          context: configContext,
+          key: (config) => config.lookup?.separator,
+        },
+      ),
     ),
     output: optional(
       option(

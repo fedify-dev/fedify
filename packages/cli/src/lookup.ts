@@ -51,6 +51,7 @@ import {
   QUOTE_URL_IRI,
   type RecurseProperty,
 } from "./lookup/command.ts";
+import { createJqPrinter, JqFilterError, type JqPrinter } from "./lookup/jq.ts";
 import { configureLogging } from "./log.ts";
 import type { GlobalOptions } from "./options.ts";
 import { getIriKey, getPortableLookupProblem } from "./portable.ts";
@@ -145,6 +146,7 @@ export async function writeObjectToStream(
   format: string | undefined,
   contextLoader: DocumentLoader,
   stream?: NodeJS.WritableStream,
+  printJq?: JqPrinter,
 ): Promise<void> {
   const localStream: WriteStream | NodeJS.WritableStream =
     stream ?? (outputPath ? createWriteStream(outputPath) : process.stdout);
@@ -173,19 +175,27 @@ export async function writeObjectToStream(
     json = false;
   }
 
-  const enableColors = colorEnabled && localStream === process.stdout;
-  content = formatObject(content, enableColors, json);
-
   const encoder = new TextEncoder();
-  const bytes = encoder.encode(content + "\n");
-
-  await writeToStream(localStream, bytes);
+  if (printJq == null) {
+    const enableColors = colorEnabled && localStream === process.stdout;
+    content = formatObject(content, enableColors, json);
+    await writeToStream(localStream, encoder.encode(content + "\n"));
+  } else {
+    await printJq(content, (text) =>
+      writeToStream(localStream, encoder.encode(text)),
+    );
+  }
 
   if (localFileStream != null) {
     await endWritableStream(localFileStream);
   }
 
-  if (localStream === process.stdout && object instanceof APObject) {
+  // A jq filter's output is meant to be processed further, so no images:
+  if (
+    printJq == null &&
+    localStream === process.stdout &&
+    object instanceof APObject
+  ) {
     imageUrls = await findAllImages(object);
   }
   if (localStream === process.stdout && imageUrls.length > 0) {
@@ -786,6 +796,22 @@ export async function runLookup(
     effectiveDeps.exit(1);
   }
 
+  if (
+    command.jq != null &&
+    command.format !== "raw" &&
+    command.format !== "compact" &&
+    command.format !== "expand"
+  ) {
+    printError(
+      message`${optionNames(["--jq", "-Q", "--jq-raw"])} require a JSON-LD \
+output format: ${optionNames(["-r", "--raw"])}, ${optionNames([
+        "-C",
+        "--compact",
+      ])}, or ${optionNames(["-e", "--expand"])}.`,
+    );
+    effectiveDeps.exit(1);
+  }
+
   // Enable Debug mode if requested
   if (command.debug) {
     await configureLogging();
@@ -889,6 +915,29 @@ export async function runLookup(
       );
     }
     effectiveDeps.exit(cleanupFailed && code === 0 ? 1 : code);
+  };
+
+  const printJq =
+    command.jq == null
+      ? undefined
+      : await createJqPrinter(command.jq, command.separator, (text) => {
+          spinner.clear();
+          process.stderr.write(text);
+        });
+  // With a jq filter, the printer writes the separators itself, as only it
+  // knows whether a document has any results:
+  const separateObjects = async () => {
+    if (printJq != null) return;
+    await writeSeparator(command.separator ?? "----", getOutputStream());
+  };
+  const reportWriteFailure = (error: unknown) => {
+    if (error instanceof JqFilterError) {
+      spinner.fail("Failed to apply the jq filter.");
+      process.stderr.write(`${error.message}\n`);
+    } else {
+      logger.error("Failed to write lookup output: {error}", { error });
+      spinner.fail("Failed to write output.");
+    }
   };
 
   if (command.authorizedFetch) {
@@ -1019,7 +1068,7 @@ export async function runLookup(
       if (!command.reverse) {
         try {
           if (totalObjects > 0) {
-            await writeSeparator(command.separator, getOutputStream());
+            await separateObjects();
           }
           await writeObjectToStream(
             current,
@@ -1027,11 +1076,11 @@ export async function runLookup(
             command.format,
             contextLoader,
             getOutputStream(),
+            printJq,
           );
           totalObjects++;
         } catch (error) {
-          logger.error("Failed to write lookup output: {error}", { error });
-          spinner.fail("Failed to write output.");
+          reportWriteFailure(error);
           await finalizeAndExit(1);
           return;
         }
@@ -1070,7 +1119,7 @@ export async function runLookup(
         if (command.reverse) {
           try {
             if (totalObjects > 0) {
-              await writeSeparator(command.separator, getOutputStream());
+              await separateObjects();
             }
             await writeObjectToStream(
               current,
@@ -1078,13 +1127,11 @@ export async function runLookup(
               command.format,
               contextLoader,
               getOutputStream(),
+              printJq,
             );
             totalObjects++;
           } catch (writeError) {
-            logger.error("Failed to write lookup output: {error}", {
-              error: writeError,
-            });
-            spinner.fail("Failed to write output.");
+            reportWriteFailure(writeError);
             await finalizeAndExit(1);
             return;
           }
@@ -1121,7 +1168,7 @@ export async function runLookup(
           const entry = chainEntries[chainIndex];
           try {
             if (totalObjects > 0 || chainIndex < chainEntries.length - 1) {
-              await writeSeparator(command.separator, getOutputStream());
+              await separateObjects();
             }
             await writeObjectToStream(
               entry.object,
@@ -1129,11 +1176,11 @@ export async function runLookup(
               command.format,
               entry.objectContextLoader,
               getOutputStream(),
+              printJq,
             );
             totalObjects++;
           } catch (error) {
-            logger.error("Failed to write lookup output: {error}", { error });
-            spinner.fail("Failed to write output.");
+            reportWriteFailure(error);
             await finalizeAndExit(1);
             return;
           }
@@ -1151,7 +1198,7 @@ export async function runLookup(
           const entry = chainEntries[chainIndex];
           try {
             if (totalObjects > 0 || chainIndex > 0) {
-              await writeSeparator(command.separator, getOutputStream());
+              await separateObjects();
             }
             await writeObjectToStream(
               entry.object,
@@ -1159,11 +1206,11 @@ export async function runLookup(
               command.format,
               entry.objectContextLoader,
               getOutputStream(),
+              printJq,
             );
             totalObjects++;
           } catch (error) {
-            logger.error("Failed to write lookup output: {error}", { error });
-            spinner.fail("Failed to write output.");
+            reportWriteFailure(error);
             await finalizeAndExit(1);
             return;
           }
@@ -1249,7 +1296,7 @@ export async function runLookup(
             const item = traversedItems[index];
             try {
               if (totalItems > 0) {
-                await writeSeparator(command.separator, getOutputStream());
+                await separateObjects();
               }
               await writeObjectToStream(
                 item,
@@ -1257,6 +1304,7 @@ export async function runLookup(
                 command.format,
                 contextLoader,
                 getOutputStream(),
+                printJq,
               );
             } catch (error) {
               if (isDocumentLoaderTimeout(error)) {
@@ -1267,6 +1315,8 @@ export async function runLookup(
                 }
                 logger.error("Collection item output timed out");
                 handleTimeoutError(spinner, timeoutSeconds, url);
+              } else if (error instanceof JqFilterError) {
+                reportWriteFailure(error);
               } else {
                 logger.error("Failed to write output for {url}: {error}", {
                   url,
@@ -1300,7 +1350,7 @@ export async function runLookup(
           )) {
             try {
               if (totalItems > 0) {
-                await writeSeparator(command.separator, getOutputStream());
+                await separateObjects();
               }
               await writeObjectToStream(
                 item,
@@ -1308,6 +1358,7 @@ export async function runLookup(
                 command.format,
                 contextLoader,
                 getOutputStream(),
+                printJq,
               );
             } catch (error) {
               if (isDocumentLoaderTimeout(error)) {
@@ -1318,6 +1369,8 @@ export async function runLookup(
                 }
                 logger.error("Collection item output timed out");
                 handleTimeoutError(spinner, timeoutSeconds, url);
+              } else if (error instanceof JqFilterError) {
+                reportWriteFailure(error);
               } else {
                 logger.error("Failed to write output for {url}: {error}", {
                   url,
@@ -1433,7 +1486,7 @@ export async function runLookup(
   for (const obj of toPresentationOrder(successfulObjects, command.reverse)) {
     try {
       if (printedCount > 0) {
-        await writeSeparator(command.separator, getOutputStream());
+        await separateObjects();
       }
       await writeObjectToStream(
         obj,
@@ -1441,14 +1494,14 @@ export async function runLookup(
         command.format,
         contextLoader,
         getOutputStream(),
+        printJq,
       );
     } catch (error) {
       if (isDocumentLoaderTimeout(error)) {
         handleTimeoutError(spinner, timeoutSeconds, obj.id?.href);
         success = false;
       } else {
-        logger.error("Failed to write lookup output: {error}", { error });
-        spinner.fail("Failed to write output.");
+        reportWriteFailure(error);
         await finalizeAndExit(1);
         return;
       }
