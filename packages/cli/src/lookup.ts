@@ -17,7 +17,7 @@ import {
   MAX_DOCUMENT_LOADER_TIMEOUT,
 } from "@fedify/vocab-runtime/internal";
 import type { ResourceDescriptor } from "@fedify/webfinger";
-import { getLogger } from "@logtape/logtape";
+import { dispose, getLogger } from "@logtape/logtape";
 import { bindConfig } from "@optique/config";
 import {
   argument,
@@ -449,6 +449,10 @@ export async function runLookup(
         new Promise<void>((resolve) => stream.write("", () => resolve()))
       ),
     );
+    // LogTape's own exit hook awaits before it flushes the log file, but Deno
+    // does not wait for that during process.exit(), losing the last records.
+    // Failing to write them must not change the exit status, though:
+    await dispose().catch(() => {});
     process.exit(outcome === "success" ? 0 : 1);
   }
 }

@@ -8,6 +8,14 @@ Version 2.0.38
 
 To be released.
 
+### @fedify/cli
+
+ -  Fixed `fedify lookup` on Deno sometimes losing the last records in the file
+    set by `FEDIFY_LOG_FILE` when a lookup fails or times out.
+    [[#1504] by Hong Minhee\]
+
+[#1504]: https://github.com/fedify-dev/fedify/pull/1504
+
 
 Version 2.0.37
 --------------
