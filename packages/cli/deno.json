@@ -18,6 +18,7 @@
     "hono": "jsr:@hono/hono@^4.8.3",
     "icojs": "npm:icojs@^0.19.5",
     "inquirer-toggle": "npm:inquirer-toggle@^1.0.1",
+    "jq-wasm": "npm:jq-wasm@3.0.0-jq-1.8.2",
     "marked": "npm:marked@^15.0.12",
     "marked-terminal": "npm:marked-terminal@^7.3.1",
     "ora": "npm:ora@^8.2.0",

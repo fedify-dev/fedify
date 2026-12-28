@@ -120,6 +120,7 @@
     "inquirer": "^12.9.4",
     "inquirer-toggle": "^1.0.1",
     "jimp": "^1.6.1",
+    "jq-wasm": "3.0.0-jq-1.8.2",
     "marked": "^15.0.12",
     "marked-terminal": "^7.3.1",
     "ora": "^8.2.0",

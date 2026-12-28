@@ -295,14 +295,25 @@ function describePortableFailure(failure: LookupFailure): string {
   return `No gateway returned a valid portable object for ${id}.`;
 }
 
-// Parse errors can quote remote document bytes. Keep them from controlling
-// the terminal when displaying a diagnostic.
-function escapeControlCharacters(message: string): string {
+/**
+ * Escapes control characters, since diagnostics can quote remote document bytes
+ * that would otherwise control the terminal.
+ * @param message The text to escape.
+ * @param options Set `keepLayout` to leave newlines and tabs as they are, for
+ *                text that spans multiple lines.
+ * @returns The escaped text.
+ */
+export function escapeControlCharacters(
+  message: string,
+  options: { readonly keepLayout?: boolean } = {},
+): string {
   return message.replace(
     // oxlint-disable-next-line eslint/no-control-regex
     /[\x00-\x1f\x7f-\x9f]/g,
     (character) =>
-      `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`,
+      options.keepLayout && (character === "\n" || character === "\t")
+        ? character
+        : `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`,
   );
 }
 

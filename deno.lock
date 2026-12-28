@@ -121,6 +121,7 @@
     "npm:@types/node@^24.12.2": "24.12.2",
     "npm:@types/pngjs@^6.0.5": "6.0.5",
     "npm:@types/yauzl@3.4.0": "3.4.0",
+    "npm:@types/yauzl@^3.4.0": "3.4.0",
     "npm:@typescript-eslint/parser@*": "8.58.2_eslint@9.39.4_typescript@6.0.3",
     "npm:@typescript-eslint/parser@^8.49.0": "8.58.2_eslint@9.39.4_typescript@6.0.3",
     "npm:@typescript-eslint/typescript-estree@*": "8.58.2_typescript@6.0.3",
@@ -157,6 +158,7 @@
     "npm:inquirer@^12.9.4": "12.11.1_@types+node@24.12.2",
     "npm:ioredis@^5.8.2": "5.10.1",
     "npm:jimp@^1.6.1": "1.6.1",
+    "npm:jq-wasm@3.0.0-jq-1.8.2": "3.0.0-jq-1.8.2",
     "npm:json-canon@^1.0.1": "1.0.1",
     "npm:json-preserve-indent@^1.1.3": "1.1.3",
     "npm:jsonc-parser@^3.3.1": "3.3.1",
@@ -8785,7 +8787,8 @@
       "integrity": "sha512-2QF/g9/zTaPDc3BjNcVTGoBbXBgYfMTTceLaYcFJ/W9kggFUkhxD/hMEeuLKbugyef9SqAx8cpgwlIP/jinUTA=="
     },
     "dts-resolver@3.0.0": {
-      "integrity": "sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q=="
+      "integrity": "sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==",
+      "deprecated": true
     },
     "dunder-proto@1.0.1": {
       "integrity": "sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==",
@@ -10428,7 +10431,8 @@
         "minimatch@10.2.5",
         "minipass@7.1.3",
         "path-scurry@2.0.2"
-      ]
+      ],
+      "deprecated": true
     },
     "glob@7.2.3": {
       "integrity": "sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==",
@@ -11542,6 +11546,9 @@
     },
     "jpeg-js@0.4.4": {
       "integrity": "sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg=="
+    },
+    "jq-wasm@3.0.0-jq-1.8.2": {
+      "integrity": "sha512-jgWSEBJSd0lYR4Q5Fw8333MxQS5jCRI+g9KwAGL7yK1spwzTJy8C5uOS08wbpKE0Gz8oQYLlRpNLE/W70Ksp2g=="
     },
     "js-image-generator@1.0.4": {
       "integrity": "sha512-ckb7kyVojGAnArouVR+5lBIuwU1fcrn7E/YYSd0FK7oIngAkMmRvHASLro9Zt5SQdWToaI66NybG+OGxPw/HlQ==",
@@ -17103,6 +17110,7 @@
           "npm:fetch-mock@^12.5.4",
           "npm:icojs@~0.19.5",
           "npm:inquirer-toggle@^1.0.1",
+          "npm:jq-wasm@3.0.0-jq-1.8.2",
           "npm:marked-terminal@^7.3.1",
           "npm:marked@^15.0.12",
           "npm:ora@^8.2.0",
@@ -17135,6 +17143,7 @@
             "npm:inquirer-toggle@^1.0.1",
             "npm:inquirer@^12.9.4",
             "npm:jimp@^1.6.1",
+            "npm:jq-wasm@3.0.0-jq-1.8.2",
             "npm:marked-terminal@^7.3.1",
             "npm:marked@^15.0.12",
             "npm:ora@^8.2.0",
