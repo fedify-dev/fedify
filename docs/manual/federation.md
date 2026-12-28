@@ -643,9 +643,9 @@ Each scheme takes a `sign` and a `verify` setting:
 The entries of HTTP Signatures, HTTP Message Signatures, and the `algorithm` of
 a Linked Data Signature suite are Web Crypto style key algorithms, such as
 `{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }` and `{ name: "Ed25519" }`.
-Draft cavage HTTP Signatures and Linked Data Signatures can be made only with
-RSA keys, so `{ name: "Ed25519" }` is accepted in both settings of HTTP Message
-Signatures, but only in the `verify` setting of the other two.  An RSA entry
+Fedify signs and verifies draft cavage HTTP Signatures and Linked Data
+Signatures only with RSA keys, so `{ name: "Ed25519" }` is accepted only by
+HTTP Message Signatures, in both of their settings.  An RSA entry
 can have a `minModulusLength` in bits, which rules out smaller keys.  Fedify
 matches entries against the properties of the actual keys, not against the
 algorithm that a signature declares.  The entries of Linked Data Signatures are
@@ -918,8 +918,11 @@ When receiving:
  -  If an object carries several Object Integrity Proofs, e.g., a proof set,
     the proofs whose cryptosuite `verify` does not allow are skipped, and the
     other proofs have to authenticate the object.  A proof that is allowed but
-    fails to verify still makes the object fail, and so does a malformed
-    proof, e.g., one without a `cryptosuite`.
+    fails to verify still makes the object fail, and so does a proof that
+    names no cryptosuite, no verification method, or a purpose other than
+    `assertionMethod`.  Fedify does not require `created` or `proofValue` of
+    a proof that it skips, since what a proof has to contain depends on its
+    cryptosuite.
  -  If `verify` of `httpMessageSignatures` is `false`, a request that carries
     both a draft-cavage `Signature` header and a `Signature-Input` header is
     verified as HTTP Signatures (draft-cavage).  Otherwise, the inbox

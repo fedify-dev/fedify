@@ -43,19 +43,23 @@ links:
 
     When receiving, proofs of a proof set whose cryptosuite the policy does
     not allow are skipped, so the other proofs can still authenticate the
-    object, while a malformed proof still makes the object fail.  Keys of
-    portable actors are cached separately for each verification setting of
-    Object Integrity Proofs, so changing the setting takes effect without
-    waiting for cached keys to expire.
+    object, while a proof that names no cryptosuite, no verification method,
+    or a purpose other than `assertionMethod` still makes the object fail.
+    Keys of portable actors are cached separately for each verification
+    setting of Object Integrity Proofs, so changing the setting takes effect
+    without waiting for cached keys to expire.
 
  -  Added the `"policy-rejected"` member to `VerifyRequestFailureReason`, which
     `onUnverifiedActivity()` receives when the `signaturePolicy` option
     rejects the HTTP signature of an incoming activity.  The same value is
-    recorded as the `http_signatures.failure_reason` and
-    `activitypub.verification.failure_reason` telemetry attributes, and the
-    new `http_signatures.policy_violation` attribute tells why.  Code that
-    handles every reason type exhaustively has to handle the new one.
-    [[#1462], [#1493] by ChanHaeng Lee]
+    recorded as the `http_signatures.failure_reason` attribute of HTTP
+    signature verification and as the `activitypub.verification.failure_reason`
+    attribute of the `activitypub.signature.verification_failure` counter, and
+    the new `http_signatures.policy_violation` attribute tells why.  The inbox
+    span keeps reporting `verificationFailed` in its
+    `activitypub.verification.failure_reason` attribute for such a request.
+    Code that handles every reason type exhaustively has to handle the new
+    one.  [[#1462], [#1493] by ChanHaeng Lee]
 
  -  Added the `signaturePolicy` option to `verifyRequest()`,
     `verifyRequestDetailed()`, `verifySignature()`, `verifyJsonLd()`,
