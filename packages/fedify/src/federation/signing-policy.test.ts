@@ -19,7 +19,10 @@ import {
 import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import { ed25519Multikey, ed25519PrivateKey } from "../testing/keys.ts";
-import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
+import {
+  type AuthenticatedDocumentLoaderFactoryOptions,
+  getAuthenticatedDocumentLoader,
+} from "../utils/docloader.ts";
 import {
   createPolicyTestDocumentLoader,
   generatePolicyTestKeyPairs,
@@ -30,6 +33,7 @@ import type { Federation } from "./federation.ts";
 import { MemoryKvStore } from "./kv.ts";
 import { createFederation, InboxContextImpl } from "./middleware.ts";
 import { InProcessMessageQueue } from "./mq.ts";
+import type { Message } from "./queue.ts";
 import { signOutgoingActivity } from "./outgoing-proof.ts";
 import { sendActivity } from "./send.ts";
 import {
@@ -794,6 +798,61 @@ test("an unmet signing policy is diagnosed once per queued activity", async () =
   });
 });
 
+test("a delivery that fails before signing does not take the policy diagnosis", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const inbox = "https://inbox.example/fails-first";
+    const requests = mockInbox(inbox);
+    const messages: Message[] = [];
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      queue: {
+        enqueue(message) {
+          messages.push(message as Message);
+          return Promise.resolve();
+        },
+        listen: () => Promise.resolve(),
+      },
+      manuallyStartQueue: true,
+      allowPrivateAddress: true,
+      signaturePolicy: {
+        httpMessageSignatures: { sign: false },
+        httpSignatures: { sign: { prefer: [rsa(4096)] } },
+      },
+    });
+    await sendToInboxes(
+      federation,
+      [keys.rsa2048],
+      "https://example.com/activities/fails-first",
+      [inbox],
+      false,
+    );
+    const [message] = messages.splice(0);
+    ok(message?.type === "outbox");
+    const [, records] = await captureLogs(async () => {
+      // The first delivery fails while it prepares the request, before it
+      // plans the HTTP signing:
+      await federation
+        .processQueuedTask(undefined, {
+          ...message,
+          headers: { "an invalid header name": "" },
+        })
+        .catch(() => {});
+      strictEqual(requests.length, 0);
+      // The delivery that gets to the signing is still diagnosed:
+      await federation.processQueuedTask(undefined, message);
+    });
+    strictEqual(requests.length, 1);
+    // The worker's document loader is diagnosed on its own, so only the
+    // warnings about the delivery to the inbox count:
+    strictEqual(
+      getPolicyWarnings(records).filter((r) => r.properties.inbox === inbox)
+        .length,
+      1,
+    );
+  });
+});
+
 test("createSigningPolicyDiagnosisClaim() diagnoses other policies and keys afresh", async () => {
   const keys = await generatePolicyTestKeys();
   const claim = createSigningPolicyDiagnosisClaim(2);
@@ -1503,6 +1562,87 @@ test("getAuthenticatedDocumentLoader() follows the signature policy", async () =
       { spec: "draft", keyId: keys.rsa2048.keyId.href },
     ]);
   });
+});
+
+test("getAuthenticatedDocumentLoader() warns about a scheme left out by the policy", async () => {
+  const keys = await generatePolicyTestKeys();
+  const keyPairs = await generatePolicyTestKeyPairs();
+  const loaderWarnings = (records: readonly LogRecord[]) =>
+    getPolicyWarnings(records).filter((r) =>
+      String(r.rawMessage).includes(
+        "the requests of the authenticated document loader",
+      ),
+    );
+  // No key satisfies the preference for HTTP Signatures (draft-cavage),
+  // while HTTP Message Signatures (RFC 9421) sign with the default key:
+  const signaturePolicy: SignaturePolicy = {
+    httpSignatures: { sign: { prefer: [rsa(4096)] } },
+  };
+  // A standalone caller has diagnosed nothing, with or without signingKeys:
+  let [, records] = await captureLogs(() =>
+    getAuthenticatedDocumentLoader(keys.rsa2048, { signaturePolicy }),
+  );
+  strictEqual(loaderWarnings(records).length, 1);
+  [, records] = await captureLogs(() =>
+    getAuthenticatedDocumentLoader(keys.rsa2048, {
+      signaturePolicy,
+      signingKeys: {
+        httpSignatures: keys.rsa2048,
+        httpMessageSignatures: keys.rsa2048,
+      },
+    }),
+  );
+  strictEqual(loaderWarnings(records).length, 1);
+  // Neither a preference that a key satisfies nor a disabled scheme warns:
+  [, records] = await captureLogs(() =>
+    getAuthenticatedDocumentLoader(keys.rsa4096, { signaturePolicy }),
+  );
+  deepStrictEqual(loaderWarnings(records), []);
+  [, records] = await captureLogs(() =>
+    getAuthenticatedDocumentLoader(keys.rsa2048, {
+      signaturePolicy: { httpSignatures: { sign: false } },
+      signingKeys: { httpMessageSignatures: keys.rsa2048 },
+    }),
+  );
+  deepStrictEqual(loaderWarnings(records), []);
+  // A custom factory gets the keys that Fedify has already diagnosed, so
+  // a loader made with the very same keys and policy does not warn again,
+  // unlike one made with another policy or other keys:
+  const load = async (
+    pass: (
+      options: AuthenticatedDocumentLoaderFactoryOptions,
+    ) => AuthenticatedDocumentLoaderFactoryOptions,
+  ) => {
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      signaturePolicy,
+      authenticatedDocumentLoaderFactory: (identity, options) =>
+        getAuthenticatedDocumentLoader(identity, pass({ ...options })),
+    });
+    federation
+      .setActorDispatcher("/users/{identifier}", () => null)
+      .setKeyPairsDispatcher(() => [keyPairs.rsa2048]);
+    const ctx = federation.createContext(new URL("https://example.com/"));
+    const [, records] = await captureLogs(() =>
+      ctx.getDocumentLoader({ identifier: "alice" }),
+    );
+    return loaderWarnings(records).length;
+  };
+  strictEqual(await load((options) => options), 0);
+  strictEqual(
+    await load((options) => ({
+      ...options,
+      signaturePolicy: { ...options.signaturePolicy },
+    })),
+    1,
+  );
+  strictEqual(
+    await load((options) => ({
+      ...options,
+      signingKeys: { ...options.signingKeys },
+    })),
+    1,
+  );
 });
 
 test("getAuthenticatedDocumentLoader() signs with an Ed25519 identity under an unrelated policy", async () => {

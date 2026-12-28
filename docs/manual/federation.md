@@ -416,6 +416,13 @@ decides how they are signed.  If it passes its options on to
 it should remove `signingKeys` from them, since the `signingKeys` take
 the place of the key that `getAuthenticatedDocumentLoader()` gets.
 
+If no key satisfies the `prefer` list of a scheme, which then does not sign
+the requests, `getAuthenticatedDocumentLoader()` logs a warning whenever it
+makes a loader.  Fedify has already diagnosed the `signaturePolicy` and
+`signingKeys` that it gives the factory, so a loader made with those very
+values, e.g., by passing the options on as they are, does not warn again,
+while one made with another policy or other keys does.
+
 ### `contextLoaderFactory`
 
 *This API is available since Fedify 1.4.0.*

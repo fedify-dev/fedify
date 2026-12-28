@@ -86,6 +86,7 @@ import {
 import {
   type AuthenticatedObjectDocument,
   InvalidPortableObjectIdError,
+  mayHaveProofProperty,
   type ProofSigner,
   verifyObject,
   verifyObjectDetailed,
@@ -2087,12 +2088,21 @@ async function handleInboxInternal<TContextData>(
   let ldSigVerified = false;
   let ldSigKey: CryptographicKey | null = null;
   if (hasLdSignature && ldSignaturesDisabled) {
-    // The signature is still detached, but it authenticates nothing:
+    // The signature is still detached, but it authenticates nothing.  It is
+    // reported as rejected by the policy, as a disabled HTTP signature scheme
+    // is, without being verified:
     logger.debug(
       "Linked Data Signatures are disabled by the signature policy; " +
         "ignoring the signature.",
       { recipient },
     );
+    observation.verification.attempts.push({
+      mechanism: "linkedData",
+      subject: { id: null, pointer: "" },
+      checks: [],
+      status: "rejected",
+      reason: { type: "policy-rejected", violation: "scheme-disabled" },
+    });
   } else if (hasLdSignature) {
     try {
       compactedJson = await compactJsonLd(json, normalizationLoader);
@@ -2252,23 +2262,46 @@ async function handleInboxInternal<TContextData>(
       return false;
     }
   };
-  const verifyProofs = (
+  // Whether the Object Integrity Proofs that the policy disables have been
+  // reported, so that verifying them again does not report them twice:
+  let disabledProofsReported = false;
+  // Reports the Object Integrity Proofs of the activity, if any, as rejected
+  // by the policy, as a disabled HTTP signature scheme is, without verifying
+  // them.  The proof may be under any JSON-LD alias of the `proof` property:
+  const reportDisabledProofs = async (
+    contextLoader: DocumentLoader,
+  ): Promise<void> => {
+    if (disabledProofsReported) return;
+    disabledProofsReported = true;
+    if (!(await mayHaveProofProperty(jsonWithoutSig, contextLoader))) return;
+    observation.verification.attempts.push({
+      mechanism: "objectIntegrity",
+      subject: { id: null, pointer: "" },
+      checks: [],
+      status: "rejected",
+      reason: { type: "policy-rejected", violation: "scheme-disabled" },
+    });
+  };
+  const verifyProofs = async (
     contextLoader = standardLoader,
-  ): ReturnType<typeof verifyObjectDetailed<Activity>> =>
-    proofsDisabled
-      ? // Object Integrity Proofs cannot authenticate the activity, so they
-        // are not verified at all:
-        Promise.resolve({ status: "invalid" })
-      : verifyObjectDetailed(Activity, jsonWithoutSig, {
-          ...signatureObservation,
-          contextLoader,
-          documentLoader: ctx.documentLoader,
-          keyCache,
-          meterProvider,
-          tracerProvider,
-          verifyPortableObject: ctx.verifyPortableObject,
-          signaturePolicy,
-        });
+  ): ReturnType<typeof verifyObjectDetailed<Activity>> => {
+    if (proofsDisabled) {
+      // Object Integrity Proofs cannot authenticate the activity, so they
+      // are not verified at all:
+      await reportDisabledProofs(contextLoader);
+      return { status: "invalid" };
+    }
+    return await verifyObjectDetailed(Activity, jsonWithoutSig, {
+      ...signatureObservation,
+      contextLoader,
+      documentLoader: ctx.documentLoader,
+      keyCache,
+      meterProvider,
+      tracerProvider,
+      verifyPortableObject: ctx.verifyPortableObject,
+      signaturePolicy,
+    });
+  };
   if (ldSigVerified) {
     logger.debug("Linked Data Signatures are verified.", { recipient, json });
     try {
@@ -2336,6 +2369,7 @@ async function handleInboxInternal<TContextData>(
       // A Linked Data Signature never authenticates a portable actor's
       // activity, nor a portable activity; only an Object Integrity Proof
       // made by its DID does:
+      if (proofsDisabled) await reportDisabledProofs(standardLoader);
       try {
         proofVerified =
           !proofsDisabled &&

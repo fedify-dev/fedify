@@ -168,14 +168,20 @@ To be released.
     factory that passes its options on to it signs requests with the same keys
     as the built-in loader.  The options are typed as the new
     `AuthenticatedDocumentLoaderFactoryOptions` interface.
+    `getAuthenticatedDocumentLoader()` logs the same warning whenever it makes
+    a loader that a preference leaves without a scheme, unless it gets
+    the very policy and `signingKeys` that Fedify has given the factory.
 
     When receiving, proofs of a proof set whose cryptosuite the policy does
     not allow are skipped, so the other proofs can still authenticate the
     object, while a proof that names no cryptosuite, no verification method,
     or a purpose other than `assertionMethod` still makes the object fail.
-    Keys of portable actors are cached separately for each verification
-    setting of Object Integrity Proofs, so changing the setting takes effect
-    without waiting for cached keys to expire.
+    The `attempts` of an `onRequestFinished()` report retain a signature or
+    proof of a scheme whose `verify` is `false` as a rejected attempt whose
+    reason is `"policy-rejected"` with the `"scheme-disabled"` violation,
+    without verifying it.  Keys of portable actors are cached separately for
+    each verification setting of Object Integrity Proofs, so changing the
+    setting takes effect without waiting for cached keys to expire.
 
  -  Added the `"policy-rejected"` member to `VerifyRequestFailureReason`, which
     `onUnverifiedActivity()` receives when the `signaturePolicy` option

@@ -287,6 +287,7 @@ import {
   createSigningPolicyDiagnosisClaim,
   getFirstRsaSha256Key,
   getHttpSigningKeys,
+  markDiagnosedSigningKeys,
   getPrimaryIdentity,
   hasHttpSigningPolicy,
   planHttpSigning,
@@ -517,7 +518,12 @@ function withSignaturePolicy(
   return {
     ...factoryOpts,
     signaturePolicy,
-    signingKeys: getHttpSigningKeys(plan),
+    // The plan has been diagnosed with the policy, so a loader that the
+    // factory makes with the same keys and policy does not warn again:
+    signingKeys: markDiagnosedSigningKeys(
+      getHttpSigningKeys(plan),
+      signaturePolicy,
+    ),
   };
 }
 
@@ -2022,11 +2028,12 @@ export class FederationImpl<TContextData>
         allowPrivateAddress: this.allowPrivateAddress,
         keys,
         signaturePolicy: this.signaturePolicy,
-        diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
-          this.signaturePolicy,
-          message.activityId,
-          keys,
-        ),
+        diagnoseSigningPolicy: () =>
+          this.claimSigningPolicyDiagnosis(
+            this.signaturePolicy,
+            message.activityId,
+            keys,
+          ),
         activity: message.activity,
         activityId: message.activityId,
         activityType: message.activityType,
@@ -2549,11 +2556,12 @@ export class FederationImpl<TContextData>
           allowPrivateAddress: this.allowPrivateAddress,
           keys,
           signaturePolicy: this.signaturePolicy,
-          diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
-            this.signaturePolicy,
-            message.activityId,
-            keys,
-          ),
+          diagnoseSigningPolicy: () =>
+            this.claimSigningPolicyDiagnosis(
+              this.signaturePolicy,
+              message.activityId,
+              keys,
+            ),
           activity: message.activity,
           activityId: message.activityId,
           activityType: message.activityType,
@@ -4077,11 +4085,12 @@ export class FederationImpl<TContextData>
                 allowPrivateAddress: this.allowPrivateAddress,
                 keys,
                 signaturePolicy: this.signaturePolicy,
-                diagnoseSigningPolicy: this.claimSigningPolicyDiagnosis(
-                  this.signaturePolicy,
-                  sendActivityId,
-                  keys,
-                ),
+                diagnoseSigningPolicy: () =>
+                  this.claimSigningPolicyDiagnosis(
+                    this.signaturePolicy,
+                    sendActivityId,
+                    keys,
+                  ),
                 activity: jsonLd,
                 activityId: sendActivityId,
                 activityType,
@@ -8136,11 +8145,12 @@ async function forwardActivityInternal<TContextData>(
             allowPrivateAddress: ctx.federation.allowPrivateAddress,
             keys,
             signaturePolicy: ctx.federation.signaturePolicy,
-            diagnoseSigningPolicy: ctx.federation.claimSigningPolicyDiagnosis(
-              ctx.federation.signaturePolicy,
-              ctx.activityId,
-              keys,
-            ),
+            diagnoseSigningPolicy: () =>
+              ctx.federation.claimSigningPolicyDiagnosis(
+                ctx.federation.signaturePolicy,
+                ctx.activityId,
+                keys,
+              ),
             activity: ctx.activity,
             activityId: ctx.activityId,
             activityType: ctx.activityType,

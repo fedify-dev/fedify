@@ -206,7 +206,9 @@ export function planHttpSigning<K extends SigningKeyPair>(
  * Plans to sign HTTP requests with the keys already chosen for each HTTP
  * signature scheme, e.g., the ones that Fedify gives a custom authenticated
  * document loader factory.  The policy can still turn off a scheme, or rule
- * out the key chosen for it.
+ * out the key chosen for it.  As {@link planHttpSigning} does, it warns if
+ * no key satisfies an explicit preference of a scheme, including when no
+ * key, or a key that cannot sign the scheme, is given for it.
  * @param policy The signature policy.
  * @param keys The keys for each scheme.
  * @param subject What is being signed, for diagnostics.
@@ -221,22 +223,33 @@ export function planHttpSigningWithKeys(
   },
   subject: SigningSubject,
 ): HttpSigningPlan {
+  // The diagnostics list all the given keys, not only the candidates:
+  const diagnosed = {
+    ...subject,
+    keys:
+      subject.keys ??
+      [...new Set([keys.httpSignatures, keys.httpMessageSignatures])].filter(
+        (key): key is SigningKeyPair => key != null,
+      ),
+  };
   const resolve = (scheme: "httpSignatures" | "httpMessageSignatures") => {
     const key = keys[scheme];
     // As planHttpSigning() does, no scheme is planned with a key that cannot
     // sign HTTP requests, nor HTTP Signatures (draft-cavage) with a key that
     // cannot sign them:
-    return key == null ||
+    const candidates =
+      key == null ||
       !canSignHttpRequests(key) ||
       (scheme === "httpSignatures" && !canSignDraftCavage(key))
-      ? null
-      : resolveSigningKey(
-          policy,
-          scheme,
-          [key],
-          (candidates) => candidates[0] ?? null,
-          subject,
-        );
+        ? []
+        : [key];
+    return resolveSigningKey(
+      policy,
+      scheme,
+      candidates,
+      (candidates) => candidates[0] ?? null,
+      diagnosed,
+    );
   };
   return toPlan(
     policy,
@@ -264,6 +277,45 @@ function toPlan(
       ? {}
       : { rfc9421Mode: rfc9421Policy.mode ?? "first-match" }),
   };
+}
+
+// The signing keys that Fedify has given a custom authenticated document
+// loader factory, each with the policy that chose and diagnosed them:
+const diagnosedSigningKeys = new WeakMap<object, SignaturePolicy>();
+
+/**
+ * Remembers that the keys have been chosen and diagnosed with the policy, so
+ * that {@link isDiagnosedSigningKeys} tells a loader made with them not to
+ * diagnose them again.  The keys are frozen, so that what was diagnosed
+ * cannot change afterwards.
+ * @param keys The keys for each HTTP signature scheme.
+ * @param policy The policy that chose them.
+ * @returns The frozen keys.
+ * @internal
+ */
+export function markDiagnosedSigningKeys<
+  T extends Partial<Record<"httpSignatures" | "httpMessageSignatures", object>>,
+>(keys: T, policy: SignaturePolicy): T {
+  for (const key of Object.values(keys)) Object.freeze(key);
+  Object.freeze(keys);
+  diagnosedSigningKeys.set(keys, policy);
+  return keys;
+}
+
+/**
+ * Whether the keys are the very ones that {@link markDiagnosedSigningKeys}
+ * remembered with the same policy object, i.e., whether Fedify has already
+ * diagnosed them.  Equal but distinct keys or policies are not.
+ * @param keys The keys for each HTTP signature scheme.
+ * @param policy The policy to sign with.
+ * @returns `true` if the keys have been diagnosed with the policy.
+ * @internal
+ */
+export function isDiagnosedSigningKeys(
+  keys: object,
+  policy: SignaturePolicy | undefined,
+): boolean {
+  return policy != null && diagnosedSigningKeys.get(keys) === policy;
 }
 
 /**

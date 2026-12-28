@@ -266,7 +266,11 @@ A verified check's `key` is the successful entry in `triedKeys`, and a verified
 attempt's `signatures` references its successful checks directly.  Attempts
 can repeat a mechanism when additional portable proof policy is evaluated.
 The subject includes its ID and an RFC 6901 JSON Pointer when known; the root
-pointer is `""`.
+pointer is `""`.  If the [`signaturePolicy`](./federation.md#signaturepolicy)
+option turns off verifying a scheme, a signature or proof of that scheme that
+the request carries is retained as a rejected attempt without checks, whose
+`reason` has the `type` `"policy-rejected"` and the `violation`
+`"scheme-disabled"`; it is not verified.
 
 Cryptographic checks and authentication are separate.  For example, valid
 proofs can leave an actor attribution uncovered, or a valid HTTP Signature can

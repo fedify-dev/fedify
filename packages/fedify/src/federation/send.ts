@@ -300,10 +300,14 @@ export interface SendActivityParameters {
    * It is `false` when another delivery of the same activity with the same
    * keys has already been diagnosed, so that an activity sent to many
    * inboxes, or retried, does not repeat the same warning for each of them.
+   * A function is called only when the HTTP signing is planned, so that
+   * a delivery that fails before, e.g., because its destination is not
+   * allowed, does not take the diagnosis from a later delivery that gets
+   * that far.
    * @default `true`
    * @internal
    */
-  readonly diagnoseSigningPolicy?: boolean;
+  readonly diagnoseSigningPolicy?: boolean | (() => boolean);
 
   /**
    * The meter provider for recording metrics.
@@ -722,7 +726,10 @@ async function sendActivityInternal(
         : planHttpSigning(signaturePolicy, keys, {
             description: "the activity {activityId} to {inbox}",
             properties: { activityId, inbox: inbox.href },
-            diagnose: diagnoseSigningPolicy,
+            diagnose:
+              typeof diagnoseSigningPolicy === "function"
+                ? diagnoseSigningPolicy()
+                : diagnoseSigningPolicy,
           });
     const signed = signingPlan.draft != null || signingPlan.rfc9421 != null;
     if (!signed && keys.length < 1) {

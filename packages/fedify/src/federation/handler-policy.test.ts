@@ -9,6 +9,7 @@ import {
 import { signJsonLd } from "../sig/ld.ts";
 import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
+import type { InboxVerificationAttempt } from "../sig/verification.ts";
 import {
   createInboxContext,
   createRequestContext,
@@ -21,6 +22,7 @@ import {
 } from "../testing/keys.ts";
 import { ActivityListenerSet } from "./activity-listener.ts";
 import type { InboxContext } from "./context.ts";
+import type { InboxRequestReport } from "./inbox-report.ts";
 import { handleInbox } from "./handler.ts";
 import { MemoryKvStore } from "./kv.ts";
 import { createFederation } from "./middleware.ts";
@@ -277,4 +279,116 @@ test("handleInbox() ignores disabled Object Integrity Proofs", async () => {
   );
   strictEqual(withHttp.status, 202);
   strictEqual(withHttp.dispatched, 1);
+});
+
+async function deliverWithReport(
+  request: Request,
+  signaturePolicy: SignaturePolicy,
+): Promise<{ status: number; report: InboxRequestReport }> {
+  const reports: InboxRequestReport[] = [];
+  const federation = createFederation<void>({
+    kv: new MemoryKvStore(),
+    documentLoaderFactory: () => mockDocumentLoader,
+    contextLoaderFactory: () => mockDocumentLoader,
+    signaturePolicy,
+  });
+  federation
+    .setActorDispatcher("/users/{identifier}", (_ctx, identifier) =>
+      identifier === "someone" ? new Person({ name: "Someone" }) : null,
+    )
+    .setKeyPairsDispatcher(() => []);
+  federation
+    .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+    .on(Create, () => {})
+    .onRequestFinished((_ctx, report) => {
+      reports.push(report);
+    });
+  const response = await federation.fetch(request, { contextData: undefined });
+  strictEqual(reports.length, 1);
+  return { status: response.status, report: reports[0] };
+}
+
+function getAttempts(
+  report: InboxRequestReport,
+  mechanism: InboxVerificationAttempt["mechanism"],
+): InboxVerificationAttempt[] {
+  return report.attempts.filter((attempt) => attempt.mechanism === mechanism);
+}
+
+const schemeDisabled = {
+  type: "policy-rejected",
+  violation: "scheme-disabled",
+} as const;
+
+test("handleInbox() reports disabled Linked Data Signatures as rejected by the policy", async () => {
+  const body = await signJsonLd(
+    await createBody(createActivity()),
+    rsaPrivateKey3,
+    rsaPublicKey3.id!,
+    { contextLoader: mockDocumentLoader },
+  );
+  const policy: SignaturePolicy = { linkedDataSignatures: { verify: false } };
+  const ldOnly = await deliverWithReport(createRequest(body), policy);
+  strictEqual(ldOnly.status, 401);
+  const [attempt, ...rest] = getAttempts(ldOnly.report, "linkedData");
+  deepStrictEqual(rest, []);
+  ok(attempt?.status === "rejected");
+  deepStrictEqual(attempt.reason, schemeDisabled);
+  deepStrictEqual(attempt.checks, []);
+  // Another scheme still authenticates the activity:
+  const withHttp = await deliverWithReport(
+    await createHttpSignedRequest("draft-cavage-http-signatures-12", body),
+    policy,
+  );
+  strictEqual(withHttp.status, 202);
+  strictEqual(withHttp.report.authentication.status, "verified");
+  const [fallback, ...others] = getAttempts(withHttp.report, "linkedData");
+  deepStrictEqual(others, []);
+  ok(fallback?.status === "rejected");
+  deepStrictEqual(fallback.reason, schemeDisabled);
+});
+
+test("handleInbox() reports disabled Object Integrity Proofs as rejected by the policy", async () => {
+  const signed = await signObject(
+    createActivity(),
+    ed25519PrivateKey,
+    ed25519Multikey.id!,
+    { contextLoader: mockDocumentLoader, documentLoader: mockDocumentLoader },
+  );
+  const body = await signed.toJsonLd({
+    format: "compact",
+    contextLoader: mockDocumentLoader,
+  });
+  const policy: SignaturePolicy = { objectIntegrityProofs: { verify: false } };
+  const proofOnly = await deliverWithReport(createRequest(body), policy);
+  strictEqual(proofOnly.status, 401);
+  const [attempt, ...rest] = getAttempts(proofOnly.report, "objectIntegrity");
+  deepStrictEqual(rest, []);
+  ok(attempt?.status === "rejected");
+  deepStrictEqual(attempt.reason, schemeDisabled);
+  deepStrictEqual(attempt.checks, []);
+  // Another scheme still authenticates the activity:
+  const withHttp = await deliverWithReport(
+    await createHttpSignedRequest("rfc9421", body),
+    policy,
+  );
+  strictEqual(withHttp.status, 202);
+  strictEqual(withHttp.report.authentication.status, "verified");
+  const [fallback, ...others] = getAttempts(withHttp.report, "objectIntegrity");
+  deepStrictEqual(others, []);
+  ok(fallback?.status === "rejected");
+  deepStrictEqual(fallback.reason, schemeDisabled);
+  // Nothing is reported for a scheme whose signature is absent:
+  const unsigned = await deliverWithReport(
+    await createHttpSignedRequest("rfc9421"),
+    { objectIntegrityProofs: { verify: false } },
+  );
+  strictEqual(unsigned.status, 202);
+  deepStrictEqual(getAttempts(unsigned.report, "objectIntegrity"), []);
+  const noLds = await deliverWithReport(
+    await createHttpSignedRequest("rfc9421"),
+    { linkedDataSignatures: { verify: false } },
+  );
+  strictEqual(noLds.status, 202);
+  deepStrictEqual(getAttempts(noLds.report, "linkedData"), []);
 });

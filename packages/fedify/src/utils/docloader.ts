@@ -33,6 +33,7 @@ import {
 import { validateCryptoKey } from "../sig/key.ts";
 import type { SignaturePolicy } from "../sig/policy.ts";
 import {
+  isDiagnosedSigningKeys,
   planHttpSigning,
   planHttpSigningWithKeys,
 } from "../federation/signing-policy.ts";
@@ -117,6 +118,14 @@ export interface AuthenticatedDocumentLoaderFactoryOptions extends DocumentLoade
    * to its `FederationOptions.signaturePolicy` in the options that
    * the factory gets, so a factory that passes its options on to
    * {@link getAuthenticatedDocumentLoader} follows the policy.
+   *
+   * If no key satisfies the `prefer` list of a scheme, so that the scheme
+   * does not sign the requests, {@link getAuthenticatedDocumentLoader} logs
+   * a warning each time it makes a loader.  It does not if it gets the very
+   * {@link AuthenticatedDocumentLoaderFactoryOptions.signingKeys} and policy
+   * that Fedify has given a custom
+   * `FederationOptions.authenticatedDocumentLoaderFactory`, since Fedify has
+   * already diagnosed them.
    */
   signaturePolicy?: SignaturePolicy;
 
@@ -134,8 +143,9 @@ export interface AuthenticatedDocumentLoaderFactoryOptions extends DocumentLoade
    * `FederationOptions.signaturePolicy` is set, it sets this to the keys
    * that the policy chooses, so a factory that passes its options on to
    * {@link getAuthenticatedDocumentLoader} signs requests with the same keys
-   * as the built-in loader.  A factory that signs requests with another
-   * identity than the one it gets should remove this property from
+   * as the built-in loader.  These keys are frozen, since Fedify has already
+   * diagnosed them with the policy.  A factory that signs requests with
+   * another identity than the one it gets should remove this property from
    * the options it passes on.
    */
   signingKeys?: HttpSigningKeys;
@@ -197,9 +207,14 @@ export function getAuthenticatedDocumentLoader(
     return createAuthenticatedDocumentLoader(
       planHttpSigningWithKeys(options.signaturePolicy, options.signingKeys, {
         description: "the requests of the authenticated document loader",
-        // The keys are usually the ones that Fedify has already chosen with
-        // the policy, and has diagnosed if no key satisfies the policy:
-        diagnose: false,
+        // Only the very keys that Fedify has chosen and diagnosed with
+        // the same policy, and has given a custom factory, are not diagnosed
+        // again; other keys, e.g., the ones that a standalone caller gives,
+        // are:
+        diagnose: !isDiagnosedSigningKeys(
+          options.signingKeys,
+          options.signaturePolicy,
+        ),
       }),
       options,
     );
@@ -213,11 +228,6 @@ export function getAuthenticatedDocumentLoader(
     {
       description: "the requests of the authenticated document loader",
       properties: { keyId: identity.keyId.href },
-      // The identity is usually the one that Fedify has already chosen with
-      // the policy among all the keys of the actor, and has diagnosed if no
-      // key satisfies the policy; it does not have to be diagnosed again for
-      // the schemes that the policy chose another key for:
-      diagnose: false,
     },
     // A scheme the policy says nothing about signs with the identity, as
     // it does without a policy; planHttpSigning() still never plans
