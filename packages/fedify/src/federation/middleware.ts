@@ -285,7 +285,7 @@ import { getOrderingDestination } from "./portable-delivery.ts";
 import {
   canSignHttpRequests,
   createSigningPolicyDiagnosisClaim,
-  getFirstRsaKey,
+  getFirstRsaSha256Key,
   getHttpSigningKeys,
   getPrimaryIdentity,
   hasHttpSigningPolicy,
@@ -3786,7 +3786,8 @@ export class FederationImpl<TContextData>
   /**
    * Gets a document loader that signs its requests with the keys of an actor
    * according to the signature policy.  Without a policy for HTTP signatures,
-   * it signs them with the first RSASSA-PKCS1-v1_5 key, if any.
+   * it signs them with the first RSASSA-PKCS1-v1_5 key that uses SHA-256, if
+   * any.
    * @param keys The keys of the actor.
    * @param subject What the loader signs, for diagnostics.
    * @param factoryOpts The options for the document loader factory.
@@ -3801,7 +3802,7 @@ export class FederationImpl<TContextData>
     const plan = hasHttpSigningPolicy(this.signaturePolicy)
       ? planHttpSigning(this.signaturePolicy, keys, subject)
       : toHttpSigningPlanOrEmpty(
-          getFirstRsaKey(keys.filter(canSignHttpRequests)),
+          getFirstRsaSha256Key(keys.filter(canSignHttpRequests)),
         );
     return this.authenticatedDocumentLoaderForPlan(plan, factoryOpts);
   }
@@ -3883,7 +3884,7 @@ export class FederationImpl<TContextData>
             this.signaturePolicy,
             "linkedDataSignatures",
             keys.filter(({ keyId }) => !isPortableKeyId(keyId)),
-            getFirstRsaKey,
+            getFirstRsaSha256Key,
             {
               description: "the activity {activityId}",
               properties: { activityId },

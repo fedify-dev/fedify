@@ -32,7 +32,7 @@ import type { MessageQueue } from "./mq.ts";
 import type { OutboundBroadcastObservation } from "./outbound-observation.ts";
 import type { OutboxMessage, SenderKeyJwkPair } from "./queue.ts";
 import { sendActivity, type SenderKeyPair } from "./send.ts";
-import { planHttpSigning } from "./signing-policy.ts";
+import { canSignHttpRequests, planHttpSigning } from "./signing-policy.ts";
 import type { SignaturePolicy } from "../sig/policy.ts";
 
 /**
@@ -574,35 +574,46 @@ function getForwardingTargets(
 }
 
 /**
- * Resolves the keys that sign forwarded requests: the keys that the
- * signature policy chooses for the HTTP signature schemes, which are the
- * first RSASSA-PKCS1-v1_5 key without a policy, as {@link sendActivity} signs
- * requests only with such a key by default.  Only these keys are passed on,
- * so that a queued message does not carry private keys that no scheme signs
- * with, and none at all if both HTTP signature schemes are turned off.
- * Since the targets have already been claimed, the activity is forwarded
- * unsigned rather than not at all if no key can be resolved or used.
+ * Resolves the keys that sign forwarded requests.  For an immediate
+ * forwarding, they are the keys that the signature policy chooses for
+ * the HTTP signature schemes, which are the first RSASSA-PKCS1-v1_5 key
+ * without a policy, as {@link sendActivity} signs requests only with such
+ * a key by default.  For a queued forwarding, they are all the gateway keys
+ * that can sign HTTP requests, since the queue worker chooses among them with
+ * the policy in effect when it delivers the activity, as it does for
+ * the activities that `Context.sendActivity()` enqueues with all the keys
+ * of their actor; choosing here would leave the worker nothing to sign with
+ * if its policy differed.  Since the targets have already been claimed,
+ * the activity is forwarded unsigned rather than not at all if no key can be
+ * resolved or used.
  */
-async function resolveForwardingKeys({
-  getKeys,
-  activityId,
-  signaturePolicy,
-}: ForwardPortableInboxActivityParameters): Promise<SenderKeyPair[]> {
+async function resolveForwardingKeys(
+  {
+    getKeys,
+    activityId,
+    signaturePolicy,
+  }: ForwardPortableInboxActivityParameters,
+  queued: boolean,
+): Promise<SenderKeyPair[]> {
   if (getKeys == null) return [];
   const logger = getLogger(["fedify", "federation", "inbox"]);
   let candidates: readonly SenderKeyPair[];
   try {
     const keys = await getKeys();
     if (keys.length < 1) return [];
-    const plan = planHttpSigning(signaturePolicy, keys, {
-      description: "the forwarded activity {activityId}",
-      properties: { activityId: activityId.href },
-    });
-    candidates = keys.filter(
-      (key) =>
-        key.privateKey === plan.draft?.privateKey ||
-        key.privateKey === plan.rfc9421?.privateKey,
-    );
+    if (queued) {
+      candidates = keys.filter(canSignHttpRequests);
+    } else {
+      const plan = planHttpSigning(signaturePolicy, keys, {
+        description: "the forwarded activity {activityId}",
+        properties: { activityId: activityId.href },
+      });
+      candidates = keys.filter(
+        (key) =>
+          key.privateKey === plan.draft?.privateKey ||
+          key.privateKey === plan.rfc9421?.privateKey,
+      );
+    }
   } catch (error) {
     logger.error(
       "Failed to get the gateway keys to sign forwarded requests with; " +
@@ -648,7 +659,7 @@ async function forwardImmediately<TContextData>(
   observation?.setPhase("key-resolution");
   const forwarding = (async () => {
     try {
-      const keys = await resolveForwardingKeys(parameters);
+      const keys = await resolveForwardingKeys(parameters, false);
       observation?.setPhase("request-preparation");
       const sending: Promise<void>[] = [];
       for (const inbox of inboxes) {
@@ -729,7 +740,7 @@ async function enqueueForwarding<TContextData>(
   const logger = getLogger(["fedify", "federation", "inbox"]);
   observation?.setPhase("key-resolution");
   const keys: SenderKeyJwkPair[] = [];
-  for (const key of await resolveForwardingKeys(parameters)) {
+  for (const key of await resolveForwardingKeys(parameters, true)) {
     try {
       keys.push({
         keyId: key.keyId.href,

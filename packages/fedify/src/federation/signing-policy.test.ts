@@ -1344,6 +1344,63 @@ test("Context.getDocumentLoader() gives a custom factory the keys the policy cho
   });
 });
 
+test("Context.getDocumentLoader() skips RSA keys without SHA-256 for a scheme the policy says nothing about", async () => {
+  // An RSA key that uses SHA-384, which cannot sign HTTP requests, comes
+  // before the one that uses SHA-256:
+  const sha384 = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-384",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const { rsa2048 } = await generatePolicyTestKeyPairs();
+  const sha256KeyId = "https://example.com/users/alice#key-2";
+  await withFetchMock(async () => {
+    const requests: Request[] = [];
+    fetchMock.get("begin:https://remote.example/", (call) => {
+      requests.push(call.request!.clone() as Request);
+      return new Response(
+        JSON.stringify({
+          "@context": "https://www.w3.org/ns/activitystreams",
+          id: call.url,
+          type: "Note",
+        }),
+        { headers: { "Content-Type": "application/activity+json" } },
+      );
+    });
+    const load = async (signaturePolicy: SignaturePolicy | undefined) => {
+      const federation = createFederation<void>({
+        kv: new MemoryKvStore(),
+        allowPrivateAddress: true,
+        signaturePolicy,
+      });
+      federation
+        .setActorDispatcher("/users/{identifier}", () => null)
+        .setKeyPairsDispatcher(() => [sha384, rsa2048]);
+      const ctx = federation.createContext(new URL("https://example.com/"));
+      const loader = await ctx.getDocumentLoader({ identifier: "alice" });
+      requests.length = 0;
+      await loader("https://remote.example/object");
+      return requests.map(getSignature);
+    };
+    deepStrictEqual(await load(undefined), [
+      { spec: "rfc9421", keyId: sha256KeyId },
+    ]);
+    // The policy says nothing about HTTP Signatures (draft-cavage):
+    deepStrictEqual(await load({ httpMessageSignatures: { sign: false } }), [
+      { spec: "draft", keyId: sha256KeyId },
+    ]);
+    // The policy says nothing about HTTP Message Signatures (RFC 9421):
+    deepStrictEqual(await load({ httpSignatures: { sign: false } }), [
+      { spec: "rfc9421", keyId: sha256KeyId },
+    ]);
+  });
+});
+
 test("getAuthenticatedDocumentLoader() signs with the given signing keys", async () => {
   const keys = await generatePolicyTestKeys();
   // The policy rules out a key given for a scheme:

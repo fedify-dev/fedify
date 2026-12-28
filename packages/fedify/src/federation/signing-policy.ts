@@ -122,16 +122,20 @@ export function resolveSigningKey<K extends SigningKeyPair>(
 }
 
 /**
- * Returns the first RSASSA-PKCS1-v1_5 key, which is what Fedify signs
- * HTTP requests and Linked Data Signatures with by default.
+ * Returns the first RSASSA-PKCS1-v1_5 key that uses SHA-256, which is what
+ * Fedify signs HTTP requests and Linked Data Signatures with by default.
+ * An RSA key with another hash algorithm cannot sign them, so it is skipped.
  * @internal
  */
-export function getFirstRsaKey<K extends SigningKeyPair>(
+export function getFirstRsaSha256Key<K extends SigningKeyPair>(
   keys: readonly K[],
 ): K | null {
   return (
-    keys.find((k) => k.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5") ??
-    null
+    keys.find(
+      ({ privateKey: { algorithm } }) =>
+        algorithm.name === "RSASSA-PKCS1-v1_5" &&
+        (algorithm as { hash?: { name?: string } }).hash?.name === "SHA-256",
+    ) ?? null
   );
 }
 
@@ -168,7 +172,7 @@ export function canSignHttpRequests(key: SigningKeyPair): boolean {
  * @param keys The keys of the actor.
  * @param subject What is being signed, for diagnostics.
  * @param defaultKey Chooses the key for a scheme the policy says nothing
- *                   about.  The first RSA key by default.
+ *                   about.  The first RSA key that uses SHA-256 by default.
  * @returns The plan.  It is empty if the request should not be signed.
  * @internal
  */
@@ -176,7 +180,7 @@ export function planHttpSigning<K extends SigningKeyPair>(
   policy: SignaturePolicy | undefined,
   keys: readonly K[],
   subject: SigningSubject,
-  defaultKey: (keys: readonly K[]) => K | null = getFirstRsaKey,
+  defaultKey: (keys: readonly K[]) => K | null = getFirstRsaSha256Key,
 ): HttpSigningPlan {
   // The diagnostics list all the keys of the actor, not only the candidates:
   const diagnosed = { ...subject, keys: subject.keys ?? keys };
