@@ -455,7 +455,7 @@ in development or tests.
 | *@fedify/amqp*      | no        | yes            |
 | *@fedify/cfworkers* | yes       | yes            |
 
-*@fedify/postgres* accepts Postgres.js `^3.4.7 || ^4.1.0`; install *postgres*
+`@fedify/postgres` accepts Postgres.js `^3.4.7 || ^4.1.0`; install `postgres`
 explicitly alongside it.  Version 4 has extra requirements in CommonJS and Deno
 applications: see [*Postgres.js versions*][Postgres.js versions].
 

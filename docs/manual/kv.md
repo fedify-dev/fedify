@@ -325,8 +325,8 @@ for codecs, supported configurations, limits, and retry behavior.
 
 ### [`PostgresKvStore`]
 
-To use the [`PostgresKvStore`], you need to install the *@fedify/postgres*
-package and the *postgres* ([Postgres.js]) driver first:
+To use the [`PostgresKvStore`], you need to install the `@fedify/postgres`
+package and the `postgres` ([Postgres.js]) driver first:
 
 ::: code-group
 
@@ -551,18 +551,18 @@ its `AT TIME ZONE` equivalent, and has either no predicate or
 
 *Postgres.js 4 is supported since Fedify 2.5.0.*
 
-*@fedify/postgres* supports Postgres.js 3.4.7 or later in the 3.x series and
+`@fedify/postgres` supports Postgres.js 3.4.7 or later in the 3.x series and
 4.1.0 or later in the 4.x series.  Postgres.js 4.0.x is not supported because
 it has a prepared statement leak and `sql.listen()` reconnection bugs that were
 fixed in 4.1.0.
 
-Declare *postgres* in your own application rather than relying on your package
+Declare `postgres` in your own application rather than relying on your package
 manager to install it as a peer dependency.  Otherwise an update can move your
 application to a new major version.  To stay on Postgres.js 3, install
 `postgres@^3.4.7`.
 
-Your application and *@fedify/postgres* should resolve to the same copy of
-*postgres*.  Different versions, even within the same major version, can make
+Your application and `@fedify/postgres` should resolve to the same copy of
+`postgres`.  Different versions, even within the same major version, can make
 TypeScript reject your client with error TS2345.  Align or deduplicate the
 versions rather than casting the client.
 
@@ -575,7 +575,7 @@ TypeScript rejects imports of Postgres.js 4.  Use `"nodenext"` (TypeScript 5.8
 or later) or `"node20"` (TypeScript 5.9 or later) instead.  If you cannot meet
 these requirements, stay on Postgres.js 3.
 
-The JSR package of *@fedify/postgres*, which Deno applications normally use, is
+The JSR package of `@fedify/postgres`, which Deno applications normally use, is
 type-checked against Postgres.js 3, so we recommend `npm:postgres@^3.4.7` on
 Deno.  A Postgres.js 4 client needs a cast there:
 
@@ -594,7 +594,7 @@ const queue = new PostgresMessageQueue(adapterSql);
 To pass a transaction or a reserved connection to `PostgresKvStore`, cast it to
 `ConstructorParameters<typeof PostgresKvStore>[0]` instead.
 
-When your application and *@fedify/postgres* load different copies of
+When your application and `@fedify/postgres` load different copies of
 Postgres.js, as they do in this Deno setup, `PostgresMessageQueue` has a known
 limitation.  A queue initializes itself on its first `enqueue()` or `listen()`.
 If several instances create or upgrade the queue table at the same time, some

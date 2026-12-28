@@ -1137,9 +1137,9 @@ pnpm add @fedify/netlify @fedify/postgres \
   @netlify/async-workloads @netlify/database postgres
 ~~~~
 
-With pnpm, the installation can warn that *waddler*, a dependency of
-*@netlify/database*, expects Postgres.js 3 as an optional peer dependency.  You
-can ignore the warning, because *@netlify/database* does not use that
+With pnpm, the installation can warn that `waddler`, a dependency of
+`@netlify/database`, expects Postgres.js 3 as an optional peer dependency.  You
+can ignore the warning, because `@netlify/database` does not use that
 integration.
 
 #### Database and queue producer

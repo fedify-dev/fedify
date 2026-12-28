@@ -120,8 +120,8 @@ const federation = createFederation<void>({
 
 ### [`PostgresMessageQueue`]
 
-To use [`PostgresMessageQueue`], you need to install the *@fedify/postgres*
-package and the *postgres* ([Postgres.js]) driver first:
+To use [`PostgresMessageQueue`], you need to install the `@fedify/postgres`
+package and the `postgres` ([Postgres.js]) driver first:
 
 ::: code-group
 
