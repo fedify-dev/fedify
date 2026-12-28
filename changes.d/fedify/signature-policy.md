@@ -9,8 +9,9 @@ links:
     and Object Integrity Proofs.  Applications can now stop sending a scheme,
     e.g., Linked Data Signatures, while still accepting it, choose which keys
     sign with each scheme in order of preference, and accept only certain key
-    algorithms, RSA key sizes, or cryptosuites from peers.  Omitting the option
-    keeps the previous behavior.  [[#1462], [#1493] by ChanHaeng Lee]
+    algorithms, RSA key sizes, or cryptosuites from peers.  Omitting the
+    option, or setting it to `null`, keeps the previous behavior.
+    [[#1462], [#1493] by ChanHaeng Lee]
 
     The `prefer` list of `httpMessageSignatures` takes Ed25519 keys as well
     as RSA keys, so an application can sign RFC 9421 HTTP Message Signatures

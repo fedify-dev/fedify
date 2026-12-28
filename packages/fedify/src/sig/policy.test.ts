@@ -244,6 +244,46 @@ test("normalizeSignaturePolicy() rejects invalid policies", () => {
   }
 });
 
+test("normalizeSignaturePolicy() rejects sparse lists", () => {
+  // Built at run time, so that the holes are not linted away:
+  const sparse = <T>(...entries: T[]): T[] => {
+    const list = new Array<T>(entries.length * 2 - 1);
+    for (const [i, entry] of entries.entries()) list[i * 2] = entry;
+    return list;
+  };
+  const lds = { signatureType: "RsaSignature2017" } as const;
+  const lists: Record<string, unknown[]> = {
+    rsa: sparse(rsaSha256, rsaSha256),
+    lds: sparse(lds, lds),
+    cryptosuite: sparse("eddsa-jcs-2022", "eddsa-jcs-2022"),
+  };
+  const policies = [
+    { httpSignatures: { sign: { prefer: new Array(1) } } },
+    { httpSignatures: { verify: { allow: new Array(1) } } },
+    { httpSignatures: { sign: { prefer: lists.rsa } } },
+    { httpMessageSignatures: { sign: { prefer: new Array(1) } } },
+    { httpMessageSignatures: { verify: { allow: lists.rsa } } },
+    { linkedDataSignatures: { sign: { prefer: new Array(1) } } },
+    { linkedDataSignatures: { verify: { allow: lists.lds } } },
+    { objectIntegrityProofs: { sign: { prefer: new Array(1) } } },
+    { objectIntegrityProofs: { verify: { allow: lists.cryptosuite } } },
+  ];
+  for (const policy of policies) {
+    throws(
+      () => normalizeSignaturePolicy(policy as SignaturePolicy),
+      TypeError,
+      JSON.stringify(policy),
+    );
+  }
+  // The same lists without holes are valid:
+  deepStrictEqual(
+    normalizeSignaturePolicy({
+      httpSignatures: { sign: { prefer: [rsaSha256, rsaSha256] } },
+    })?.httpSignatures?.sign,
+    { prefer: [rsaSha256, rsaSha256] },
+  );
+});
+
 test("getSigningAlgorithms() and getVerificationPolicy()", () => {
   const policy: SignaturePolicy = {
     httpSignatures: { sign: false },

@@ -418,8 +418,12 @@ function normalizeList<T>(
       `${path} must not be empty; set the direction to false to disable it.`,
     );
   }
+  // Unlike Array.prototype.map(), Array.from() visits the holes of a sparse
+  // array as undefined, so that they are rejected like any invalid entry:
   return Object.freeze(
-    value.map((entry, i) => normalizeEntry(entry, `${path}[${i}]`)),
+    Array.from(value, (entry: unknown, i) =>
+      normalizeEntry(entry, `${path}[${i}]`),
+    ),
   );
 }
 
@@ -542,7 +546,7 @@ function normalizeScheme(
  * @internal
  */
 export function normalizeSignaturePolicy(
-  policy: SignaturePolicy | undefined,
+  policy: SignaturePolicy | null | undefined,
 ): SignaturePolicy | undefined {
   if (policy == null) return undefined;
   if (normalizedPolicies.has(policy)) return policy;

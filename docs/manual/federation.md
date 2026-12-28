@@ -638,7 +638,8 @@ Each scheme takes a `sign` and a `verify` setting:
     first entry that any key matches.
  -  `verify: false` makes the scheme unable to authenticate anything.
     `verify: { allow: [...] }` lists what the scheme accepts.
- -  An omitted setting keeps the default behavior below.
+ -  An omitted setting keeps the default behavior below.  So does omitting
+    the whole option or setting it to `null`.
 
 The entries of HTTP Signatures, HTTP Message Signatures, and the `algorithm` of
 a Linked Data Signature suite are Web Crypto style key algorithms, such as

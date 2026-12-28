@@ -64,6 +64,30 @@ test("createFederation() rejects invalid signature policies", () => {
   }
 });
 
+test("createFederation() rejects sparse signature policy lists", () => {
+  const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+  const create = (signaturePolicy: SignaturePolicy) =>
+    createFederation<void>({ kv: new MemoryKvStore(), signaturePolicy });
+  throws(
+    () => create({ httpSignatures: { sign: { prefer: new Array(1) } } }),
+    TypeError,
+  );
+  throws(
+    () =>
+      create({ httpMessageSignatures: { verify: { allow: new Array(1) } } }),
+    TypeError,
+  );
+  const holed = [rsa, rsa];
+  delete (holed as (typeof rsa | undefined)[])[0];
+  throws(
+    () => create({ httpSignatures: { sign: { prefer: holed } } }),
+    TypeError,
+  );
+  // The same lists without holes are valid:
+  create({ httpSignatures: { sign: { prefer: [rsa, rsa] } } });
+  create({ httpMessageSignatures: { verify: { allow: [rsa] } } });
+});
+
 test("createFederation() warns about likely signature policy mistakes", async () => {
   const [, records] = await captureLogs(() => {
     createFederation<void>({
@@ -101,7 +125,7 @@ test("RequestContext.getSignedKey() applies the signature policy", async () => {
     rsaPublicKey3.id!,
     { spec: "draft-cavage-http-signatures-12" },
   );
-  const getSignedKey = (signaturePolicy?: SignaturePolicy) =>
+  const getSignedKey = (signaturePolicy?: SignaturePolicy | null) =>
     createFederation<void>({
       kv: new MemoryKvStore(),
       documentLoaderFactory: () => mockDocumentLoader,
@@ -113,6 +137,32 @@ test("RequestContext.getSignedKey() applies the signature policy", async () => {
   ok(await getSignedKey());
   strictEqual(await getSignedKey({ httpSignatures: { verify: false } }), null);
   ok(await getSignedKey({ httpMessageSignatures: { verify: false } }));
+});
+
+test("createFederation() treats a null signature policy as omitted", async () => {
+  const create = (signaturePolicy?: SignaturePolicy | null) =>
+    createFederation<void>({
+      kv: new MemoryKvStore(),
+      documentLoaderFactory: () => mockDocumentLoader,
+      contextLoaderFactory: () => mockDocumentLoader,
+      signaturePolicy,
+    });
+  // The type accepts null, and the federation has no policy:
+  const federation = create(null) as unknown as { signaturePolicy?: unknown };
+  strictEqual(federation.signaturePolicy, undefined);
+  const request = await signRequest(
+    new Request("https://example.com/users/someone/outbox"),
+    rsaPrivateKey3,
+    rsaPublicKey3.id!,
+    { spec: "draft-cavage-http-signatures-12" },
+  );
+  const getSignedKey = (signaturePolicy?: SignaturePolicy | null) =>
+    create(signaturePolicy)
+      .createContext(request.clone() as Request, undefined)
+      .getSignedKey();
+  const signedKey = await getSignedKey(null);
+  ok(signedKey != null);
+  deepStrictEqual(signedKey.id, (await getSignedKey())?.id);
 });
 
 test("Context.routeActivity() applies the proof verification policy", async (t) => {

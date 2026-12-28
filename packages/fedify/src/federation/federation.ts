@@ -1330,7 +1330,8 @@ export interface FederationOptions<TContextData> {
    * signatures whose keys (or cryptosuites, for Object Integrity Proofs)
    * match one of the entries.
    *
-   * An omitted scheme or direction keeps Fedify's default behavior.
+   * An omitted scheme or direction keeps Fedify's default behavior.  Setting
+   * this option to `null` is equivalent to omitting it.
    *
    * ```typescript
    * import { createFederation, MemoryKvStore } from "@fedify/fedify";
@@ -1359,7 +1360,7 @@ export interface FederationOptions<TContextData> {
    *         entry names an unsupported algorithm.
    * @since 2.5.0
    */
-  signaturePolicy?: SignaturePolicy;
+  signaturePolicy?: SignaturePolicy | null;
 
   /**
    * The HTTP Signatures specification to use for the first signature
