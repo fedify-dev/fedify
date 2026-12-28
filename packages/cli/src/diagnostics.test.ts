@@ -303,6 +303,34 @@ test("lookup diagnostics distinguishes blocked destinations from DNS failures", 
   assertEquals(result.suggestsAuthorizedFetch, false);
 });
 
+test("describeLookupFailure tells signature policy violations apart", () => {
+  const id = "ap://did:key:z6Mk/object";
+  const describe = (violation: "scheme-disabled" | "algorithm-not-allowed") =>
+    describeLookupFailure(
+      {
+        error: undefined,
+        source: "portable",
+        id,
+        reason: { type: "policy-rejected", violation },
+      },
+      false,
+    );
+  const disabled = describe("scheme-disabled");
+  assertEquals(
+    disabled.message,
+    `Rejected the portable object ${id}, as integrity proofs are disabled ` +
+      "by the signature policy.",
+  );
+  assertEquals(disabled.suggestsAuthorizedFetch, false);
+  const notAllowed = describe("algorithm-not-allowed");
+  assertEquals(
+    notAllowed.message,
+    `Rejected the portable object ${id}, as none of its integrity proofs ` +
+      "uses a cryptosuite that the signature policy allows.",
+  );
+  assertEquals(notAllowed.suggestsAuthorizedFetch, false);
+});
+
 test("lookup diagnostics retains swallowed, wrapped, and directly thrown timeouts", async () => {
   // Do not import the CLI module: it configures LogTape at import time.
   class TestTimeoutError extends Error {}
