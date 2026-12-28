@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { nextTick } from "node:process";
 import type * as Undici from "undici";
 import {
   type PinGrant,
@@ -60,11 +61,15 @@ export function createNodePinner({
     try {
       addresses = getGrantedAddresses(hostname, options.family);
     } catch (error) {
-      callback(error as Error, []);
+      // dns.lookup() never calls its callback synchronously, and undici
+      // relies on that to attach its socket error handlers before a failure
+      // arrives; calling back synchronously otherwise crashes the process
+      // with an unhandled socket error:
+      nextTick(callback, error as Error, []);
       return;
     }
-    if (options.all) callback(null, addresses);
-    else callback(null, addresses[0].address, addresses[0].family);
+    if (options.all) nextTick(callback, null, addresses);
+    else nextTick(callback, null, addresses[0].address, addresses[0].family);
   }
 
   function getGrantedAddresses(
