@@ -1994,9 +1994,16 @@ export interface SendActivityOptionsForCollection extends SendActivityOptions {
 
 /**
  * Options for {@link InboxContext.forwardActivity} method.
+ *
+ * It has no {@link SendActivityOptions.signing} option: forwarding creates
+ * no Linked Data Signature or Object Integrity Proof, and signs its HTTP
+ * requests according to `FederationOptions.signaturePolicy`.
  * @since 1.0.0
  */
-export type ForwardActivityOptions = Omit<SendActivityOptions, "fanout"> & {
+export type ForwardActivityOptions = Omit<
+  SendActivityOptions,
+  "fanout" | "signing"
+> & {
   /**
    * Whether to skip forwarding the activity if it is not signed, i.e., it has
    * neither Linked Data Signatures nor Object Integrity Proofs.

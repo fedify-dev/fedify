@@ -920,6 +920,168 @@ test("a delivery to a disallowed destination does not take the policy diagnosis"
   });
 });
 
+/**
+ * Mocks an inbox at a private address, which destination validation
+ * rejects, and one at a public address literal, which passes it without
+ * a DNS lookup.  The requests are only counted, as a pinned connection,
+ * which a public destination gets on some runtimes, calls fetch() without
+ * a Request for mockInbox() to record.
+ */
+function mockDestinations(): {
+  disallowed: string;
+  inbox: string;
+  calls: { disallowed: number; inbox: number };
+} {
+  const disallowed = "https://10.0.0.1/inbox";
+  const inbox = "https://8.8.8.8/inbox";
+  const calls = { disallowed: 0, inbox: 0 };
+  fetchMock.post(disallowed, () => {
+    calls.disallowed++;
+    return new Response(null, { status: 202 });
+  });
+  fetchMock.post(inbox, () => {
+    calls.inbox++;
+    return new Response(null, { status: 202 });
+  });
+  return { disallowed, inbox, calls };
+}
+
+/** A policy that no key of generatePolicyTestKeys() but rsa4096 meets. */
+const unmetPolicy: SignaturePolicy = {
+  httpMessageSignatures: { sign: false },
+  httpSignatures: { sign: { prefer: [rsa(4096)] } },
+};
+
+/** Counts the policy warnings about the delivery to each destination. */
+const countDestinationWarnings = (
+  records: readonly LogRecord[],
+  destinations: { disallowed: string; inbox: string },
+) => {
+  const warnings = getPolicyWarnings(records);
+  const count = (inbox: string) =>
+    warnings.filter((r) => r.properties.inbox === inbox).length;
+  return {
+    disallowed: count(destinations.disallowed),
+    inbox: count(destinations.inbox),
+  };
+};
+
+test("an immediate delivery to a disallowed destination does not take the policy diagnosis", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const destinations = mockDestinations();
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      signaturePolicy: unmetPolicy,
+    });
+    // The delivery to the first inbox fails at destination validation,
+    // before it plans the HTTP signing, so the delivery of the same
+    // activity to the second inbox is the one that is diagnosed:
+    const [, records] = await captureLogs(() =>
+      sendToInboxes(
+        federation,
+        [keys.rsa2048],
+        "https://example.com/activities/immediate-disallowed-first",
+        [destinations.disallowed, destinations.inbox],
+        true,
+      ).catch(() => {}),
+    );
+    deepStrictEqual(destinations.calls, { disallowed: 0, inbox: 1 });
+    deepStrictEqual(countDestinationWarnings(records, destinations), {
+      disallowed: 0,
+      inbox: 1,
+    });
+  });
+});
+
+test("a gateway that is a disallowed destination does not take the policy diagnosis", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const destinations = mockDestinations();
+    const messages: Message[] = [];
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      queue: {
+        enqueue(message) {
+          messages.push(message as Message);
+          return Promise.resolve();
+        },
+        listen: () => Promise.resolve(),
+      },
+      manuallyStartQueue: true,
+      signaturePolicy: unmetPolicy,
+    });
+    await sendToInboxes(
+      federation,
+      [keys.rsa2048],
+      "https://example.com/activities/gateway-disallowed-first",
+      [destinations.disallowed],
+      false,
+    );
+    const [message] = messages.splice(0);
+    ok(message?.type === "outbox");
+    // The worker tries the gateways of a portable inbox in order.  The first
+    // one fails at destination validation, before it plans the HTTP
+    // signing, so the second one is the one that is diagnosed:
+    const [, records] = await captureLogs(() =>
+      federation.processQueuedTask(undefined, {
+        ...message,
+        gatewayInboxes: [destinations.disallowed, destinations.inbox],
+      }),
+    );
+    deepStrictEqual(destinations.calls, { disallowed: 0, inbox: 1 });
+    deepStrictEqual(countDestinationWarnings(records, destinations), {
+      disallowed: 0,
+      inbox: 1,
+    });
+  });
+});
+
+test("forwarding to a disallowed destination does not take the policy diagnosis", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const destinations = mockDestinations();
+    const federation = createFederation<void>({
+      kv: new MemoryKvStore(),
+      signaturePolicy: unmetPolicy,
+    });
+    const activity = new Create({
+      id: new URL("https://example.com/activities/forward-disallowed-first"),
+      actor: new URL("https://example.com/person2"),
+    });
+    const ctx = new InboxContextImpl(
+      null,
+      await activity.toJsonLd({ contextLoader: mockDocumentLoader }),
+      activity.id?.href,
+      "https://www.w3.org/ns/activitystreams#Create",
+      {
+        data: undefined,
+        federation: federation as never,
+        url: new URL("https://example.com/"),
+        documentLoader: mockDocumentLoader,
+        contextLoader: mockDocumentLoader,
+      },
+    );
+    const [, records] = await captureLogs(() =>
+      ctx
+        .forwardActivity(
+          [keys.rsa2048],
+          [destinations.disallowed, destinations.inbox].map((inbox, i) => ({
+            id: new URL(`https://inbox.example/recipients/${i}`),
+            inboxId: new URL(inbox),
+          })),
+          { immediate: true, skipIfUnsigned: false },
+        )
+        .catch(() => {}),
+    );
+    deepStrictEqual(destinations.calls, { disallowed: 0, inbox: 1 });
+    deepStrictEqual(countDestinationWarnings(records, destinations), {
+      disallowed: 0,
+      inbox: 1,
+    });
+  });
+});
+
 test("createSigningPolicyDiagnosisClaim() diagnoses other policies and keys afresh", async () => {
   const keys = await generatePolicyTestKeys();
   const claim = createSigningPolicyDiagnosisClaim(2);

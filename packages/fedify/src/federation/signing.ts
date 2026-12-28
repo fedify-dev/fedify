@@ -229,13 +229,22 @@ export function splitSignaturePolicy<TContextData>(
   const callbacks: Partial<
     Record<SignatureScheme, AnySigningCallback<TContextData>>
   > = {};
+  // The policy is validated by reading its named properties, so they are
+  // read the same way here: an object spread alone would leave out the ones
+  // that are inherited or not enumerable, e.g., an accessor of a class, and
+  // so drop a `verify` setting of a scheme whose `sign` is a callback.
+  // The other own properties are kept so that an unknown one is rejected:
   const plain: Record<string, unknown> = { ...policy };
   for (const scheme of [...HTTP_SCHEMES, ...DOCUMENT_SCHEMES]) {
     const value: unknown = policy[scheme];
+    if (value !== undefined) plain[scheme] = value;
     if (value == null || typeof value !== "object") continue;
-    const { sign, ...rest } = value as { sign?: unknown };
+    const { sign, verify } = value as { sign?: unknown; verify?: unknown };
     if (typeof sign !== "function") continue;
     callbacks[scheme] = sign as AnySigningCallback<TContextData>;
+    const rest: Record<string, unknown> = { ...value };
+    delete rest.sign;
+    if (verify !== undefined) rest.verify = verify;
     plain[scheme] = rest;
   }
   return Object.keys(callbacks).length < 1

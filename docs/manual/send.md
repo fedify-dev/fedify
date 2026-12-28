@@ -2025,6 +2025,10 @@ The settings are stored in the queued messages of the activity, so
 that process the queue therefore have to run Fedify 2.5.0 or later before
 you send an activity with this option; an older worker ignores it.
 
+`~InboxContext.forwardActivity()` does not take the option, since it creates
+no Linked Data Signature or Object Integrity Proof, and signs its requests as
+the policy says.
+
 
 JSON-LD compatibility workarounds
 ---------------------------------

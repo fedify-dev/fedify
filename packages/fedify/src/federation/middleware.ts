@@ -152,6 +152,7 @@ import {
 } from "../sig/proof.ts";
 import {
   createAuthenticatedDocumentLoader,
+  createChoosingDocumentLoader,
   type AuthenticatedDocumentLoaderFactoryOptions,
 } from "../utils/docloader.ts";
 import { kvCache } from "../utils/kv-cache.ts";
@@ -881,11 +882,14 @@ export class FederationImpl<TContextData>
   authenticatedDocumentLoaderFactory: AuthenticatedDocumentLoaderFactory;
   /**
    * Gets a document loader that signs its requests as planned, or does not
-   * sign them if the plan is empty.
+   * sign them if the plan is empty.  The built-in loader remembers which
+   * HTTP signature spec each server takes with the given spec determiner,
+   * or with one of its own.
    */
   authenticatedDocumentLoaderForPlan: (
     plan: HttpSigningPlan,
     factoryOpts?: DocumentLoaderFactoryOptions,
+    specDeterminer?: HttpMessageSignaturesSpecDeterminer,
   ) => DocumentLoader;
   /**
    * Gets a document loader that plans how to sign each time it is called,
@@ -893,10 +897,13 @@ export class FederationImpl<TContextData>
    * from that call as planned.  It does not sign them if the plan is empty.
    * A custom authenticated document loader factory, which is called once,
    * gets the given identity, and a function that gives the planned keys.
+   * Without an identity, which means that no key can sign, the planner is
+   * still called for each document, which is then loaded without
+   * a signature.
    */
   authenticatedDocumentLoaderForPlanner: (
     planner: (url: URL) => Promise<HttpSigningPlan>,
-    identity: SenderKeyPair<CryptoKeyLike>,
+    identity: SenderKeyPair<CryptoKeyLike> | undefined,
     factoryOpts?: DocumentLoaderFactoryOptions,
   ) => DocumentLoader;
   allowPrivateAddress: boolean;
@@ -1214,7 +1221,18 @@ export class FederationImpl<TContextData>
             ? true
             : undefined,
       });
-    this.authenticatedDocumentLoaderForPlan = (plan, factoryOpts) => {
+    const createSpecDeterminer = () =>
+      new KvSpecDeterminer(
+        this.kv,
+        this.kvPrefixes.httpMessageSignaturesSpec,
+        options.firstKnock,
+        { specTtl: this.httpMessageSignaturesSpecTtl },
+      );
+    this.authenticatedDocumentLoaderForPlan = (
+      plan,
+      factoryOpts,
+      specDeterminer,
+    ) => {
       const primary = getPrimaryIdentity(plan);
       if (primary == null) return this.documentLoaderFactory(factoryOpts);
       return instrumentDocumentLoader(
@@ -1247,12 +1265,7 @@ export class FederationImpl<TContextData>
                 factoryOpts?.timeout !== undefined
                   ? factoryOpts.timeout
                   : documentLoaderTimeout,
-              specDeterminer: new KvSpecDeterminer(
-                this.kv,
-                this.kvPrefixes.httpMessageSignaturesSpec,
-                options.firstKnock,
-                { specTtl: this.httpMessageSignaturesSpecTtl },
-              ),
+              specDeterminer: specDeterminer ?? createSpecDeterminer(),
               tracerProvider: this.tracerProvider,
             }),
         {
@@ -1268,18 +1281,46 @@ export class FederationImpl<TContextData>
       identity,
       factoryOpts,
     ) => {
-      if (userAuthFactory == null) {
-        // The built-in loader for a plan signs the redirects, alternate
-        // document links, and signature retries of a call with that plan,
-        // and is instrumented, so one is made for each call:
-        return async (url, loadOptions) => {
-          loadOptions?.signal?.throwIfAborted();
-          const plan = await planner(new URL(url));
-          return await this.authenticatedDocumentLoaderForPlan(
-            plan,
-            factoryOpts,
-          )(url, loadOptions);
-        };
+      if (userAuthFactory == null || identity == null) {
+        // The loader for a plan signs the redirects, alternate document
+        // links, and signature retries of a call with that plan, and is
+        // instrumented, so one is made for each call.  They share a spec
+        // determiner, so that the loader keeps one write of a server's
+        // HTTP signature spec in flight, as a loader for a single plan does:
+        const specDeterminer = createSpecDeterminer();
+        // Planning asks the application how to sign, so it is held to
+        // the timeout and the abort signal of the call as well:
+        return createChoosingDocumentLoader(
+          async (url) => {
+            const plan = await planner(url);
+            if (getPrimaryIdentity(plan) != null) {
+              return {
+                timed: this.authenticatedDocumentLoaderForPlan(
+                  plan,
+                  factoryOpts,
+                  specDeterminer,
+                ),
+              };
+            }
+            // A document that no scheme signs is loaded by the document
+            // loader factory.  The timeout neither affects a custom one nor
+            // covers the cache of the built-in one, which gets the time
+            // that is left instead:
+            return {
+              untimed: (remaining) =>
+                this.documentLoaderFactory(
+                  userDocumentLoaderFactory != null || remaining == null
+                    ? factoryOpts
+                    : { ...factoryOpts, timeout: remaining },
+                ),
+            };
+          },
+          resolveDocumentLoaderTimeout(
+            factoryOpts?.timeout !== undefined
+              ? factoryOpts.timeout
+              : documentLoaderTimeout,
+          ),
+        );
       }
       // A custom factory is called once, before any document is known, so
       // it gets a function that gives the keys for each document; if it
@@ -3915,8 +3956,8 @@ export class FederationImpl<TContextData>
    * @param subject What the loader signs, for diagnostics.
    * @param defaultKey Chooses the key for a scheme that signs by default.
    *                   The first RSA key that uses SHA-256 by default.
-   * @returns The document loader, which does not sign the requests if no key
-   *          can sign HTTP requests.
+   * @returns The document loader, which calls the callbacks but does not sign
+   *          the requests if no key can sign HTTP requests.
    */
   getAuthenticatedDocumentLoaderForCallbacks<
     K extends SenderKeyPair<CryptoKeyLike>,
@@ -3929,7 +3970,10 @@ export class FederationImpl<TContextData>
   ): DocumentLoader {
     // A custom factory takes a single identity before any document is
     // known: the one that would sign if every callback chose the default,
-    // or else any key that can sign HTTP requests:
+    // or else any key that can sign HTTP requests.  If there is none,
+    // the callbacks are still called for each document, so that what they
+    // throw and what they ask for in vain is not lost, and the document is
+    // loaded without a signature:
     const identity =
       getPrimaryIdentity(
         planHttpSigning(
@@ -3939,7 +3983,6 @@ export class FederationImpl<TContextData>
           defaultKey,
         ),
       ) ?? keys.find(canSignHttpRequests);
-    if (identity == null) return this.documentLoaderFactory();
     // The settings that the callbacks return are applied to the policy,
     // which gives the same policy object for the same settings, so each
     // policy is diagnosed once for this loader:

@@ -1,8 +1,22 @@
 import { test } from "@fedify/fixture";
 import { Create, Note, Person } from "@fedify/vocab";
+import {
+  type DocumentLoader,
+  FetchError,
+  getDocumentLoader,
+} from "@fedify/vocab-runtime";
 import fetchMock from "fetch-mock";
-import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
-import type { SigningSettings } from "../sig/policy.ts";
+import {
+  deepStrictEqual,
+  ok,
+  rejects,
+  strictEqual,
+  throws,
+} from "node:assert/strict";
+import {
+  normalizeSignaturePolicy,
+  type SigningSettings,
+} from "../sig/policy.ts";
 import {
   generatePolicyTestKeyPairs,
   generatePolicyTestKeys,
@@ -12,14 +26,16 @@ import {
   type HttpSigningKeys,
 } from "../utils/docloader.ts";
 import type { SenderKeyPair } from "./send.ts";
-import { MemoryKvStore } from "./kv.ts";
+import type { ForwardActivityOptions } from "./context.ts";
+import { type KvStore, MemoryKvStore } from "./kv.ts";
 import { createFederation } from "./middleware.ts";
 import type { MessageQueue } from "./mq.ts";
 import type { Message } from "./queue.ts";
-import type {
-  ActivitySigningInput,
-  FederationSignaturePolicy,
-  HttpSigningInput,
+import {
+  type ActivitySigningInput,
+  type FederationSignaturePolicy,
+  type HttpSigningInput,
+  splitSignaturePolicy,
 } from "./signing.ts";
 import {
   getHttpSigningKeys,
@@ -830,5 +846,257 @@ test("getAuthenticatedDocumentLoader() asks a signing keys function for each doc
     });
     await rejects(() => failing("https://both.example/failing"), RangeError);
     strictEqual(requests.length, 0);
+  });
+});
+
+test("ForwardActivityOptions has no signing option", () => {
+  // Forwarding creates no signature in the body and signs its requests as
+  // the policy says, so it does not take the settings of a single send:
+  const options: ForwardActivityOptions = {
+    skipIfUnsigned: true,
+    // @ts-expect-error: forwarding takes no signing settings.
+    signing: { httpSignatures: false },
+  };
+  ok(options.skipIfUnsigned);
+});
+
+test("splitSignaturePolicy() keeps settings that are inherited or not enumerable", () => {
+  const sign = () => false as const;
+  // A scheme whose settings a class defines:
+  class Scheme {
+    sign() {
+      return false as const;
+    }
+    get verify() {
+      return false as const;
+    }
+  }
+  const scheme = new Scheme();
+  const split = splitSignaturePolicy<void>({
+    httpSignatures: scheme,
+    linkedDataSignatures: { sign, verify: false },
+    objectIntegrityProofs: { verify: { allow: ["eddsa-jcs-2022"] } },
+  });
+  strictEqual(split.callbacks?.httpSignatures, scheme.sign);
+  strictEqual(split.callbacks?.linkedDataSignatures, sign);
+  // The callbacks are taken out, and the rest stays as it is validated:
+  deepStrictEqual(normalizeSignaturePolicy(split.policy), {
+    httpSignatures: { verify: false },
+    linkedDataSignatures: { verify: false },
+    objectIntegrityProofs: { verify: { allow: ["eddsa-jcs-2022"] } },
+  });
+  // A policy whose schemes a class defines:
+  class Policy {
+    get httpMessageSignatures() {
+      return { sign, verify: false as const };
+    }
+    get httpSignatures() {
+      return { verify: false as const };
+    }
+  }
+  const inherited = splitSignaturePolicy<void>(new Policy());
+  strictEqual(inherited.callbacks?.httpMessageSignatures, sign);
+  deepStrictEqual(normalizeSignaturePolicy(inherited.policy), {
+    httpMessageSignatures: { verify: false },
+    httpSignatures: { verify: false },
+  });
+  // An unknown property is still there to be rejected:
+  const unknown = splitSignaturePolicy<void>({
+    httpSignatures: { sign, verify: false, unknown: true },
+  } as never);
+  throws(() => normalizeSignaturePolicy(unknown.policy), TypeError);
+});
+
+const isTimeout = (error: unknown) =>
+  error instanceof FetchError &&
+  error.cause instanceof DOMException &&
+  error.cause.name === "TimeoutError";
+
+/** Checks that a loader whose signing decision never settles gives up. */
+async function assertSigningDecisionIsBounded(
+  getLoader: () => DocumentLoader | Promise<DocumentLoader>,
+  requests: Request[],
+  decide: PromiseWithResolvers<void>,
+): Promise<void> {
+  // The decision is held to the timeout of the call:
+  const loader = await getLoader();
+  await rejects(() => loader("https://both.example/stalled"), isTimeout);
+  // and to its abort signal:
+  const controller = new AbortController();
+  const reason = new Error("Aborted.");
+  const loading = loader("https://both.example/aborted", {
+    signal: controller.signal,
+  });
+  controller.abort(reason);
+  await rejects(loading, (error) => error === reason);
+  // A decision that comes too late starts no request:
+  decide.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  strictEqual(requests.length, 0);
+}
+
+test("getAuthenticatedDocumentLoader() holds a signing keys function to the timeout", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const requests = mockDocuments("both.example");
+    const decide = Promise.withResolvers<void>();
+    await assertSigningDecisionIsBounded(
+      () =>
+        getAuthenticatedDocumentLoader(keys.rsa3072, {
+          signingKeys: async () => {
+            await decide.promise;
+            return { httpSignatures: keys.rsa2048 };
+          },
+          allowPrivateAddress: true,
+          timeout: 50,
+        }),
+      requests,
+      decide,
+    );
+    // An invalid timeout fails the creation, as it does with the keys:
+    throws(
+      () =>
+        getAuthenticatedDocumentLoader(keys.rsa3072, {
+          signingKeys: () => ({}),
+          timeout: -1,
+        }),
+      RangeError,
+    );
+  });
+});
+
+test("signing callbacks are held to the timeout of the document loader", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const requests = mockDocuments("both.example");
+    for (const custom of [false, true]) {
+      requests.length = 0;
+      const decide = Promise.withResolvers<void>();
+      const federation = createFederation<void>({
+        kv: new MemoryKvStore(),
+        signaturePolicy: {
+          httpSignatures: {
+            sign: async () => {
+              await decide.promise;
+            },
+          },
+        },
+        ...(custom
+          ? {
+              authenticatedDocumentLoaderFactory: (identity, options) =>
+                getAuthenticatedDocumentLoader(identity, {
+                  ...options,
+                  allowPrivateAddress: true,
+                  timeout: 50,
+                }),
+            }
+          : {
+              allowPrivateAddress: true,
+              documentLoaderTimeout: { milliseconds: 50 },
+            }),
+      });
+      const ctx = federation.createContext(new URL("https://example.com/"));
+      await assertSigningDecisionIsBounded(
+        () => ctx.getDocumentLoader(keys.rsa2048),
+        requests,
+        decide,
+      );
+    }
+  });
+});
+
+test("a document loader with signing callbacks keeps one spec write in flight", async () => {
+  const keys = await generatePolicyTestKeys();
+  await withFetchMock(async () => {
+    const requests = mockDocuments("both.example");
+    // A store where writing which HTTP signature spec a server takes never
+    // settles:
+    const store = new MemoryKvStore();
+    let specWrites = 0;
+    const kv: KvStore = {
+      get: (key) => store.get(key),
+      set: (key, value, options) => {
+        if (key.includes("httpMessageSignaturesSpec")) {
+          specWrites++;
+          return new Promise<void>(() => {});
+        }
+        return store.set(key, value, options);
+      },
+      delete: (key) => store.delete(key),
+      list: (prefix) => store.list(prefix),
+    };
+    const federation = createFederation<void>({
+      kv,
+      allowPrivateAddress: true,
+      documentLoaderTimeout: { milliseconds: 200 },
+      signaturePolicy: { httpSignatures: { sign: () => undefined } },
+    });
+    const ctx = federation.createContext(new URL("https://example.com/"));
+    const loader = ctx.getDocumentLoader(keys.rsa2048);
+    // The first call learns the spec, and times out while it is written:
+    await rejects(() => loader("https://both.example/first"), isTimeout);
+    strictEqual(specWrites, 1);
+    // The calls that follow do not wait for another write of their own,
+    // although each of them asks the callback and makes a loader for its
+    // plan:
+    const { document } = await loader("https://both.example/second");
+    ok(document != null);
+    strictEqual(specWrites, 1);
+    strictEqual(requests.length, 2);
+  });
+});
+
+test("signing callbacks are called for an actor without a key that can sign", async () => {
+  await withFetchMock(async () => {
+    const requests = mockDocuments("unsigned.example");
+    for (const custom of [false, true]) {
+      requests.length = 0;
+      const calls: string[] = [];
+      let factoryCalls = 0;
+      const federation = createFederation<void>({
+        kv: new MemoryKvStore(),
+        signaturePolicy: {
+          httpSignatures: {
+            sign: (_ctx, input) => {
+              if (input.kind !== "document-fetch") return;
+              calls.push(input.url.href);
+              if (input.url.pathname === "/refused") {
+                throw new RangeError("Refused.");
+              }
+            },
+          },
+        },
+        ...(custom
+          ? {
+              authenticatedDocumentLoaderFactory: (identity, options) => {
+                factoryCalls++;
+                return getAuthenticatedDocumentLoader(identity, options);
+              },
+              documentLoaderFactory: () =>
+                getDocumentLoader({ allowPrivateAddress: true }),
+            }
+          : { allowPrivateAddress: true }),
+      });
+      federation
+        .setActorDispatcher("/users/{identifier}", () => null)
+        .setKeyPairsDispatcher(() => []);
+      const ctx = federation.createContext(new URL("https://example.com/"));
+      const loader = await ctx.getDocumentLoader({ identifier: "alice" });
+      // The callback is still asked about each document, which is fetched
+      // without a signature:
+      const url = `https://unsigned.example/note?custom=${custom}`;
+      const { document } = await loader(url);
+      ok(document != null);
+      deepStrictEqual(requests.map(getSignature), [UNSIGNED]);
+      // What it throws fails the call:
+      await rejects(
+        () => loader("https://unsigned.example/refused"),
+        RangeError,
+      );
+      deepStrictEqual(calls, [url, "https://unsigned.example/refused"]);
+      strictEqual(requests.length, 1);
+      // A custom factory, which takes an identity, is not called:
+      strictEqual(factoryCalls, 0);
+    }
   });
 });

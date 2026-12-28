@@ -169,7 +169,9 @@ export interface AuthenticatedDocumentLoaderFactoryOptions extends DocumentLoade
    * retries as well.  If it returns no key that can sign, or the policy
    * rules all of them out, the document is fetched without a signature.
    * An invalid key, or an error that the function throws, fails that call
-   * of the loader.
+   * of the loader.  The function is held to the timeout and the abort signal
+   * of that call, as the requests are, so a function that does not settle in
+   * time fails the call.
    *
    * Fedify gives a custom
    * `FederationOptions.authenticatedDocumentLoaderFactory` such a function
@@ -299,11 +301,10 @@ function createDeferredAuthenticatedDocumentLoader(
   // has chosen and diagnosed, so they are not diagnosed again:
   const diagnose = !isDiagnosedSigningKeys(resolveKeys, signaturePolicy);
   let unsigned: DocumentLoader | undefined;
-  return async (url, loadOptions) => {
-    loadOptions?.signal?.throwIfAborted();
+  return createChoosingDocumentLoader(async (url) => {
     const plan = planHttpSigningWithKeys(
       signaturePolicy,
-      await resolveKeys(new URL(url)),
+      await resolveKeys(url),
       {
         description: "the requests of the authenticated document loader",
         diagnose,
@@ -318,12 +319,70 @@ function createDeferredAuthenticatedDocumentLoader(
         maxRedirection: options.maxRedirection,
         timeout: options.timeout,
       });
-      return await unsigned(url, loadOptions);
+      return { timed: unsigned };
     }
-    return await createAuthenticatedDocumentLoader(plan, options)(
-      url,
-      loadOptions,
-    );
+    return { timed: createAuthenticatedDocumentLoader(plan, options) };
+  }, resolveDocumentLoaderTimeout(options.timeout));
+}
+
+/**
+ * The loader that {@link createChoosingDocumentLoader} loads a document
+ * with: either a `timed` one, whose load shares the deadline of the choice,
+ * or an `untimed` one, which is made after the choice with the time that is
+ * left, `null` if there is no timeout, and to whose load the deadline does
+ * not apply.
+ */
+export type ChosenDocumentLoader =
+  | { readonly timed: DocumentLoader }
+  | { readonly untimed: (remaining: number | null) => DocumentLoader };
+
+/**
+ * The placeholder that stands for a document which is loaded outside
+ * the deadline of {@link createChoosingDocumentLoader}.
+ */
+const UNTIMED_PLACEHOLDER: RemoteDocument = Object.freeze({
+  contextUrl: null,
+  document: null,
+  documentUrl: "about:blank",
+});
+
+/**
+ * Makes a document loader that chooses, each time it is called, the loader
+ * that loads the document, e.g., by asking an application how to sign
+ * the requests.  The choice is held to the timeout and to the abort signal
+ * of the call, like the load itself, so that a choice that never settles
+ * does not keep the call pending, and a choice that settles after
+ * the deadline or the cancellation starts no request.  This is not exported
+ * from any entry point.
+ * @param choose Chooses the loader for the URL that the loader is called
+ *               with.
+ * @param timeout The timeout in milliseconds, which has to be resolved, or
+ *                `null` for none.
+ * @returns The document loader.
+ */
+export function createChoosingDocumentLoader(
+  choose: (url: URL) => ChosenDocumentLoader | Promise<ChosenDocumentLoader>,
+  timeout: number | null,
+): DocumentLoader {
+  return async (url, options) => {
+    const started = performance.now();
+    let untimed: ((remaining: number | null) => DocumentLoader) | undefined;
+    const document = await withDocumentLoaderTimeout(
+      async (url, timedOptions) => {
+        const chosen = await choose(new URL(url));
+        timedOptions?.signal?.throwIfAborted();
+        if ("timed" in chosen) return await chosen.timed(url, timedOptions);
+        untimed = chosen.untimed;
+        return UNTIMED_PLACEHOLDER;
+      },
+      timeout,
+    )(url, options);
+    if (untimed == null) return document;
+    return await untimed(
+      timeout == null
+        ? null
+        : Math.max(1, timeout - (performance.now() - started)),
+    )(url, options);
   };
 }
 

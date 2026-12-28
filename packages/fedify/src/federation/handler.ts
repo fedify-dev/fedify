@@ -85,8 +85,8 @@ import {
 } from "./compatible-id-warning.ts";
 import {
   type AuthenticatedObjectDocument,
+  hasKnownProofProperty,
   InvalidPortableObjectIdError,
-  mayHaveProofProperty,
   type ProofSigner,
   verifyObject,
   verifyObjectDetailed,
@@ -2267,13 +2267,14 @@ async function handleInboxInternal<TContextData>(
   let disabledProofsReported = false;
   // Reports the Object Integrity Proofs of the activity, if any, as rejected
   // by the policy, as a disabled HTTP signature scheme is, without verifying
-  // them.  The proof may be under any JSON-LD alias of the `proof` property:
-  const reportDisabledProofs = async (
-    contextLoader: DocumentLoader,
-  ): Promise<void> => {
+  // them.  It only tells what the request carries, so it fetches nothing:
+  // the proof may be under a JSON-LD alias of the `proof` property that
+  // the contexts inside the document or the preloaded ones define, while
+  // a context that would have to be fetched is left alone:
+  const reportDisabledProofs = async (): Promise<void> => {
     if (disabledProofsReported) return;
     disabledProofsReported = true;
-    if (!(await mayHaveProofProperty(jsonWithoutSig, contextLoader))) return;
+    if (!(await hasKnownProofProperty(jsonWithoutSig))) return;
     observation.verification.attempts.push({
       mechanism: "objectIntegrity",
       subject: { id: null, pointer: "" },
@@ -2288,7 +2289,7 @@ async function handleInboxInternal<TContextData>(
     if (proofsDisabled) {
       // Object Integrity Proofs cannot authenticate the activity, so they
       // are not verified at all:
-      await reportDisabledProofs(contextLoader);
+      await reportDisabledProofs();
       return { status: "invalid" };
     }
     return await verifyObjectDetailed(Activity, jsonWithoutSig, {
@@ -2369,7 +2370,7 @@ async function handleInboxInternal<TContextData>(
       // A Linked Data Signature never authenticates a portable actor's
       // activity, nor a portable activity; only an Object Integrity Proof
       // made by its DID does:
-      if (proofsDisabled) await reportDisabledProofs(standardLoader);
+      if (proofsDisabled) await reportDisabledProofs();
       try {
         proofVerified =
           !proofsDisabled &&

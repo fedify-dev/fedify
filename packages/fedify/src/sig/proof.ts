@@ -1279,6 +1279,23 @@ export async function mayHaveProofProperty(
   );
 }
 
+/**
+ * Checks whether a document has a proof property, as far as it can be told
+ * without fetching anything: under `proof`, the IRI of the property, or
+ * a JSON-LD alias of it that the contexts inside the document or
+ * the preloaded contexts define.  A context that would have to be fetched is
+ * not, so an alias that only such a context defines is not found, and
+ * an unavailable context does not count as a proof.
+ * @internal
+ */
+export async function hasKnownProofProperty(
+  document: unknown,
+): Promise<boolean> {
+  if (!isJsonLdNode(document)) return false;
+  const names = await getProofPropertyNames(document);
+  return [...names].some((name) => globalThis.Object.hasOwn(document, name));
+}
+
 async function getRawProofValues(
   jsonLd: Record<string, unknown>,
   documentLoader: DocumentLoader,

@@ -976,6 +976,12 @@ enqueued.
 If a callback returns an invalid setting, or throws, the call of
 `~Context.sendActivity()` or of the document loader fails with that error.
 
+A callback that is called for a document fetch is held to
+the [timeout](./context.md#timeouts) and the abort signal of that call of
+the loader, as the fetch itself is, so a callback that does not settle in time
+fails the call.  The callbacks are called even if the signer has no key that
+can sign HTTP requests; the document is then fetched without a signature.
+
 Fedify does not call the callbacks, so that their schemes sign by default,
 in these cases:
 

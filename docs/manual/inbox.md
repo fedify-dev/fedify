@@ -270,7 +270,10 @@ pointer is `""`.  If the [`signaturePolicy`](./federation.md#signaturepolicy)
 option turns off verifying a scheme, a signature or proof of that scheme that
 the request carries is retained as a rejected attempt without checks, whose
 `reason` has the `type` `"policy-rejected"` and the `violation`
-`"scheme-disabled"`; it is not verified.
+`"scheme-disabled"`; it is not verified.  Nothing is fetched to tell whether
+the request carries a proof, so a proof under a JSON-LD alias of the `proof`
+property is retained only if a context inside the activity or a preloaded
+context defines the alias.
 
 Cryptographic checks and authentication are separate.  For example, valid
 proofs can leave an actor attribution uncovered, or a valid HTTP Signature can

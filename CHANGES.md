@@ -179,7 +179,8 @@ To be released.
     The `attempts` of an `onRequestFinished()` report retain a signature or
     proof of a scheme whose `verify` is `false` as a rejected attempt whose
     reason is `"policy-rejected"` with the `"scheme-disabled"` violation,
-    without verifying it.  Keys of portable actors are cached separately for
+    without verifying it or fetching any context to find it.  Keys of
+    portable actors are cached separately for
     each verification setting of Object Integrity Proofs, so changing the
     setting takes effect without waiting for cached keys to expire.
 
@@ -211,10 +212,13 @@ To be released.
     `signing` option.  Its decision is stored in the queued messages of
     the activity, so the queue workers have to run this version before such
     activities are enqueued.  For document fetches, the callbacks run each time
-    the loader is called, and their decision holds for the redirects,
-    alternate document links, and signature retries of that call.
+    the loader is called, even if the signer has no key that can sign, and
+    their decision holds for the redirects, alternate document links, and
+    signature retries of that call.  They are held to the timeout and
+    the abort signal of that call, as the fetch is.
     The callbacks are not called for forwarded activities, which sign their
-    schemes by default.  The `verify` settings stay plain data, and so does
+    schemes by default, and `InboxContext.forwardActivity()` does not take
+    the `signing` option.  The `verify` settings stay plain data, and so does
     the `SignaturePolicy` type; the option is typed as the new
     `FederationSignaturePolicy` type.
 
@@ -222,8 +226,9 @@ To be released.
     `signingKeys` that a custom `authenticatedDocumentLoaderFactory` gets is
     a function that returns the keys for the URL of each document.
     `getAuthenticatedDocumentLoader()` takes such a function too, and calls
-    it each time its loader is called; if it returns no key that can sign,
-    the document is fetched without a signature.  A factory that reads
+    it each time its loader is called, within the timeout of that call; if it
+    returns no key that can sign, the document is fetched without
+    a signature.  A factory that reads
     `signingKeys` has to handle both forms.
 
  -  Added the `"policy-rejected"` member to `VerifyRequestFailureReason`, which

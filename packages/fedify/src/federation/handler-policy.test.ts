@@ -1,5 +1,6 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
 import { Create, Note, Person } from "@fedify/vocab";
+import type { DocumentLoader } from "@fedify/vocab-runtime";
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import {
   type HttpMessageSignaturesSpec,
@@ -284,12 +285,13 @@ test("handleInbox() ignores disabled Object Integrity Proofs", async () => {
 async function deliverWithReport(
   request: Request,
   signaturePolicy: SignaturePolicy,
+  contextLoader: DocumentLoader = mockDocumentLoader,
 ): Promise<{ status: number; report: InboxRequestReport }> {
   const reports: InboxRequestReport[] = [];
   const federation = createFederation<void>({
     kv: new MemoryKvStore(),
     documentLoaderFactory: () => mockDocumentLoader,
-    contextLoaderFactory: () => mockDocumentLoader,
+    contextLoaderFactory: () => contextLoader,
     signaturePolicy,
   });
   federation
@@ -391,4 +393,72 @@ test("handleInbox() reports disabled Object Integrity Proofs as rejected by the 
   );
   strictEqual(noLds.status, 202);
   deepStrictEqual(getAttempts(noLds.report, "linkedData"), []);
+});
+
+test("handleInbox() fetches no context to report disabled Object Integrity Proofs", async () => {
+  const unavailable = "https://contexts.example/unavailable";
+  const loads: string[] = [];
+  const contextLoader: DocumentLoader = (url, options) => {
+    if (url === unavailable) {
+      loads.push(url);
+      return Promise.reject(new Error("The context is unavailable."));
+    }
+    return mockDocumentLoader(url, options);
+  };
+  const policy: SignaturePolicy = { objectIntegrityProofs: { verify: false } };
+  const createUnsignedBody = async (
+    context: unknown,
+    properties: Record<string, unknown> = {},
+  ) => ({
+    ...((await createBody(createActivity())) as Record<string, unknown>),
+    "@context": context,
+    ...properties,
+  });
+  const activityStreams = "https://www.w3.org/ns/activitystreams";
+  const proof = { type: "DataIntegrityProof" };
+  // An activity without any signature or proof, whose context would have to
+  // be fetched, is rejected without fetching it, and no proof is reported:
+  const noProof = await deliverWithReport(
+    createRequest(await createUnsignedBody([activityStreams, unavailable])),
+    policy,
+    contextLoader,
+  );
+  strictEqual(noProof.status, 401);
+  deepStrictEqual(loads, []);
+  deepStrictEqual(getAttempts(noProof.report, "objectIntegrity"), []);
+  // A proof under the `proof` property is reported without fetching it
+  // either:
+  const literal = await deliverWithReport(
+    createRequest(
+      await createUnsignedBody([activityStreams, unavailable], { proof }),
+    ),
+    policy,
+    contextLoader,
+  );
+  strictEqual(literal.status, 401);
+  deepStrictEqual(loads, []);
+  deepStrictEqual(
+    getAttempts(literal.report, "objectIntegrity").map((a) =>
+      a.status === "rejected" ? a.reason : a.status,
+    ),
+    [schemeDisabled],
+  );
+  // So is a proof under an alias that a context inside the document defines:
+  const aliased = await deliverWithReport(
+    createRequest(
+      await createUnsignedBody(
+        [activityStreams, { evidence: "https://w3id.org/security#proof" }],
+        { evidence: proof },
+      ),
+    ),
+    policy,
+    contextLoader,
+  );
+  strictEqual(aliased.status, 401);
+  deepStrictEqual(
+    getAttempts(aliased.report, "objectIntegrity").map((a) =>
+      a.status === "rejected" ? a.reason : a.status,
+    ),
+    [schemeDisabled],
+  );
 });
