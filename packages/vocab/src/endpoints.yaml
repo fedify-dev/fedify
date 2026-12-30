@@ -4,7 +4,7 @@ compactName: as:Endpoints
 uri: "https://www.w3.org/ns/activitystreams#Endpoints"
 entity: false
 typeless: true
-description: Contents of {@link Actor}'s `endpoints`.
+description: Contents of {@link Actor}'s or {@link Dataset}'s `endpoints`.
 defaultContext: "https://www.w3.org/ns/activitystreams"
 
 properties:
@@ -98,3 +98,27 @@ properties:
     to this endpoint.
   range:
   - "http://www.w3.org/2001/XMLSchema#anyURI"
+
+- singularName: snapshot
+  functional: true
+  compactName: snapshot
+  uri: "https://fires.fedimod.org/context/fires.jsonld#snapshot"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The address of the collection holding the current state of
+    a [FediMod FIRES](https://fires.fedimod.org/) {@link Dataset}.  Used in
+    {@link Dataset}'s `endpoints`, not in an actor's.
+  range:
+  - "fedify:absoluteIri"
+
+- singularName: changes
+  functional: true
+  compactName: changes
+  uri: "https://fires.fedimod.org/context/fires.jsonld#changes"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The address of the collection holding the history of changes to
+    a [FediMod FIRES](https://fires.fedimod.org/) {@link Dataset}.  Used in
+    {@link Dataset}'s `endpoints`, not in an actor's.
+  range:
+  - "fedify:absoluteIri"

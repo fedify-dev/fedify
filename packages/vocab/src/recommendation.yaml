@@ -1,0 +1,91 @@
+$schema: ../../vocab-tools/schema.yaml
+name: Recommendation
+compactName: Recommendation
+uri: "https://fires.fedimod.org/context/fires.jsonld#Recommendation"
+extends: "https://www.w3.org/ns/activitystreams#Object"
+entity: true
+description: |
+  A moderation policy recommended for an entity in
+  a [FediMod FIRES](https://fires.fedimod.org/) {@link Dataset}.  Although it
+  has every property of an {@link Advisory}, it is not a subclass of it.
+
+  Parsing this object neither authenticates its publisher nor applies anything.
+  Applications decide whether to trust a dataset and whether to act on it.
+defaultContext:
+- "https://www.w3.org/ns/activitystreams"
+- "https://w3id.org/security/data-integrity/v1"
+- "https://gotosocial.org/ns"
+- fedibird: "http://fedibird.com/ns#"
+  sensitive: "as:sensitive"
+  emojiReactions:
+    "@id": "fedibird:emojiReactions"
+    "@type": "@id"
+- contextHistory:
+    "@id": "https://w3id.org/fep/171b/contextHistory"
+    "@type": "@id"
+- "https://fires.fedimod.org/context/fires.jsonld"
+
+properties:
+- singularName: entityKind
+  functional: true
+  compactName: entityKind
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKind"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The kind of entity this recommendation is about.  The FIRES
+    documentation lists `domain` and `actor`; Fedify does not check the value.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- singularName: entityKey
+  functional: true
+  compactName: entityKey
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKey"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The identifier of the entity this recommendation is about, such as
+    a domain name when `entityKind` is `domain`.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- pluralName: labels
+  singularName: label
+  compactName: labels
+  uri: "https://fires.fedimod.org/context/fires.jsonld#labels"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The identifiers of the labels that say why the entity is listed.  A label
+    given as an embedded object is reduced to its `id`, and one without an
+    absolute IRI is skipped.  No label is fetched.
+  range:
+  - "fedify:absoluteIri"
+
+- singularName: recommendedPolicy
+  functional: true
+  compactName: recommendedPolicy
+  uri: "https://fires.fedimod.org/context/fires.jsonld#recommendedPolicy"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The recommended policy.  The FIRES documentation lists `accept`, `filter`,
+    `reject`, and `drop`; Fedify does not check the value.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- pluralName: recommendedFilters
+  singularName: recommendedFilter
+  compactName: recommendedFilters
+  uri: "https://fires.fedimod.org/context/fires.jsonld#recommendedFilters"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The filters recommended to apply when `recommendedPolicy` is `filter`.
+    Plain names such as `reject-media` are strings, and filters given as IRI
+    references are {@link URL}s.  With the currently published FIRES context,
+    even an absolute URI written as a JSON string is a string.  Fedify neither
+    checks names against the known filters nor converts them to URIs.
+
+    The identifier format has not been settled upstream, so the type of this
+    property, or which of the two forms its values take, may change depending on
+    the outcome of <https://github.com/fedimod/fires/issues/291>.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+  - "http://www.w3.org/2001/XMLSchema#anyURI"

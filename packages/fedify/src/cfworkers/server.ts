@@ -7,6 +7,7 @@ import { testDefinitions as fixtureTestDefinitions } from
 import "../../../vocab/src/portable-lookup.test.ts";
 import "../../../vocab/src/with-raw-property.test.ts";
 import "../../../vocab/src/delivery-suspension.test.ts";
+import "../../../vocab/src/fires.test.ts";
 import { expectedTestNames } from "./expected-tests.ts";
 import { createTestWorker } from "./runner.ts";
 import { selfTests } from "./selftest.ts";

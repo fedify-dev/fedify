@@ -178,3 +178,26 @@ properties:
     authenticate notices before accepting a suspension.
   range:
   - "fedify:absoluteIri"
+
+- singularName: dataset
+  functional: true
+  compactName: dataset
+  uri: "https://fires.fedimod.org/context/fires.jsonld#dataset"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The [FediMod FIRES](https://fires.fedimod.org/) {@link Dataset} that
+    the items of this collection belong to.
+  range:
+  - "https://fires.fedimod.org/context/fires.jsonld#Dataset"
+
+- singularName: changes
+  functional: true
+  compactName: changes
+  uri: "https://fires.fedimod.org/context/fires.jsonld#changes"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    In a snapshot of a [FediMod FIRES](https://fires.fedimod.org/)
+    {@link Dataset}, the address from which to continue with the changes made
+    after the snapshot.  It is not fetched.
+  range:
+  - "fedify:absoluteIri"

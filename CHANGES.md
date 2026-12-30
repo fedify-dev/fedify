@@ -746,6 +746,30 @@ To be released.
      -  Fedify does not fill in a default license for objects without license
         metadata and never fetches a license URI.
 
+ -  Added vocabulary types for [FediMod FIRES], a protocol for sharing
+    moderation advisories and recommendations.  Previously,
+    `Object.fromJsonLd()` threw a `TypeError` for a FIRES dataset, and
+    `Collection.getItems()` left out its records.
+    [[#1453], [#1507] by Hong Minhee\]
+
+     -  Added `Dataset` class.
+     -  Added `Advisory` class.
+     -  Added `Recommendation` class.
+     -  Added `Retraction` class.
+     -  Added `Endpoints.snapshot` and `Endpoints.changes` properties.
+     -  Added `Collection.datasetId` property, `Collection.getDataset()`
+        method, and `Collection.changes` property.
+
+    The type of `Recommendation.recommendedFilters`, `(string | URL)[]`, is
+    provisional: FIRES has not settled how filters are identified, so it may
+    change depending on the outcome of [the upstream discussion].
+
+    Applications that already read FIRES collections will get these objects
+    from `getItems()`.  Those that access `fires:dataset`, `fires:changes`, or
+    `fires:snapshot` on `Collection` or `Endpoints` as raw properties will get
+    values encoded from the typed properties, and `withRawProperty()` will throw
+    a `TypeError` for values that they do not accept.
+
  -  Added `withRawProperty()` and `withRawProperties()` to write properties
     by their full IRI using expanded JSON-LD values.  They return a copy of
     the same class, decode supported properties into their typed fields,
@@ -779,12 +803,16 @@ To be released.
     than embedding its received JSON-LD.  [[#1272], [#1356]]
 
 [FEP-6757]: https://w3id.org/fep/6757
+[FediMod FIRES]: https://fires.fedimod.org/
+[the upstream discussion]: https://github.com/fedimod/fires/issues/291
 [#1212]: https://github.com/fedify-dev/fedify/issues/1212
 [#1241]: https://github.com/fedify-dev/fedify/pull/1241
 [#1243]: https://github.com/fedify-dev/fedify/issues/1243
 [#1337]: https://github.com/fedify-dev/fedify/pull/1337
 [#1400]: https://github.com/fedify-dev/fedify/issues/1400
+[#1453]: https://github.com/fedify-dev/fedify/issues/1453
 [#1495]: https://github.com/fedify-dev/fedify/pull/1495
+[#1507]: https://github.com/fedify-dev/fedify/pull/1507
 
 ### @fedify/vocab-runtime
 
@@ -848,11 +876,8 @@ To be released.
     expanded JSON-LD values that `getRawPropertyValues()` returns.
     [[#1272], [#1356]]
 
-[FediMod FIRES]: https://fires.fedimod.org/
 [#1229]: https://github.com/fedify-dev/fedify/issues/1229
 [#1231]: https://github.com/fedify-dev/fedify/pull/1231
-[#1453]: https://github.com/fedify-dev/fedify/issues/1453
-[#1507]: https://github.com/fedify-dev/fedify/pull/1507
 
 ### @fedify/vocab-tools
 

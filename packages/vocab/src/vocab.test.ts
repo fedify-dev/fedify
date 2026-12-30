@@ -6110,6 +6110,88 @@ for (const typeUri in types) {
   });
 }
 
+// Mistakes in these declarations do not raise errors: terms or IRI references
+// would just be serialized differently, or actors would gain a FIRES context.
+if (globalThis.Object.keys(types).length > 0) {
+  const firesContext = "https://fires.fedimod.org/context/fires.jsonld";
+  const xsd = "http://www.w3.org/2001/XMLSchema#";
+  const declarations = globalThis.Object.values(types).flatMap((type) =>
+    type.properties.map((property) => ({ type: type.name, property })),
+  );
+  const firesDeclarations = declarations.filter(({ property }) =>
+    property.uri.startsWith(`${firesContext}#`),
+  );
+
+  test("FIRES schemas activate their context only through FIRES properties", () => {
+    deepStrictEqual(
+      firesDeclarations
+        .map(({ type, property }) => `${type}.${property.compactName}`)
+        .sort(),
+      [
+        "Advisory.entityKey",
+        "Advisory.entityKind",
+        "Advisory.labels",
+        "Collection.changes",
+        "Collection.dataset",
+        "Endpoints.changes",
+        "Endpoints.snapshot",
+        "Recommendation.entityKey",
+        "Recommendation.entityKind",
+        "Recommendation.labels",
+        "Recommendation.recommendedFilters",
+        "Recommendation.recommendedPolicy",
+        "Retraction.comment",
+        "Retraction.entityKey",
+        "Retraction.entityKind",
+      ],
+    );
+    for (const { property } of firesDeclarations) {
+      strictEqual(property.extraContext, firesContext);
+      strictEqual(property.uri, `${firesContext}#${property.compactName}`);
+    }
+    // Activation is global by property IRI, so declaring it here would add
+    // the FIRES context to every actor that has endpoints.
+    const endpoints = declarations.filter(
+      ({ property }) =>
+        property.uri === "https://www.w3.org/ns/activitystreams#endpoints",
+    );
+    ok(endpoints.some(({ type }) => type === "Dataset"));
+    for (const { property } of endpoints) {
+      strictEqual(property.extraContext, undefined);
+    }
+  });
+
+  test("FIRES schemas declare each property the same way everywhere", () => {
+    const declared = new Map<
+      string,
+      { functional: boolean; range: string[] }
+    >();
+    for (const { property } of firesDeclarations) {
+      const { functional = false, range } = property;
+      const previous = declared.get(property.uri);
+      if (previous != null) deepStrictEqual({ functional, range }, previous);
+      declared.set(property.uri, { functional, range: [...range] });
+    }
+    // The context does not coerce these terms, so explicitly typed strings
+    // would not be compacted to plain JSON strings.
+    for (const term of [
+      "entityKind",
+      "entityKey",
+      "recommendedPolicy",
+      "comment",
+    ]) {
+      deepStrictEqual(declared.get(`${firesContext}#${term}`), {
+        functional: true,
+        range: [`${xsd}string`],
+      });
+    }
+    deepStrictEqual(declared.get(`${firesContext}#recommendedFilters`), {
+      functional: false,
+      range: [`${xsd}string`, `${xsd}anyURI`],
+    });
+  });
+}
+
 const { assertSnapshot } = await import("@std/testing/snapshot").catch(() => ({
   assertSnapshot: () => Promise.resolve(),
 }));
