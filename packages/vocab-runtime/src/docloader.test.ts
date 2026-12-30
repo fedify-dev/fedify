@@ -11,6 +11,7 @@ import {
 import { gzipSync } from "node:zlib";
 import preloadedContexts from "./contexts.ts";
 import fepF799Context from "./contexts/fep-f799.json" with { type: "json" };
+import firesContext from "./contexts/fires.json" with { type: "json" };
 import cidV1Context from "./contexts/cid-v1.json" with { type: "json" };
 import {
   createDocumentLoader,
@@ -950,6 +951,45 @@ test("getDocumentLoader()", async (t) => {
 
   // A Codeberg Pages outage must not prevent expanding translation metadata.
   // See: https://github.com/fedify-dev/fedify/issues/1214
+  fetchMock.get("https://fires.fedimod.org/context/fires.jsonld", {
+    status: 502,
+  });
+  await t.step("preloaded FediMod FIRES context", async () => {
+    const url = "https://fires.fedimod.org/context/fires.jsonld";
+    deepStrictEqual(await fetchDocumentLoader(url), {
+      contextUrl: null,
+      documentUrl: url,
+      document: firesContext,
+    });
+    deepStrictEqual(
+      await jsonld.expand(
+        {
+          "@context": ["https://www.w3.org/ns/activitystreams", url],
+          id: "https://fires.example/changes/1",
+          type: "Recommendation",
+          entityKind: "domain",
+          entityKey: "social.example",
+          labels: ["https://fires.example/labels/spam"],
+          recommendedPolicy: "filter",
+          recommendedFilters: ["reject-media"],
+        },
+        { documentLoader: fetchDocumentLoader },
+      ),
+      [
+        {
+          "@id": "https://fires.example/changes/1",
+          "@type": [`${url}#Recommendation`],
+          [`${url}#entityKind`]: [{ "@value": "domain" }],
+          [`${url}#entityKey`]: [{ "@value": "social.example" }],
+          [`${url}#labels`]: [{ "@id": "https://fires.example/labels/spam" }],
+          [`${url}#recommendedPolicy`]: [{ "@value": "filter" }],
+          [`${url}#recommendedFilters`]: [{ "@value": "reject-media" }],
+        },
+      ],
+    );
+    deepStrictEqual(fetchMock.callHistory.calls(url).length, 0);
+  });
+
   fetchMock.get("https://w3id.org/fep/22cd", { status: 502 });
   await t.step("preloaded FEP-22cd context", async () => {
     const url = "https://w3id.org/fep/22cd";

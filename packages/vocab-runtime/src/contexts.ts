@@ -12,6 +12,7 @@ import fep6757 from "./contexts/fep-6757.json" with { type: "json" };
 import fep7aa9 from "./contexts/fep-7aa9.json" with { type: "json" };
 import fepEf61 from "./contexts/fep-ef61.json" with { type: "json" };
 import fepF799 from "./contexts/fep-f799.json" with { type: "json" };
+import fires from "./contexts/fires.json" with { type: "json" };
 import gotosocial from "./contexts/gotosocial.json" with { type: "json" };
 import identityV1 from "./contexts/identity-v1.json" with { type: "json" };
 import joinLemmyContext from "./contexts/join-lemmy.json" with { type: "json" };
@@ -69,6 +70,16 @@ const preloadedContexts: Record<string, unknown> = {
   // See: https://w3id.org/fep/6757
   //      https://github.com/fedify-dev/fedify/issues/1211
   "https://w3id.org/fep/6757": fep6757,
+
+  // The FediMod FIRES context.  Its URL carries no version, so the published
+  // document can change in place.  When it does, update this copy and the one
+  // in packages/fixture/src/fixtures/fires.fedimod.org/ together, and check how
+  // existing documents are read first: `recommendedFilters` has no `@id`
+  // coercion here, and the format of its values is still being discussed.
+  // See: https://fires.fedimod.org/
+  //      https://github.com/fedimod/fires/issues/291
+  //      https://github.com/fedify-dev/fedify/issues/1453
+  "https://fires.fedimod.org/context/fires.jsonld": fires,
 
   // Lemmy's context document is served as application/json without the JSON-LD
   // context Link header.  The default document loader treats that as a regular

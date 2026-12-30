@@ -1,0 +1,39 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@vocab": "_:",
+    "fires": "https://fires.fedimod.org/context/fires.jsonld#",
+    "Label": "fires:Label",
+    "Dataset": "fires:Dataset",
+    "Recommendation": "fires:Recommendation",
+    "Advisory": "fires:Advisory",
+    "Retraction": "fires:Retraction",
+    "Tombstone": "fires:Tombstone",
+    "deprecated": "http://www.w3.org/2002/07/owl#deprecated",
+    "changes": {
+      "@id": "fires:changes",
+      "@type": "@id"
+    },
+    "snapshot": {
+      "@id": "fires:snapshot",
+      "@type": "@id"
+    },
+    "dataset": {
+      "@id": "fires:dataset",
+      "@type": "@id"
+    },
+    "labels": {
+      "@id": "fires:labels",
+      "@type": "@id",
+      "@container": "@set"
+    },
+    "comment": "fires:comment",
+    "entityKind": "fires:entityKind",
+    "entityKey": "fires:entityKey",
+    "recommendedPolicy": "fires:recommendedPolicy",
+    "recommendedFilters": {
+      "@id": "fires:recommendedFilters",
+      "@container": "@set"
+    }
+  }
+}
