@@ -1,5 +1,6 @@
 import {
   deepStrictEqual,
+  doesNotMatch,
   match,
   ok,
   rejects,
@@ -447,6 +448,40 @@ for (const functional of [false, true]) {
         },
       );
     }
+  });
+}
+
+for (const [range, tag] of [
+  [`${XSD}string`, {}],
+  ["fedify:typedString", { "@type": `${XSD}string` }],
+  [
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+    { "@language": "en" },
+  ],
+] as const) {
+  test(`${range} literals beside xsd:anyURI are not portable IRIs`, async () => {
+    // `xsd:anyURI` comes first, so that the fixture context coerces the term:
+    await withFixture(
+      { range: [`${XSD}anyURI`, range] },
+      async (Fixture, contextLoader, source) => {
+        doesNotMatch(
+          source,
+          /PORTABLE_IRI_KEYS[^\n]+https:\/\/example.com\/value/,
+        );
+        const iri = "ap://did:key:z6Mkabc/objects/1";
+        const literal = { "@value": iri, ...tag };
+        const parsed = await Fixture.fromJsonLd(
+          document({ [`${NS}value`]: [literal, { "@id": iri }] }),
+          { contextLoader },
+        );
+        deepStrictEqual(String(parsed.values[0]), iri);
+        const cached = await parsed.toJsonLd({ contextLoader });
+        deepStrictEqual(cached[`${NS}value`], [
+          literal,
+          { "@id": "ap+ef61://did:key:z6Mkabc/objects/1" },
+        ]);
+      },
+    );
   });
 }
 

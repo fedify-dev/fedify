@@ -423,6 +423,25 @@ test("FIRES recommendedFilters keeps strings and IRI references apart", async ()
   }
 });
 
+test("FIRES string filters are published as they were received", async () => {
+  // Only IRI references are normalized to the canonical portable form:
+  const literal = "ap://did:key:z6Mkabc/filters/1";
+  const json = await (
+    await Recommendation.fromJsonLd(
+      {
+        "@context": CONTEXT,
+        type: "Recommendation",
+        recommendedFilters: [literal, { id: literal }],
+      },
+      options,
+    )
+  ).toJsonLd(options);
+  deepStrictEqual(record(json).recommendedFilters, [
+    literal,
+    { id: "ap+ef61://did:key:z6Mkabc/filters/1" },
+  ]);
+});
+
 // These pin down how `xsd:anyURI` currently behaves so that a change does not
 // go unnoticed.  They are not guarantees, and may change along with the format
 // of filter identifiers: https://github.com/fedimod/fires/issues/291

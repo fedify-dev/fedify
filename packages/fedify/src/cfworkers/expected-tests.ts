@@ -40,6 +40,7 @@ export const expectedTestNames = [
   "FIRES objects round-trip without a cached document",
   "FIRES documents need no contexts beyond the preloaded ones",
   "FIRES recommendedFilters keeps strings and IRI references apart",
+  "FIRES string filters are published as they were received",
   "FIRES recommendedFilters resolves or rejects non-absolute IRI references",
   "FIRES Tombstone and Label are not mistaken for known types",
   "FIRES properties skip unusable values without failing",
