@@ -928,8 +928,9 @@ To be released.
     a property accepts both strings and `xsd:anyURI`.  The default
     `toJsonLd()` of a parsed object rewrote an `ap:` string to its canonical
     `ap+ef61:` form.  Now only IRI references are rewritten, and strings are
-    published as they were received, unless another type in the same generated
-    module uses the property for IRIs but not strings.
+    published as they were received, unless a type in the same generated module
+    uses the property for IRIs but not strings, or has `fedify:url` or
+    `fedify:absoluteIri` in the property's range.
     [[#1453], [#1507] by Hong Minhee\]
  -  Generated vocabulary modules now export `getRawPropertyValues()` and
     `getRawPropertyValue()`, which read any property of a generated object
