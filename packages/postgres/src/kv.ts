@@ -7,8 +7,11 @@ import type {
   KvStoreSetOptions,
 } from "@fedify/fedify";
 import { getLogger } from "@logtape/logtape";
-import type { JSONValue, Sql, TransactionSql } from "postgres";
+import type postgres from "postgres";
+import type { ReservedSql, Sql, TransactionSql } from "postgres";
 import { driverSerializesJson } from "./utils.ts";
+
+type Client = Sql | TransactionSql | ReservedSql;
 
 const logger = getLogger(["fedify", "postgres", "kv"]);
 
@@ -28,11 +31,11 @@ function snapshotKey(key: KvKey): KvKey {
   return [...key] as [string, ...string[]];
 }
 
-function snapshotValue(value: unknown): JSONValue {
+function snapshotValue(value: unknown): postgres.JSONValue {
   const encoded = JSON.stringify(value);
   if (encoded === undefined)
     throw new TypeError("The value is not JSON encodable.");
-  return JSON.parse(encoded) as JSONValue;
+  return JSON.parse(encoded) as postgres.JSONValue;
 }
 
 function snapshotTtl(options?: KvStoreSetOptions): string | null {
@@ -126,7 +129,7 @@ export interface PostgresKvStoreOptions {
  * ```
  */
 export class PostgresKvStore implements AtomicKvStore {
-  readonly #sql: Sql | TransactionSql;
+  readonly #sql: Client;
   readonly #tableName: string;
   readonly #unlogged: boolean;
   readonly #skipDdl: boolean;
@@ -142,7 +145,10 @@ export class PostgresKvStore implements AtomicKvStore {
    * @param sql The PostgreSQL client to use.
    * @param options The options for the key–value store.
    */
-  constructor(sql: Sql | TransactionSql, options: PostgresKvStoreOptions = {}) {
+  constructor(
+    sql: Sql | TransactionSql | ReservedSql,
+    options: PostgresKvStoreOptions = {},
+  ) {
     this.#sql = sql;
     this.#tableName = options.tableName ?? "fedify_kv_v2";
     this.#unlogged = options.unlogged ?? false;
@@ -510,7 +516,7 @@ export class PostgresKvStore implements AtomicKvStore {
     return true;
   }
 
-  #input(sql: Sql | TransactionSql, payload: string) {
+  #input(sql: Client, payload: string) {
     return sql`
       SELECT item, ord,
         ARRAY(SELECT part FROM jsonb_array_elements_text(item->'key')
@@ -521,7 +527,7 @@ export class PostgresKvStore implements AtomicKvStore {
   }
 
   async #casScope(
-    operation: (sql: Sql | TransactionSql) => Promise<boolean>,
+    operation: (sql: Client) => Promise<boolean>,
   ): Promise<boolean> {
     const sql = this.#sql;
     if ("savepoint" in sql && typeof sql.savepoint === "function") {
@@ -568,7 +574,7 @@ export class PostgresKvStore implements AtomicKvStore {
     }
   }
 
-  #escapedTableName(sql: Sql | TransactionSql): string {
+  #escapedTableName(sql: Client): string {
     // Scoped clients do not expose options. The driver's identifier helper
     // contains the exact escaped SQL name, including its column.to transform.
     const identifier = sql(this.#tableName);
@@ -580,7 +586,7 @@ export class PostgresKvStore implements AtomicKvStore {
     return identifier.value;
   }
 
-  async #resolvedTable(sql: Sql | TransactionSql): Promise<string> {
+  async #resolvedTable(sql: Client): Promise<string> {
     // Qualify the actual relation so internal CTE names cannot shadow it.
     // PostgreSQL formats both components; do not transform them a second time.
     const [relation] = await sql`
@@ -595,7 +601,7 @@ export class PostgresKvStore implements AtomicKvStore {
     return relation.name;
   }
 
-  #support(sql: Sql | TransactionSql) {
+  #support(sql: Client) {
     // Ordinary inheritance does not extend the parent's primary-key constraint.
     // Declarative partitions are different: their unique key includes the
     // partition key. Resolve through the driver's identifier transforms once.
@@ -624,7 +630,7 @@ export class PostgresKvStore implements AtomicKvStore {
   }
 
   async #validatePayload(
-    sql: Sql | TransactionSql,
+    sql: Client,
     payload: string,
     ttls: number,
   ): Promise<void> {
@@ -639,7 +645,7 @@ export class PostgresKvStore implements AtomicKvStore {
   }
 
   async #writeBatch(
-    sql: Sql | TransactionSql,
+    sql: Client,
     payload: string,
     cutoff?: string,
   ): Promise<void> {
@@ -671,10 +677,7 @@ export class PostgresKvStore implements AtomicKvStore {
     this.#assertSupport(result?.supported);
   }
 
-  async #deleteBatch(
-    sql: Sql | TransactionSql,
-    payload: string,
-  ): Promise<void> {
+  async #deleteBatch(sql: Client, payload: string): Promise<void> {
     const [support] = await this.#support(sql);
     this.#assertSupport(support?.supported);
     const table = sql.unsafe(await this.#resolvedTable(sql));
@@ -717,7 +720,7 @@ export class PostgresKvStore implements AtomicKvStore {
   }
 
   async #locked(
-    operation: (sql: Sql | TransactionSql) => Promise<boolean>,
+    operation: (sql: Client) => Promise<boolean>,
   ): Promise<boolean> {
     const transaction =
       "savepoint" in this.#sql && typeof this.#sql.savepoint === "function";
@@ -744,7 +747,7 @@ export class PostgresKvStore implements AtomicKvStore {
       }
     }
     await this.#initializeBatch();
-    const run = async (sql: Sql | TransactionSql): Promise<boolean> => {
+    const run = async (sql: Client): Promise<boolean> => {
       await sql`LOCK TABLE ${sql(this.#tableName)} IN SHARE ROW EXCLUSIVE MODE`;
       const [support] = await this.#support(sql);
       this.#assertSupport(support?.supported);
@@ -988,7 +991,8 @@ export class PostgresKvStore implements AtomicKvStore {
   #json(value: unknown) {
     // postgres.js can encode sql.json(null) as SQL NULL. Store JSON null.
     if (value === null) return this.#sql`'null'::jsonb`;
-    if (this.#driverSerializesJson) return this.#sql.json(value as JSONValue);
+    if (this.#driverSerializesJson)
+      return this.#sql.json(value as postgres.JSONValue);
     return this.#sql.json(JSON.stringify(value));
   }
 }

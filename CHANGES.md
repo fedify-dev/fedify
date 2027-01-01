@@ -570,16 +570,26 @@ To be released.
     rejects a `ttl` option when deleting (`newValue` is `undefined`), where it
     previously ignored the TTL.  Omit `ttl` when deleting.
     [[#1361], [#1364], [#1429], [#1440]]
+ -  Added support for Postgres.js 4.  The supported range is now
+    `^3.4.7 || ^4.1.0`.  `PostgresKvStore` accepts reserved connections from
+    Postgres.js 4 as well.  If your application does not declare `postgres`
+    itself, updating dependencies can install version 4; add `postgres@^3.4.7`
+    to stay on version 3.  Version 4 needs Node.js 22.12 or later in CommonJS
+    applications.  See [*Postgres.js versions*] for the details, including
+    TypeScript settings and Deno.  [[#1417], [#1498] by Hong Minhee\]
  -  Fixed `PostgresKvStore.initialize()` creating a duplicate expiry index on
     PostgreSQL 18.7 when a valid, manually created `AT TIME ZONE` expiry index
     already exists.
     [[#1309], [#1435]]
 
 [index migration guide]: https://fedify.dev/manual/kv#postgresql-expiry-index
+[*Postgres.js versions*]: https://fedify.dev/manual/kv#postgres-js-versions
 [#1309]: https://github.com/fedify-dev/fedify/issues/1309
 [#1334]: https://github.com/fedify-dev/fedify/pull/1334
 [#1364]: https://github.com/fedify-dev/fedify/issues/1364
+[#1417]: https://github.com/fedify-dev/fedify/issues/1417
 [#1429]: https://github.com/fedify-dev/fedify/pull/1429
+[#1498]: https://github.com/fedify-dev/fedify/pull/1498
 
 ### @fedify/redis
 

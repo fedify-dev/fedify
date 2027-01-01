@@ -48,7 +48,10 @@ async function state(sql: postgres.Sql, tableName: string) {
   );
 }
 
-async function waiting(sql: postgres.Sql, pid: number): Promise<void> {
+async function waiting(
+  sql: postgres.Sql | postgres.ReservedSql,
+  pid: number,
+): Promise<void> {
   for (let attempt = 0; attempt < 300; attempt++) {
     const [row] = await sql`SELECT EXISTS (
       SELECT 1 FROM pg_locks WHERE pid = ${pid} AND NOT granted
@@ -1598,7 +1601,9 @@ for (const operation of [
                 : f.sql`UPDATE`;
           await f.sql`CREATE TRIGGER filter_rows BEFORE ${event} ON ${f.sql(f.tableName)}
           FOR EACH ROW EXECUTE FUNCTION ${f.sql(fn)}()`;
-          const run = async (sql: postgres.Sql | postgres.TransactionSql) => {
+          const run = async (
+            sql: postgres.Sql | postgres.TransactionSql | postgres.ReservedSql,
+          ) => {
             const store = new PostgresKvStore(sql, {
               tableName: f.tableName,
               initialized: true,
