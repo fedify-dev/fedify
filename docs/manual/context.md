@@ -558,6 +558,10 @@ if (isActor(actor)) {
 }
 ~~~~
 
+If a page's next link is a URL the traversal already followed or the ID of
+a page it already received, the traversal ends there and keeps the items it
+already yielded.
+
 
 Replacing the context data
 --------------------------

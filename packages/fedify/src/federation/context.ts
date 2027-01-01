@@ -289,6 +289,9 @@ export interface Context<TContextData> {
    * If the collection is paginated, it will fetch the next page
    * automatically.
    *
+   * The traversal ends when the next link is a URL it already followed or
+   * the ID of a page it already received, keeping the items already yielded.
+   *
    * @example
    * ``` typescript
    * const collection = await ctx.lookupObject(collectionUrl);

@@ -275,6 +275,24 @@ test("traverseCollection()", {
       new Note({ content: "This is a third simple note" }),
     ],
   );
+  // The pages of this collection share an ID, so a page resolved before the
+  // traversal must not be mistaken for a link back to the first page:
+  const prefetchedCollection = await lookupObject(
+    "https://example.com/paged-collection",
+    options,
+  );
+  assertInstanceOf(prefetchedCollection, Collection);
+  const firstPage = await prefetchedCollection.getFirst(options);
+  const secondPage = await firstPage?.getNext(options);
+  deepStrictEqual(secondPage?.id, firstPage?.id);
+  deepStrictEqual(
+    await Array.fromAsync(traverseCollection(prefetchedCollection, options)),
+    [
+      new Note({ content: "This is a simple note" }),
+      new Note({ content: "This is another simple note" }),
+      new Note({ content: "This is a third simple note" }),
+    ],
+  );
   // Inline-paged collection (CollectionPage embedded without id, with next)
   const inlinePagedCollection = await lookupObject(
     "https://example.com/inline-paged-collection",
@@ -290,6 +308,162 @@ test("traverseCollection()", {
       new Note({ content: "Inline second note" }),
     ],
   );
+});
+
+test("traverseCollection() with cyclic pages", async (t) => {
+  interface Page {
+    id?: string;
+    items: string[];
+    next?: string | Page;
+  }
+
+  const base = "https://example.test/";
+
+  function toJsonLd(page: Page): Record<string, unknown> {
+    return {
+      type: "CollectionPage",
+      ...(page.id == null ? {} : { id: base + page.id }),
+      items: page.items.map((content) => ({ type: "Note", content })),
+      ...(page.next == null ? {} : {
+        next: typeof page.next === "string"
+          ? base + page.next
+          : toJsonLd(page.next),
+      }),
+    };
+  }
+
+  function createCollection(pages: Record<string, Page>) {
+    const collection = new Collection({ first: new URL("a", base) });
+    const loads: string[] = [];
+    async function traverse(
+      interval?: Temporal.DurationLike,
+    ): Promise<unknown[]> {
+      const contents: unknown[] = [];
+      const items = traverseCollection(collection, {
+        // deno-lint-ignore require-await
+        async documentLoader(url: string) {
+          // Without this limit, a regression would make the test hang:
+          if (loads.length >= 10) throw new Error("Too many page loads");
+          const name = url.slice(base.length);
+          loads.push(name);
+          return {
+            contextUrl: null,
+            documentUrl: url,
+            document: {
+              "@context": "https://www.w3.org/ns/activitystreams",
+              ...toJsonLd(pages[name]),
+            },
+          };
+        },
+        contextLoader: mockDocumentLoader,
+        interval,
+      });
+      for await (const item of items) {
+        assertInstanceOf(item, Note);
+        contents.push(item.content);
+      }
+      return contents;
+    }
+    return { loads, traverse };
+  }
+
+  await t.step("empty page linking to itself", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: [], next: "a" },
+    });
+    deepStrictEqual(await traverse(), []);
+    deepStrictEqual(loads, ["a"]);
+  });
+
+  await t.step("cycle back to the first page", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: ["1"], next: "b" },
+      b: { id: "b", items: ["2"], next: "a" },
+    });
+    deepStrictEqual(await traverse(), ["1", "2"]);
+    deepStrictEqual(loads, ["a", "b"]);
+  });
+
+  await t.step("cycle back to a later page", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: ["1"], next: "b" },
+      b: { id: "b", items: ["2"], next: "c" },
+      c: { id: "c", items: ["3"], next: "b" },
+    });
+    deepStrictEqual(await traverse(), ["1", "2", "3"]);
+    deepStrictEqual(loads, ["a", "b", "c"]);
+  });
+
+  await t.step("next link to the canonical ID of the page", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "canonical", items: ["1"], next: "canonical" },
+      canonical: { id: "canonical", items: ["1"], next: "canonical" },
+    });
+    deepStrictEqual(await traverse(), ["1"]);
+    deepStrictEqual(loads, ["a"]);
+  });
+
+  await t.step("pages without IDs, traversed twice", async () => {
+    const { loads, traverse } = createCollection({
+      a: { items: ["1"], next: "b" },
+      b: { items: ["2"], next: "a" },
+    });
+    deepStrictEqual(await traverse(), ["1", "2"]);
+    deepStrictEqual(await traverse(), ["1", "2"]);
+    deepStrictEqual(loads, ["a", "b"]);
+  });
+
+  await t.step("cycle through an embedded page without ID", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: ["1"], next: { items: ["2"], next: "a" } },
+    });
+    deepStrictEqual(await traverse(), ["1", "2"]);
+    deepStrictEqual(loads, ["a"]);
+  });
+
+  await t.step("embedded page sharing an ID with its parent", async () => {
+    const { loads, traverse } = createCollection({
+      a: {
+        id: "a",
+        items: ["1"],
+        next: { id: "a", items: ["2"], next: "b" },
+      },
+      b: { id: "b", items: ["3"], next: "a" },
+    });
+    deepStrictEqual(await traverse(), ["1", "2", "3"]);
+    deepStrictEqual(await traverse(), ["1", "2", "3"]);
+    deepStrictEqual(loads, ["a", "b"]);
+  });
+
+  await t.step("empty page linking to a new page", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: [], next: "b" },
+      b: { id: "b", items: ["1"] },
+    });
+    deepStrictEqual(await traverse(), ["1"]);
+    deepStrictEqual(loads, ["a", "b"]);
+  });
+
+  // A returned page's ID alone does not stop the traversal, because distinct
+  // pages can share an ID (see the paged-collection fixture).  An alias of
+  // a visited page is therefore yielded once more before the cycle is found:
+  await t.step("alias of a visited page", async () => {
+    const { loads, traverse } = createCollection({
+      a: { id: "a", items: ["1"], next: "alias" },
+      alias: { id: "a", items: ["1"], next: "alias" },
+    });
+    deepStrictEqual(await traverse(), ["1", "1"]);
+    deepStrictEqual(loads, ["a", "alias"]);
+  });
+
+  await t.step("no delay once a cycle is found", async () => {
+    const { traverse } = createCollection({
+      a: { id: "a", items: ["1"], next: "a" },
+    });
+    const started = performance.now();
+    deepStrictEqual(await traverse({ seconds: 2 }), ["1"]);
+    ok(performance.now() - started < 1000);
+  });
 });
 
 test("FEP-fe34: lookupObject() cross-origin security", {

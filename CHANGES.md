@@ -8,6 +8,23 @@ Version 2.0.38
 
 To be released.
 
+### @fedify/cli
+
+ -  Fixed `fedify lookup` on Deno sometimes losing the last records in the file
+    set by `FEDIFY_LOG_FILE` when a lookup fails or times out.
+    [[#1504] by Hong Minhee\]
+
+[#1504]: https://github.com/fedify-dev/fedify/pull/1504
+
+### @fedify/vocab
+
+ -  Fixed `traverseCollection()` never finishing when a collection's pages link
+    back in a cycle.  It now stops when the next link is a URL it already
+    followed or the ID of a page it already received, and keeps the items
+    already yielded.  [[#1502], [#1504] by Hong Minhee\]
+
+[#1502]: https://github.com/fedify-dev/fedify/issues/1502
+
 
 Version 2.0.37
 --------------
