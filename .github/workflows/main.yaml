@@ -25,6 +25,9 @@ jobs:
     timeout-minutes: 90
     env:
       MISE_DISABLE_TOOLS: deno
+    defaults:
+      run:
+        working-directory: ../fedify-bootstrap-worktree
     steps:
     - uses: actions/checkout@v7
     - uses: jdx/mise-action@v5
@@ -32,6 +35,11 @@ jobs:
         version: 2026.11.6
         install: false
         cache: false
+    - name: Create a linked worktree for bootstrap
+      run: |
+        git worktree add --detach ../fedify-bootstrap-worktree HEAD
+        mise trust ../fedify-bootstrap-worktree/mise.toml
+      working-directory: .
     # Provision only the harness runtime before checking the fresh checkout.
     # The harness then runs mise install with its normal postinstall hook.
     - run: mise --no-hooks exec --no-deps node -- node scripts/test_bootstrap.mjs

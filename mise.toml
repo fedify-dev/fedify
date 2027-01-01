@@ -90,24 +90,27 @@ sacho init --no-interactive
 # unguarded would fail the whole postinstall hook.
 if (which git | is-not-empty) {
   if (git rev-parse --is-inside-work-tree | complete | get exit_code) == 0 {
-    let hook = (git rev-parse --git-path hooks/pre-commit | str trim)
-    if not ($hook | path exists) {
+    let hooks = (git rev-parse --git-path hooks | str trim)
+    let pre_commit = ($hooks | path join pre-commit)
+    if not ($pre_commit | path exists) {
       print "Installing Git pre-commit hook..."
       mise generate git-pre-commit --write --task=check
     }
-  }
-}
-'#!/bin/sh
-sacho hook-commit-msg "$1"' | save --force .git/hooks/commit-msg
-'#!/bin/sh
+    let commit_msg = ($hooks | path join commit-msg)
+    let reference_transaction = ($hooks | path join reference-transaction)
+    '#!/bin/sh
+sacho hook-commit-msg "$1"' | save --force $commit_msg
+    '#!/bin/sh
 if test "$1" = prepared; then
   sacho_state=$(git rev-parse --git-path sacho-commit-state) || exit $?
   if test -f "$sacho_state"; then
     sacho hook-reference-transaction "$1"
   fi
-fi' | save --force .git/hooks/reference-transaction
-if $nu.os-info.name != 'windows' {
-  chmod +x .git/hooks/commit-msg .git/hooks/reference-transaction
+fi' | save --force $reference_transaction
+    if $nu.os-info.name != 'windows' {
+      chmod +x $commit_msg $reference_transaction
+    }
+  }
 }
 '''
 

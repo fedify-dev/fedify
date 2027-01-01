@@ -1,6 +1,7 @@
-// Run only in a fresh clone or an independent git-init copy, never a worktree.
+// Run in a fresh checkout, including a linked worktree.
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { constants } from "node:fs";
 import {
   access,
   chmod,
@@ -28,8 +29,6 @@ for (const path of [
 ]) {
   await assert.rejects(access(join(root, path)), { code: "ENOENT" }, path);
 }
-// The existing tool-install hook writes .git/hooks by literal path.
-await access(join(root, ".git/hooks"));
 const scratch = await mkdtemp(join(tmpdir(), "fedify-bootstrap-"));
 try {
   const bin = join(scratch, "bin");
@@ -64,6 +63,20 @@ try {
   run("mise", ["install"]);
   // Check postinstall before explicit tasks could conceal skipped hooks.
   await access(join(root, "packages/vocab/src/vocab.ts"));
+  for (const name of ["pre-commit", "commit-msg", "reference-transaction"]) {
+    const path = execFileSync(
+      "git",
+      ["rev-parse", "--git-path", `hooks/${name}`],
+      {
+        cwd: root,
+        encoding: "utf8",
+      },
+    ).trim();
+    await access(
+      resolve(root, path),
+      process.platform === "win32" ? constants.F_OK : constants.X_OK,
+    );
+  }
   run("mise", ["deps"]);
   run("mise", ["run", "build"]);
   run("mise", ["run", "test:codegen"]);
