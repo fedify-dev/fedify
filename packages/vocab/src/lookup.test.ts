@@ -275,6 +275,24 @@ test("traverseCollection()", {
       new Note({ content: "This is a third simple note" }),
     ],
   );
+  // The pages of this collection share an ID, so a page resolved before the
+  // traversal must not be mistaken for a link back to the first page:
+  const prefetchedCollection = await lookupObject(
+    "https://example.com/paged-collection",
+    options,
+  );
+  assertInstanceOf(prefetchedCollection, Collection);
+  const firstPage = await prefetchedCollection.getFirst(options);
+  const secondPage = await firstPage?.getNext(options);
+  deepStrictEqual(secondPage?.id, firstPage?.id);
+  deepStrictEqual(
+    await Array.fromAsync(traverseCollection(prefetchedCollection, options)),
+    [
+      new Note({ content: "This is a simple note" }),
+      new Note({ content: "This is another simple note" }),
+      new Note({ content: "This is a third simple note" }),
+    ],
+  );
   // Inline-paged collection (CollectionPage embedded without id, with next)
   const inlinePagedCollection = await lookupObject(
     "https://example.com/inline-paged-collection",
@@ -401,6 +419,20 @@ test("traverseCollection() with cyclic pages", async (t) => {
     });
     deepStrictEqual(await traverse(), ["1", "2"]);
     deepStrictEqual(loads, ["a"]);
+  });
+
+  await t.step("embedded page sharing an ID with its parent", async () => {
+    const { loads, traverse } = createCollection({
+      a: {
+        id: "a",
+        items: ["1"],
+        next: { id: "a", items: ["2"], next: "b" },
+      },
+      b: { id: "b", items: ["3"], next: "a" },
+    });
+    deepStrictEqual(await traverse(), ["1", "2", "3"]);
+    deepStrictEqual(await traverse(), ["1", "2", "3"]);
+    deepStrictEqual(loads, ["a", "b"]);
   });
 
   await t.step("empty page linking to a new page", async () => {

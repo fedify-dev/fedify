@@ -6,7 +6,12 @@ import {
 } from "@fedify/vocab-runtime";
 import { lookupWebFinger } from "@fedify/webfinger";
 import { getLogger } from "@logtape/logtape";
-import { SpanStatusCode, trace, type TracerProvider } from "@opentelemetry/api";
+import {
+  ProxyTracerProvider,
+  SpanStatusCode,
+  trace,
+  type TracerProvider,
+} from "@opentelemetry/api";
 import { delay } from "es-toolkit";
 import metadata from "../deno.json" with { type: "json" };
 import { toAcctUrl } from "./handle.ts";
@@ -298,6 +303,35 @@ function rememberLink<T extends object>(
 }
 
 /**
+ * Checks if the next page has yet to be loaded, without loading it.
+ *
+ * `nextId` does not tell a link from the ID of a page that is embedded or was
+ * already fetched, but `getNext()` calls the document loader only for a link.
+ */
+async function isNextUnloaded(
+  page: CollectionPage,
+  options: TraverseCollectionOptions,
+): Promise<boolean> {
+  let unloaded = false;
+  try {
+    await page.getNext({
+      ...options,
+      documentLoader() {
+        unloaded = true;
+        return Promise.reject(new Error("The next page is not loaded yet."));
+      },
+      suppressError: false,
+      // Without a delegate this is a no-op, so the rejection is not traced:
+      tracerProvider: new ProxyTracerProvider(),
+    });
+  } catch {
+    // If it was not due to the loader above, the actual getNext() call will
+    // deal with the same error.
+  }
+  return unloaded;
+}
+
+/**
  * Traverses a collection, yielding each item in the collection.
  * If the collection is paginated, it will fetch the next page
  * automatically.
@@ -341,10 +375,16 @@ export async function* traverseCollection(
       for await (const item of currentPage.getItems(options)) {
         yield item;
       }
-      // Only the next link is checked, not the ID of the page it leads to,
-      // since some servers give the same ID to distinct pages:
+      // Only a link that has yet to be followed can end the traversal.  The ID
+      // of a page that is already at hand cannot, since some servers give
+      // the same ID to distinct pages:
       link = rememberLink(nextLinks, currentPage, () => currentPage.nextId);
-      if (link != null && visited.has(link)) break;
+      if (
+        link != null && visited.has(link) &&
+        await isNextUnloaded(currentPage, options)
+      ) {
+        break;
+      }
       if (interval > 0) await delay(interval);
       page = await currentPage.getNext(options);
     }
