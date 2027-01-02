@@ -1,0 +1,61 @@
+$schema: ../../vocab-tools/schema.yaml
+name: Retraction
+compactName: Retraction
+uri: "https://fires.fedimod.org/context/fires.jsonld#Retraction"
+extends: "https://www.w3.org/ns/activitystreams#Object"
+entity: true
+description: |
+  A notice, in a [FediMod FIRES](https://fires.fedimod.org/) {@link Dataset},
+  that an earlier {@link Advisory} or {@link Recommendation} for an entity has
+  been withdrawn.
+
+  Parsing this object neither authenticates its publisher nor undoes anything.
+  Applications decide whether to trust a dataset and what to undo.
+defaultContext:
+- "https://www.w3.org/ns/activitystreams"
+- "https://w3id.org/security/data-integrity/v1"
+- "https://gotosocial.org/ns"
+- fedibird: "http://fedibird.com/ns#"
+  sensitive: "as:sensitive"
+  emojiReactions:
+    "@id": "fedibird:emojiReactions"
+    "@type": "@id"
+- contextHistory:
+    "@id": "https://w3id.org/fep/171b/contextHistory"
+    "@type": "@id"
+- "https://fires.fedimod.org/context/fires.jsonld"
+
+properties:
+- singularName: entityKind
+  functional: true
+  compactName: entityKind
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKind"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The kind of entity this retraction is about.  The FIRES
+    documentation lists `domain` and `actor`; Fedify does not check the value.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- singularName: entityKey
+  functional: true
+  compactName: entityKey
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKey"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The identifier of the entity this retraction is about, such as
+    a domain name when `entityKind` is `domain`.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- singularName: comment
+  functional: true
+  compactName: comment
+  uri: "https://fires.fedimod.org/context/fires.jsonld#comment"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    A short description of why the retraction was issued.  A value with
+    a language tag is skipped, since FIRES defines this property as a plain
+    string.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"

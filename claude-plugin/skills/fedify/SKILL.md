@@ -381,6 +381,18 @@ Unlike `deepClone()`, `clone()` does not inherit the default
 a verifier (a `Context` works) to `clone()` or use `deepClone()`.  The
 `@fedify/lint` rule `vocab-clone-verifier` warns about this pattern.
 
+In Fedify 2.5.0 and later, `Dataset`, `Advisory`, `Recommendation`, and
+`Retraction` represent FediMod FIRES moderation data.  `Dataset.endpoints` has
+the `snapshot` and `changes` URLs; fetch them yourself, then read records with
+`getItems({ dereference: false })`.  Fedify neither authenticates publishers
+nor applies recommendations, so the application must decide which datasets to
+trust and validate `entityKind`, `entityKey`, and `recommendedPolicy`.  Embedded
+items of unknown types, including `fires:Tombstone` (not the Activity Streams
+`Tombstone`) and `fires:Label`, are silently left out.  Publish snapshots as
+`OrderedCollection` to keep their order.  `Recommendation.recommendedFilters`
+is provisionally `(string | URL)[]`, so handle both forms; it may change
+depending on the outcome of <https://github.com/fedimod/fires/issues/291>.
+
 To read a property that has no typed accessor, such as an application's
 extension, use `getRawPropertyValues(object, propertyIri)` or
 `getRawPropertyValue()` from `@fedify/vocab` (Fedify 2.5.0 and later) instead

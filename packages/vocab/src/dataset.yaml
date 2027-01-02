@@ -1,0 +1,37 @@
+$schema: ../../vocab-tools/schema.yaml
+name: Dataset
+compactName: Dataset
+uri: "https://fires.fedimod.org/context/fires.jsonld#Dataset"
+extends: "https://www.w3.org/ns/activitystreams#Object"
+entity: true
+description: |
+  A dataset of moderation advisories and recommendations, as defined by
+  [FediMod FIRES](https://fires.fedimod.org/).  Its records are not embedded:
+  `endpoints` says where to get them.
+
+  Parsing a dataset neither authenticates its publisher nor synchronizes its
+  records.
+defaultContext:
+- "https://www.w3.org/ns/activitystreams"
+- "https://w3id.org/security/data-integrity/v1"
+- "https://gotosocial.org/ns"
+- fedibird: "http://fedibird.com/ns#"
+  sensitive: "as:sensitive"
+  emojiReactions:
+    "@id": "fedibird:emojiReactions"
+    "@type": "@id"
+- contextHistory:
+    "@id": "https://w3id.org/fep/171b/contextHistory"
+    "@type": "@id"
+- "https://fires.fedimod.org/context/fires.jsonld"
+
+properties:
+- singularName: endpoints
+  functional: true
+  compactName: endpoints
+  uri: "https://www.w3.org/ns/activitystreams#endpoints"
+  description: |
+    The addresses of this dataset's collections: {@link Endpoints.snapshot} for
+    the current state, and {@link Endpoints.changes} for the history of changes.
+  range:
+  - "https://www.w3.org/ns/activitystreams#Endpoints"

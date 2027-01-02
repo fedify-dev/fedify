@@ -29,6 +29,11 @@ import {
 import { emitOverride } from "./type.ts";
 
 const XSD_ANY_URI = "http://www.w3.org/2001/XMLSchema#anyURI";
+const STRING_TYPES: ReadonlySet<string> = new Set([
+  "http://www.w3.org/2001/XMLSchema#string",
+  "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+  "fedify:typedString",
+]);
 const FEDIFY_URL = "fedify:url";
 const FEDIFY_ABSOLUTE_IRI = "fedify:absoluteIri";
 const INTERNAL_RUNTIME_IMPORTS = [
@@ -342,6 +347,19 @@ function canContainIriValue(
   );
 }
 
+/**
+ * Checks whether a literal of the property is a string even if it looks like
+ * an IRI.  Its IRI references are node objects, whose `@id` is normalized
+ * regardless of the property.
+ */
+function readsLiteralAsString(property: PropertySchema): boolean {
+  return (
+    property.range.some((typeUri) => STRING_TYPES.has(typeUri)) &&
+    !property.range.includes(FEDIFY_URL) &&
+    !property.range.includes(FEDIFY_ABSOLUTE_IRI)
+  );
+}
+
 function addKeys(
   keys: Set<string>,
   property: { uri: string; compactName?: string },
@@ -355,7 +373,9 @@ function addPortableIriKeys(
   property: PropertySchema,
   types: Record<string, TypeSchema>,
 ): void {
-  if (!canContainIriValue(property, types)) return;
+  if (!canContainIriValue(property, types) || readsLiteralAsString(property)) {
+    return;
+  }
   addKeys(keys, property);
   if (
     "redundantProperties" in property &&

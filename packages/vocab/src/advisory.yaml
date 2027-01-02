@@ -1,0 +1,61 @@
+$schema: ../../vocab-tools/schema.yaml
+name: Advisory
+compactName: Advisory
+uri: "https://fires.fedimod.org/context/fires.jsonld#Advisory"
+extends: "https://www.w3.org/ns/activitystreams#Object"
+entity: true
+description: |
+  An early notice, in a [FediMod FIRES](https://fires.fedimod.org/)
+  {@link Dataset}, that an entity may later become the subject of
+  a {@link Recommendation}.
+
+  Parsing this object neither authenticates its publisher nor applies anything.
+  Applications decide whether to trust a dataset and whether to act on it.
+defaultContext:
+- "https://www.w3.org/ns/activitystreams"
+- "https://w3id.org/security/data-integrity/v1"
+- "https://gotosocial.org/ns"
+- fedibird: "http://fedibird.com/ns#"
+  sensitive: "as:sensitive"
+  emojiReactions:
+    "@id": "fedibird:emojiReactions"
+    "@type": "@id"
+- contextHistory:
+    "@id": "https://w3id.org/fep/171b/contextHistory"
+    "@type": "@id"
+- "https://fires.fedimod.org/context/fires.jsonld"
+
+properties:
+- singularName: entityKind
+  functional: true
+  compactName: entityKind
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKind"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The kind of entity this advisory is about.  The FIRES
+    documentation lists `domain` and `actor`; Fedify does not check the value.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- singularName: entityKey
+  functional: true
+  compactName: entityKey
+  uri: "https://fires.fedimod.org/context/fires.jsonld#entityKey"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The identifier of the entity this advisory is about, such as
+    a domain name when `entityKind` is `domain`.
+  range:
+  - "http://www.w3.org/2001/XMLSchema#string"
+
+- pluralName: labels
+  singularName: label
+  compactName: labels
+  uri: "https://fires.fedimod.org/context/fires.jsonld#labels"
+  extraContext: "https://fires.fedimod.org/context/fires.jsonld"
+  description: |
+    The identifiers of the labels that say why the entity is listed.  A label
+    given as an embedded object is reduced to its `id`, and one without an
+    absolute IRI is skipped.  No label is fetched.
+  range:
+  - "fedify:absoluteIri"

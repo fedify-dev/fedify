@@ -262,6 +262,195 @@ values.
 [FEP-171b]: https://w3id.org/fep/171b
 
 
+FediMod FIRES
+-------------
+
+*This section is applicable since Fedify 2.5.0.*
+
+[FediMod FIRES] is a protocol for sharing moderation advisories and
+recommendations between servers.  Fedify provides its vocabulary: `Dataset`,
+and the three kinds of records in a dataset, `Advisory`, `Recommendation`, and
+`Retraction`.  Fedify does not synchronize datasets or act on their records.
+
+> [!CAUTION]
+> Reading a record does not make it trustworthy.  `fromJsonLd()` does not
+> authenticate the publisher, and a `Recommendation` has no effect until your
+> application acts on it.  Decide which datasets to trust, and check
+> `entityKind`, `entityKey`, and `recommendedPolicy` before you use them:
+> Fedify does not compare them with the values that FIRES defines.
+
+[FediMod FIRES]: https://fires.fedimod.org/
+
+### Reading a dataset
+
+A `Dataset` does not contain its records.  Its `endpoints` property tells you
+where they are, and your application fetches them:
+
+~~~~ typescript twoslash
+declare const document: unknown;
+// ---cut-before---
+import { Dataset, Object } from "@fedify/vocab";
+
+const object = await Object.fromJsonLd(document);
+if (object instanceof Dataset) {
+  console.log(object.name);
+  console.log(object.endpoints?.snapshot);
+  console.log(object.endpoints?.changes);
+}
+~~~~
+
+`Endpoints.snapshot`
+:   The URL of a collection that holds the current records.
+
+`Endpoints.changes`
+:   The URL of the history of changes.  The document at this URL has no
+    records of its own, even if its `totalItems` is not zero.  Its `firstId`
+    is the URL of the first page, and the `nextId` of each page is the URL of
+    the page after it.
+
+Both a snapshot and a page of changes are `Collection` objects, so the same
+code can read them:
+
+~~~~ typescript twoslash
+declare const document: unknown;
+// ---cut-before---
+import {
+  Advisory,
+  Collection,
+  Object,
+  Recommendation,
+  Retraction,
+} from "@fedify/vocab";
+
+const collection = await Object.fromJsonLd(document);
+if (collection instanceof Collection) {
+  console.log(collection.datasetId);
+  for await (const record of collection.getItems({ dereference: false })) {
+    if (record instanceof Recommendation) {
+      console.log(record.entityKind); // e.g., "domain"
+      console.log(record.entityKey); // e.g., "spam.example"
+      console.log(record.recommendedPolicy); // e.g., "reject"
+      console.log(record.labels); // URL[]
+    } else if (record instanceof Advisory) {
+      console.log(record.entityKey, record.labels);
+    } else if (record instanceof Retraction) {
+      console.log(record.entityKey, record.comment);
+    }
+  }
+}
+~~~~
+
+`Collection.datasetId` identifies the dataset that a collection belongs to.  It
+is `null` if the dataset is embedded without an `id`, in which case
+`~Collection.getDataset()` still returns the object.  In a snapshot,
+`Collection.changes` is the URL to continue from when you ask for later
+changes.
+
+By default, `~Collection.getItems()` fetches records that are given only by
+their URLs, as well as embedded records that the
+[origin-based security model](#origin-based-security-model) does not trust.
+The `dereference: false` option skips them instead.  A collection without an
+`id` has no origin to compare with, so this option can leave out embedded
+records that have an `id`.
+
+> [!NOTE]
+> `~Collection.getItems()` leaves out embedded items whose types are not part of
+> Fedify's vocabulary, without an error.  That includes two types that FIRES
+> defines, `fires:Tombstone` and `fires:Label`.  The former is not the
+> Activity Streams `Tombstone`, which Fedify does provide.  If you need to know
+> that a record was replaced with a `fires:Tombstone`, look at the received
+> JSON-LD document.
+>
+> An item that is given only by its URL is different.  If the fetched document
+> has such a type, `~Collection.getItems()` throws a `TypeError` and stops,
+> unless you turn on the `suppressError` option or turn off `dereference`.
+
+### Recommended filters
+
+> [!WARNING]
+> The type of `Recommendation.recommendedFilters` is provisional.  FIRES has
+> not settled how filters are identified, so the type, or which of the two forms
+> its values take, may change depending on the outcome of
+> [fedimod/fires#291].
+
+When `recommendedPolicy` is `"filter"`, `recommendedFilters` lists the filters
+to apply.  A plain name such as `"reject-media"` is a string, and a filter given
+as an IRI reference is a `URL`:
+
+~~~~ typescript twoslash
+import type { Recommendation } from "@fedify/vocab";
+declare const recommendation: Recommendation;
+// ---cut-before---
+for (const filter of recommendation.recommendedFilters) {
+  if (typeof filter === "string") {
+    console.log("Name:", filter);
+  } else {
+    console.log("IRI:", filter.href);
+  }
+}
+~~~~
+
+With the currently published FIRES context, even an absolute URI is a string if
+the document writes it as a JSON string.  Fedify does not convert between
+the two forms.
+
+[fedimod/fires#291]: https://github.com/fedimod/fires/issues/291
+
+### Publishing a dataset
+
+Create the objects and serialize them like any others:
+
+~~~~ typescript twoslash
+import {
+  Dataset,
+  Endpoints,
+  OrderedCollectionPage,
+  Recommendation,
+} from "@fedify/vocab";
+
+const dataset = new Dataset({
+  id: new URL("https://fires.example/datasets/1"),
+  name: "Example dataset",
+  endpoints: new Endpoints({
+    snapshot: new URL("https://fires.example/datasets/1/snapshot"),
+    changes: new URL("https://fires.example/datasets/1/changes"),
+  }),
+});
+
+const page = new OrderedCollectionPage({
+  id: new URL("https://fires.example/datasets/1/changes?since=0"),
+  partOf: new URL("https://fires.example/datasets/1/changes"),
+  dataset: dataset.id,
+  totalItems: 1,
+  items: [
+    new Recommendation({
+      id: new URL("https://fires.example/datasets/1/changes/2"),
+      published: Temporal.Instant.from("2026-12-30T00:00:00Z"),
+      entityKind: "domain",
+      entityKey: "spam.example",
+      labels: [new URL("https://fires.example/labels/spam")],
+      recommendedPolicy: "filter",
+      recommendedFilters: ["reject-media", "auto-cw"],
+    }),
+  ],
+});
+
+const datasetJson = await dataset.toJsonLd();
+const pageJson = await page.toJsonLd();
+~~~~
+
+Publish a snapshot as an `OrderedCollection` rather than a `Collection`.
+A `Collection` is serialized with `items`, which does not preserve the order of
+records.
+
+> [!NOTE]
+> If you embed a FIRES object in an activity without setting any FIRES
+> property, such as `new Create({ object: new Advisory({}) })`, its `type` is
+> written as a full IRI instead of `"Advisory"`.  Both mean the same in
+> JSON-LD, but software that does not process JSON-LD may not recognize
+> the full IRI.
+
+
 FEP-ef61 portable objects
 -------------------------
 
