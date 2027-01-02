@@ -77,6 +77,13 @@ export interface FanoutMessage {
    * `false`/`undefined` preserves existing proofs as-is.
    */
   readonly normalizeExistingProofs?: boolean;
+  /**
+   * The `maxAttempts` of a send that limits its automatic retries, applied to
+   * every outbox message the fanout creates.  A positive safe integer; absent
+   * when the send does not limit its retries.
+   * @internal
+   */
+  readonly maxAttempts?: number;
   readonly traceContext: Readonly<Record<string, string>>;
 }
 
@@ -131,7 +138,30 @@ export interface OutboxMessage {
    * @internal
    */
   readonly gatewayNotBefore?: Readonly<Record<string, string>>;
+  /**
+   * The delivery rounds a send that limits its automatic retries allows, and
+   * how many of them this delivery has used.  Absent on messages of sends
+   * that do not limit their retries, and on messages queued by older Fedify
+   * versions.
+   * @internal
+   */
+  readonly attemptBudget?: OutboxAttemptBudget;
   readonly traceContext: Readonly<Record<string, string>>;
+}
+
+/**
+ * The persisted attempt budget of an outbox message.
+ * @internal
+ */
+export interface OutboxAttemptBudget {
+  /** The `maxAttempts` the send requested; a positive safe integer. */
+  readonly maxAttempts: number;
+  /**
+   * The delivery rounds already used; a safe integer from 0 to
+   * {@link maxAttempts}.  It equals {@link maxAttempts} only on a
+   * continuation that has no round left.
+   */
+  readonly consumedRounds: number;
 }
 
 /**

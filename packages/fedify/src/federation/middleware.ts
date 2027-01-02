@@ -139,6 +139,13 @@ import {
 } from "../sig/proof.ts";
 import { getAuthenticatedDocumentLoader } from "../utils/docloader.ts";
 import { kvCache } from "../utils/kv-cache.ts";
+import {
+  type AttemptBudgetState,
+  readAttemptBudget,
+  readFanoutMaxAttempts,
+  validateForwardAttemptOptions,
+  validateSendAttemptOptions,
+} from "./attempt-limit.ts";
 import { isInAudience } from "./audience.ts";
 import {
   type BenchmarkMetricReader,
@@ -269,6 +276,14 @@ import {
   resolvePortableInboxRecipient,
 } from "./portable-inbox.ts";
 import { getOrderingDestination } from "./portable-delivery.ts";
+import {
+  createOutboxExecutionState,
+  describeError,
+  getContinuationBudget,
+  isLastRound,
+  type OutboxExecutionState,
+  OutboxRouteTracker,
+} from "./outbox-execution.ts";
 import {
   assertSupportedCompoundProofShape,
   signOutgoingActivity,
@@ -1379,6 +1394,8 @@ export class FederationImpl<TContextData>
             queue: this.outboxQueue,
             activityType: message.activityType,
           };
+          const budget = readAttemptBudget(message);
+          const state = createOutboxExecutionState(budget);
           const execute = () =>
             this.#runWorkerSpan(
               "activitypub.outbox",
@@ -1402,6 +1419,8 @@ export class FederationImpl<TContextData>
                     span,
                     provenance,
                     observers,
+                    budget,
+                    state,
                     worker,
                   );
                   return { outcome: "completed" };
@@ -1410,7 +1429,29 @@ export class FederationImpl<TContextData>
               ),
               worker,
             );
-          await (worker == null ? execute() : worker.run(execute));
+          try {
+            await (worker == null ? execute() : worker.run(execute));
+          } catch (error) {
+            // Paths that did not use a round of a limited budget are left to
+            // the queue as before:
+            if (!(state.limited && state.consumed)) throw error;
+            try {
+              getLogger(["fedify", "federation", "outbox"]).error(
+                "An error occurred after activity {activityId} used a " +
+                  "delivery round to {inbox}; not letting the queue deliver " +
+                  "it again because the send limits automatic retries:\n" +
+                  "{error}",
+                {
+                  activityId: message.activityId,
+                  inbox: message.inbox,
+                  settled: state.settled,
+                  error,
+                },
+              );
+            } catch {
+              // Logging is best effort, and must not let the queue retry.
+            }
+          }
         } else if (message.type === "inbox") {
           const common: QueueTaskCommonAttributes = {
             role: "inbox",
@@ -1592,6 +1633,35 @@ export class FederationImpl<TContextData>
   ): Promise<void> {
     worker?.enableActions();
     const logger = getLogger(["fedify", "federation", "fanout"]);
+    const attemptLimit = readFanoutMaxAttempts(message);
+    if (
+      attemptLimit.kind === "invalid" ||
+      (attemptLimit.kind === "limited" && this.outboxQueue == null)
+    ) {
+      const inboxUrls = globalThis.Object.keys(message.inboxes);
+      if (attemptLimit.kind === "invalid") {
+        worker?.abandon("invalid-attempt-limit", inboxUrls);
+        logger.warn(
+          "Not fanning out activity {activityId} because its queued attempt " +
+            "limit is invalid: {reason}",
+          { activityId: message.activityId, reason: attemptLimit.reason },
+        );
+      } else {
+        // Delivering at once would not limit the retries the send asked for:
+        worker?.abandon("queue-unavailable", inboxUrls);
+        logger.warn(
+          "Not fanning out activity {activityId} because it limits its " +
+            "attempts, which requires an outbox queue.",
+          { activityId: message.activityId },
+        );
+      }
+      recordOutboxActivity(
+        this.meterProvider,
+        "abandoned",
+        message.activityType,
+      );
+      return;
+    }
     logger.debug(
       "Fanning out activity {activityId} to {inboxes} inbox(es)...",
       () => ({
@@ -1654,6 +1724,9 @@ export class FederationImpl<TContextData>
       observation,
       worker,
       context,
+      ...(attemptLimit.kind === "limited"
+        ? { maxAttempts: attemptLimit.maxAttempts }
+        : {}),
     });
   }
 
@@ -1663,6 +1736,8 @@ export class FederationImpl<TContextData>
     span: Span,
     provenance: OutboundProvenance,
     observers: OutboundObservers<TContextData>,
+    budget: AttemptBudgetState,
+    state: OutboxExecutionState,
     worker?: OutboundWorkerObservation<TContextData>,
   ): Promise<void> {
     const { onAttempt, onHttpExchange } = observers;
@@ -1676,6 +1751,41 @@ export class FederationImpl<TContextData>
       attempt: message.attempt,
       headers: message.headers,
     };
+    const routes =
+      message.gatewayInboxes != null && message.gatewayInboxes.length > 1
+        ? message.gatewayInboxes
+        : [message.inbox];
+    // A delivery with no round left, or whose budget cannot be trusted, is
+    // not sent at all, before its keys are even imported:
+    if (budget.kind === "invalid" || budget.kind === "exhausted") {
+      if (budget.kind === "invalid") {
+        worker?.abandon("invalid-attempt-limit", routes);
+        logger.warn(
+          "Not sending activity {activityId} to {inbox} because its queued " +
+            "attempt limit is invalid: {reason}",
+          { ...logData, reason: budget.reason },
+        );
+      } else {
+        worker?.abandon("attempt-limit-reached", routes);
+        logger.warn(
+          "Not sending activity {activityId} to {inbox} because it already " +
+            "used all {maxAttempts} allowed delivery rounds.",
+          { ...logData, maxAttempts: budget.maxAttempts },
+        );
+      }
+      recordOutboxActivity(
+        this.meterProvider,
+        "abandoned",
+        message.activityType,
+      );
+      return;
+    }
+    const tracker = new OutboxRouteTracker(state, worker, routes);
+    const onDelivered = state.limited
+      ? () => {
+          state.settled = "delivered";
+        }
+      : undefined;
     const keys: SenderKeyPair[] = [];
     let rsaKeyPair: SenderKeyPair | null = null;
     for (const { keyId, privateKey } of message.keys) {
@@ -1758,22 +1868,27 @@ export class FederationImpl<TContextData>
     ) => {
       const { outboxQueue } = this;
       if (outboxQueue == null) return;
+      const attemptBudget = getContinuationBudget(state);
       const heldMessage = {
         ...message,
         circuitHeld: true,
         circuitHeldSince: heldSince.toString(),
+        ...(attemptBudget == null ? {} : { attemptBudget }),
       } satisfies OutboxMessage;
       const enqueueOptions = {
         delay: clampNegativeDelay(delay),
         orderingKey: message.orderingKey,
       };
+      const enqueue = tracker.continuation(() =>
+        outboxQueue.enqueue(heldMessage, enqueueOptions),
+      );
       await (worker == null
-        ? outboxQueue.enqueue(heldMessage, enqueueOptions)
+        ? enqueue()
         : worker.enqueue(
             "defer",
             heldMessage,
             enqueueOptions.delay,
-            () => outboxQueue.enqueue(heldMessage, enqueueOptions),
+            enqueue,
             preparationFailures,
           ));
       this.metrics.recordQueueTaskEnqueued(
@@ -1837,26 +1952,52 @@ export class FederationImpl<TContextData>
     };
     const { gatewayInboxes } = message;
     if (gatewayInboxes != null && gatewayInboxes.length > 1) {
-      await this.#listenGatewayOutboxMessage(
-        contextData,
-        {
-          ...message,
-          gatewayInboxes,
-        },
-        span,
-        {
-          observation,
-          worker,
-          provenance,
-          keys,
+      const preparationFailuresByRoute = new Map<
+        string,
+        readonly OutboundWorkerPreparationDiagnostic[]
+      >();
+      try {
+        await this.#listenGatewayOutboxMessage(
+          contextData,
+          {
+            ...message,
+            gatewayInboxes,
+          },
+          span,
+          {
+            observation,
+            worker,
+            provenance,
+            keys,
+            logData,
+            getActorIds,
+            parseActivity,
+            dropHeldOutboxMessage,
+            state,
+            tracker,
+            onDelivered,
+            preparationFailuresByRoute,
+          },
+        );
+      } catch (error) {
+        if (!(state.limited && state.consumed)) throw error;
+        this.#containLimitedOutboxFailure(error, {
+          span,
+          tracker,
+          state,
           logData,
-          getActorIds,
-          parseActivity,
-          dropHeldOutboxMessage,
-        },
-      );
+          inbox: message.inbox,
+          activityType: message.activityType,
+          preparationFailures: tracker.pending.flatMap(
+            (route) => preparationFailuresByRoute.get(route) ?? [],
+          ),
+        });
+      }
       return;
     }
+    // Everything in the try block uses a round of a limited budget, except
+    // the circuit breaker's handling before sending, which sends nothing:
+    let preSendCircuitStep = false;
     try {
       const parseInbox = () => new URL(message.inbox);
       const inbox =
@@ -1880,13 +2021,17 @@ export class FederationImpl<TContextData>
       }
       if (decision != null && circuit != null) {
         if (decision.type === "hold") {
+          preSendCircuitStep = true;
           recordCircuitBreakerHeldSpanEvent(span, remoteHost, decision.state);
           await enqueueHeldOutboxMessage(decision.delay, decision.heldSince);
           return;
         }
         if (decision.type === "drop") {
-          worker?.abandon("held-ttl-expired", [inbox.href]);
-          const drop = async () => {
+          preSendCircuitStep = true;
+          tracker.abandon("held-ttl-expired", [inbox.href], undefined, [
+            message.inbox,
+          ]);
+          const drop = tracker.submission(async () => {
             const activity = await parseActivity();
             await dropHeldOutboxMessage(
               circuit,
@@ -1895,7 +2040,7 @@ export class FederationImpl<TContextData>
               decision.heldSince,
               activity,
             );
-          };
+          });
           await (worker == null ? drop() : worker.drop([inbox.href], drop));
           return;
         }
@@ -1903,9 +2048,11 @@ export class FederationImpl<TContextData>
           recordCircuitBreakerSpanEvent(span, remoteHost, decision.stateChange);
         }
       }
+      state.consumed = true;
       await sendActivity({
         attemptStarted: worker?.attemptStarted,
         observation,
+        ...(onDelivered == null ? {} : { onDelivered }),
         allowPrivateAddress: this.allowPrivateAddress,
         keys,
         activity: message.activity,
@@ -1929,6 +2076,7 @@ export class FederationImpl<TContextData>
         meterProvider: this.meterProvider,
         tracerProvider: this.tracerProvider,
       });
+      tracker.delivered();
       if (circuit != null) {
         try {
           const stateChange = await circuit.recordSuccess(remoteHost);
@@ -1944,319 +2092,528 @@ export class FederationImpl<TContextData>
         }
       }
     } catch (error) {
-      const preparationFailures =
-        worker?.recordPreparationFailure(error, message.inbox) ?? [];
-      span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
-      const remoteHost = (() => {
-        if (error instanceof SendActivityError) {
-          return getRemoteHost(error.inbox);
-        }
-        try {
-          return getRemoteHost(new URL(message.inbox));
-        } catch {
-          logger.warn(
-            "Invalid inbox URL in queued outbox message: {inbox}",
-            logData,
-          );
-          return undefined;
-        }
-      })();
-      let retryAfterDelay: Temporal.Duration | undefined;
-      let circuitHold:
-        | {
-            delay: Temporal.Duration;
-            heldSince: Temporal.Instant;
-            remoteHost: string;
-            state: "open" | "half-open";
-          }
-        | undefined;
-      let circuitDrop:
-        | {
-            circuit: CircuitBreaker;
-            remoteHost: string;
-            inbox: URL;
-            heldSince: Temporal.Instant;
-          }
-        | undefined;
-      let retryPolicyDelay: Temporal.Duration | null | undefined;
-      let policyDelayCalculated = false;
-      const getPolicyDelay = () => {
-        if (!policyDelayCalculated) {
-          retryPolicyDelay = this.outboxRetryPolicy({
-            elapsedTime: Temporal.Instant.from(message.started).until(
-              Temporal.Now.instant(),
-            ),
-            attempts: message.attempt,
-          });
-          policyDelayCalculated = true;
-        }
-        return retryPolicyDelay;
-      };
-      const isPermanentFailure =
-        error instanceof SendActivityError &&
-        this.permanentFailureStatusCodes.includes(error.statusCode);
-      if (
-        !isPermanentFailure &&
-        error instanceof SendActivityError &&
-        (error.statusCode === 429 || error.statusCode === 503)
-      ) {
-        retryAfterDelay = parseRetryAfter(error.responseHeaders);
-      }
-      if (
-        remoteHost != null &&
-        this.outboxQueue != null &&
-        this.circuitBreaker != null
-      ) {
-        try {
-          if (error instanceof SendActivityError) {
-            const { statusCode } = error;
-            const stateChange =
-              isPermanentFailure ||
-              statusCode === 429 ||
-              (statusCode >= 400 && statusCode < 500)
-                ? await this.circuitBreaker.recordReachableFailure(remoteHost)
-                : statusCode >= 500
-                  ? await this.circuitBreaker.recordFailure(remoteHost)
-                  : undefined;
-            if (stateChange != null) {
-              recordCircuitBreakerSpanEvent(span, remoteHost, stateChange);
-            }
-          } else if (isTransportDeliveryError(error)) {
-            const stateChange =
-              await this.circuitBreaker.recordFailure(remoteHost);
-            if (stateChange != null) {
-              recordCircuitBreakerSpanEvent(span, remoteHost, stateChange);
-            }
-          }
-          if (!isPermanentFailure) {
-            const circuitDecision = await this.circuitBreaker.beforeSend(
-              remoteHost,
-              message,
-            );
-            if (circuitDecision.type === "hold") {
-              circuitHold = {
-                delay: circuitDecision.delay,
-                heldSince: circuitDecision.heldSince,
-                remoteHost,
-                state: circuitDecision.state,
-              };
-            } else if (circuitDecision.type === "drop") {
-              circuitDrop = {
-                circuit: this.circuitBreaker,
-                remoteHost,
-                inbox: new URL(message.inbox),
-                heldSince: circuitDecision.heldSince,
-              };
-            }
-          }
-        } catch (circuitError) {
-          getLogger(["fedify", "federation", "circuit"]).error(
-            "Failed to update circuit breaker state after delivery failure; " +
-              "falling back to normal failure handling:\n{error}",
-            { ...logData, remoteHost, error: circuitError },
-          );
-        }
-      }
-      span.addEvent("activitypub.delivery.failed", {
-        ...(remoteHost == null
-          ? {}
-          : { "activitypub.remote.host": remoteHost }),
-        "activitypub.delivery.attempt": message.attempt,
-        "activitypub.delivery.permanent_failure": isPermanentFailure,
-        ...(error instanceof SendActivityError
-          ? { "http.response.status_code": error.statusCode }
-          : {}),
-      });
-      const activity = await parseActivity();
-      try {
-        await this.onOutboxError?.(error as Error, activity);
-      } catch (error) {
-        logger.error(
-          "An unexpected error occurred in onError handler:\n{error}",
-          { ...logData, error },
-        );
-      }
-
-      if (circuitDrop != null) {
-        worker?.abandon(
-          "held-ttl-expired",
-          [circuitDrop.inbox.href],
-          preparationFailures,
-        );
-        const drop = () =>
-          dropHeldOutboxMessage(
-            circuitDrop.circuit,
-            circuitDrop.remoteHost,
-            circuitDrop.inbox,
-            circuitDrop.heldSince,
-            activity,
-          );
-        await (worker == null
-          ? drop()
-          : worker.drop([circuitDrop.inbox.href], drop));
-        return;
-      }
-
-      // Check if the error is a permanent delivery failure
-      if (isPermanentFailure) {
-        worker?.abandon(
-          "permanent-failure",
-          [message.inbox],
-          preparationFailures,
-        );
-        this.metrics.recordPermanentFailure(error.inbox, error.statusCode);
-        logger.warn(
-          "Permanent delivery failure for activity {activityId} to " +
-            "{inbox} ({status}); not retrying.",
-          {
-            ...logData,
-            status: error.statusCode,
-          },
-        );
-        if (this.outboxPermanentFailureHandler != null) {
-          const drop = async () => {
-            const ctx = this.#createContext(
-              new URL(message.baseUrl),
-              contextData,
-              {
-                [outboundProvenance]: provenance,
-                documentLoader: this.documentLoaderFactory(loaderOptions),
-              },
-            );
-            try {
-              await this.outboxPermanentFailureHandler!(ctx, {
-                reason: "http",
-                inbox: new URL(message.inbox),
-                activity,
-                error,
-                statusCode: error.statusCode,
-                actorIds: getActorIds(),
-              });
-            } catch (handlerError) {
-              worker?.dropFailure([message.inbox], handlerError);
-              logger.error(
-                "An unexpected error occurred in " +
-                  "outboxPermanentFailureHandler:\n{error}",
-                { ...logData, error: handlerError },
-              );
-            }
-          };
-          await (worker == null ? drop() : worker.drop([message.inbox], drop));
-        }
-        recordOutboxActivity(
-          this.meterProvider,
-          "abandoned",
-          message.activityType,
-        );
-        return;
-      }
-
-      if (circuitHold != null && getPolicyDelay() != null) {
-        logger.error(
-          "Failed to send activity {activityId} to {inbox}; holding because " +
-            "the remote host circuit is open:\n{error}",
-          { ...logData, error },
-        );
-        recordCircuitBreakerHeldSpanEvent(
+      if (!preSendCircuitStep) state.consumed = true;
+      if (state.limited && state.settled === "delivered") {
+        // The inbox accepted the activity, so a failure of the local work
+        // after it is no reason to send it again:
+        await this.#settleDeliveredOutboxMessage(
           span,
-          circuitHold.remoteHost,
-          circuitHold.state,
-        );
-        const circuit = this.circuitBreaker;
-        const holdDelay =
-          retryAfterDelay == null || circuit == null
-            ? circuitHold.delay
-            : circuit.capHeldDelay(
-                circuitHold.heldSince,
-                maxDelay(circuitHold.delay, retryAfterDelay),
-              );
-        await enqueueHeldOutboxMessage(
-          holdDelay,
-          circuitHold.heldSince,
-          preparationFailures,
+          message.inbox,
+          logData,
+          error,
         );
         return;
       }
+      let preparationFailures: readonly OutboundWorkerPreparationDiagnostic[] =
+        [];
+      const handleFailure = async () => {
+        preparationFailures =
+          worker?.recordPreparationFailure(error, message.inbox) ?? [];
+        span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+        const remoteHost = (() => {
+          if (error instanceof SendActivityError) {
+            return getRemoteHost(error.inbox);
+          }
+          try {
+            return getRemoteHost(new URL(message.inbox));
+          } catch {
+            logger.warn(
+              "Invalid inbox URL in queued outbox message: {inbox}",
+              logData,
+            );
+            return undefined;
+          }
+        })();
+        let retryAfterDelay: Temporal.Duration | undefined;
+        let circuitHold:
+          | {
+              delay: Temporal.Duration;
+              heldSince: Temporal.Instant;
+              remoteHost: string;
+              state: "open" | "half-open";
+            }
+          | undefined;
+        let circuitDrop:
+          | {
+              circuit: CircuitBreaker;
+              remoteHost: string;
+              inbox: URL;
+              heldSince: Temporal.Instant;
+            }
+          | undefined;
+        let retryPolicyDelay: Temporal.Duration | null | undefined;
+        let policyDelayCalculated = false;
+        const getPolicyDelay = () => {
+          if (!policyDelayCalculated) {
+            retryPolicyDelay = this.outboxRetryPolicy({
+              elapsedTime: Temporal.Instant.from(message.started).until(
+                Temporal.Now.instant(),
+              ),
+              attempts: message.attempt,
+            });
+            policyDelayCalculated = true;
+          }
+          return retryPolicyDelay;
+        };
+        const isPermanentFailure =
+          error instanceof SendActivityError &&
+          this.permanentFailureStatusCodes.includes(error.statusCode);
+        if (
+          !isPermanentFailure &&
+          error instanceof SendActivityError &&
+          (error.statusCode === 429 || error.statusCode === 503)
+        ) {
+          retryAfterDelay = parseRetryAfter(error.responseHeaders);
+        }
+        if (
+          remoteHost != null &&
+          this.outboxQueue != null &&
+          this.circuitBreaker != null
+        ) {
+          try {
+            if (error instanceof SendActivityError) {
+              const { statusCode } = error;
+              const stateChange =
+                isPermanentFailure ||
+                statusCode === 429 ||
+                (statusCode >= 400 && statusCode < 500)
+                  ? await this.circuitBreaker.recordReachableFailure(remoteHost)
+                  : statusCode >= 500
+                    ? await this.circuitBreaker.recordFailure(remoteHost)
+                    : undefined;
+              if (stateChange != null) {
+                recordCircuitBreakerSpanEvent(span, remoteHost, stateChange);
+              }
+            } else if (isTransportDeliveryError(error)) {
+              const stateChange =
+                await this.circuitBreaker.recordFailure(remoteHost);
+              if (stateChange != null) {
+                recordCircuitBreakerSpanEvent(span, remoteHost, stateChange);
+              }
+            }
+            if (!isPermanentFailure) {
+              const circuitDecision = await this.circuitBreaker.beforeSend(
+                remoteHost,
+                message,
+              );
+              if (circuitDecision.type === "hold") {
+                circuitHold = {
+                  delay: circuitDecision.delay,
+                  heldSince: circuitDecision.heldSince,
+                  remoteHost,
+                  state: circuitDecision.state,
+                };
+              } else if (circuitDecision.type === "drop") {
+                circuitDrop = {
+                  circuit: this.circuitBreaker,
+                  remoteHost,
+                  inbox: new URL(message.inbox),
+                  heldSince: circuitDecision.heldSince,
+                };
+              }
+            }
+          } catch (circuitError) {
+            getLogger(["fedify", "federation", "circuit"]).error(
+              "Failed to update circuit breaker state after delivery failure; " +
+                "falling back to normal failure handling:\n{error}",
+              { ...logData, remoteHost, error: circuitError },
+            );
+          }
+        }
+        span.addEvent("activitypub.delivery.failed", {
+          ...(remoteHost == null
+            ? {}
+            : { "activitypub.remote.host": remoteHost }),
+          "activitypub.delivery.attempt": message.attempt,
+          "activitypub.delivery.permanent_failure": isPermanentFailure,
+          ...(error instanceof SendActivityError
+            ? { "http.response.status_code": error.statusCode }
+            : {}),
+        });
+        const activity = await parseActivity();
+        try {
+          await this.onOutboxError?.(error as Error, activity);
+        } catch (error) {
+          logger.error(
+            "An unexpected error occurred in onError handler:\n{error}",
+            { ...logData, error },
+          );
+        }
 
-      // Skip retry logic if the message queue backend handles retries automatically
-      if (this.outboxQueue?.nativeRetrial && retryAfterDelay == null) {
-        logger.error(
-          "Failed to send activity {activityId} to {inbox}; backend will handle retry:\n{error}",
-          { ...logData, error },
-        );
-        throw error;
-      }
-
-      const policyDelay = getPolicyDelay();
-      const delay =
-        policyDelay == null ? null : (retryAfterDelay ?? policyDelay);
-      if (delay != null) {
-        logger.error(
-          "Failed to send activity {activityId} to {inbox} (attempt " +
-            "#{attempt}); retry...:\n{error}",
-          { ...logData, error },
-        );
-        const retryMessage = {
-          ...message,
-          attempt: message.attempt + 1,
-        } satisfies OutboxMessage;
-        const { outboxQueue } = this;
-        if (outboxQueue != null) {
-          const enqueueOptions = {
-            delay: clampNegativeDelay(delay),
-            orderingKey: message.orderingKey,
-          };
+        if (circuitDrop != null) {
+          tracker.abandon(
+            "held-ttl-expired",
+            [circuitDrop.inbox.href],
+            preparationFailures,
+            [message.inbox],
+          );
+          const drop = tracker.submission(() =>
+            dropHeldOutboxMessage(
+              circuitDrop.circuit,
+              circuitDrop.remoteHost,
+              circuitDrop.inbox,
+              circuitDrop.heldSince,
+              activity,
+            ),
+          );
           await (worker == null
-            ? outboxQueue.enqueue(retryMessage, enqueueOptions)
-            : worker.enqueue(
-                "retry",
-                retryMessage,
-                enqueueOptions.delay,
-                () => outboxQueue.enqueue(retryMessage, enqueueOptions),
-                preparationFailures,
-              ));
-          this.metrics.recordQueueTaskEnqueued(
-            {
-              role: "outbox",
-              queue: outboxQueue,
-              activityType: retryMessage.activityType,
-            },
-            retryMessage.attempt,
-          );
-          recordOutboxActivity(
-            this.meterProvider,
-            "retried",
-            retryMessage.activityType,
-          );
-        } else {
-          worker?.abandon(
-            "queue-unavailable",
+            ? drop()
+            : worker.drop([circuitDrop.inbox.href], drop));
+          return;
+        }
+
+        // Check if the error is a permanent delivery failure
+        if (isPermanentFailure) {
+          tracker.abandon(
+            "permanent-failure",
             [message.inbox],
             preparationFailures,
           );
+          this.metrics.recordPermanentFailure(error.inbox, error.statusCode);
+          logger.warn(
+            "Permanent delivery failure for activity {activityId} to " +
+              "{inbox} ({status}); not retrying.",
+            {
+              ...logData,
+              status: error.statusCode,
+            },
+          );
+          if (this.outboxPermanentFailureHandler != null) {
+            const drop = tracker.submission(async () => {
+              const ctx = this.#createContext(
+                new URL(message.baseUrl),
+                contextData,
+                {
+                  [outboundProvenance]: provenance,
+                  documentLoader: this.documentLoaderFactory(loaderOptions),
+                },
+              );
+              try {
+                await this.outboxPermanentFailureHandler!(ctx, {
+                  reason: "http",
+                  inbox: new URL(message.inbox),
+                  activity,
+                  error,
+                  statusCode: error.statusCode,
+                  actorIds: getActorIds(),
+                });
+              } catch (handlerError) {
+                worker?.dropFailure([message.inbox], handlerError);
+                logger.error(
+                  "An unexpected error occurred in " +
+                    "outboxPermanentFailureHandler:\n{error}",
+                  { ...logData, error: handlerError },
+                );
+              }
+            });
+            await (worker == null
+              ? drop()
+              : worker.drop([message.inbox], drop));
+          }
+          recordOutboxActivity(
+            this.meterProvider,
+            "abandoned",
+            message.activityType,
+          );
+          return;
         }
-      } else {
-        worker?.abandon(
-          "retry-policy-declined",
-          [message.inbox],
+
+        // Neither a hold nor a retry may exceed the rounds the send allows:
+        if (isLastRound(state)) {
+          tracker.abandon(
+            "attempt-limit-reached",
+            [message.inbox],
+            preparationFailures,
+          );
+          recordOutboxActivity(
+            this.meterProvider,
+            "abandoned",
+            message.activityType,
+          );
+          logger.error(
+            "Failed to send activity {activityId} to {inbox} after " +
+              "{roundsUsed} of {maxAttempts} allowed delivery rounds; giving " +
+              "up:\n{error}",
+            {
+              ...logData,
+              roundsUsed: state.budget!.consumedRounds + 1,
+              maxAttempts: state.budget!.maxAttempts,
+              error,
+            },
+          );
+          return;
+        }
+
+        if (circuitHold != null && getPolicyDelay() != null) {
+          logger.error(
+            "Failed to send activity {activityId} to {inbox}; holding because " +
+              "the remote host circuit is open:\n{error}",
+            { ...logData, error },
+          );
+          recordCircuitBreakerHeldSpanEvent(
+            span,
+            circuitHold.remoteHost,
+            circuitHold.state,
+          );
+          const circuit = this.circuitBreaker;
+          const holdDelay =
+            retryAfterDelay == null || circuit == null
+              ? circuitHold.delay
+              : circuit.capHeldDelay(
+                  circuitHold.heldSince,
+                  maxDelay(circuitHold.delay, retryAfterDelay),
+                );
+          await enqueueHeldOutboxMessage(
+            holdDelay,
+            circuitHold.heldSince,
+            preparationFailures,
+          );
+          return;
+        }
+
+        // Skip retry logic if the message queue backend handles retries
+        // automatically, unless the send limits them, which the backend's
+        // redelivery would not:
+        if (
+          this.outboxQueue?.nativeRetrial &&
+          retryAfterDelay == null &&
+          !(state.limited && state.consumed)
+        ) {
+          logger.error(
+            "Failed to send activity {activityId} to {inbox}; backend will handle retry:\n{error}",
+            { ...logData, error },
+          );
+          throw error;
+        }
+
+        const policyDelay = getPolicyDelay();
+        const delay =
+          policyDelay == null ? null : (retryAfterDelay ?? policyDelay);
+        if (delay != null) {
+          logger.error(
+            "Failed to send activity {activityId} to {inbox} (attempt " +
+              "#{attempt}); retry...:\n{error}",
+            { ...logData, error },
+          );
+          const attemptBudget = getContinuationBudget(state);
+          const retryMessage = {
+            ...message,
+            attempt: message.attempt + 1,
+            ...(attemptBudget == null ? {} : { attemptBudget }),
+          } satisfies OutboxMessage;
+          const { outboxQueue } = this;
+          if (outboxQueue != null) {
+            const enqueueOptions = {
+              delay: clampNegativeDelay(delay),
+              orderingKey: message.orderingKey,
+            };
+            const enqueue = tracker.continuation(() =>
+              outboxQueue.enqueue(retryMessage, enqueueOptions),
+            );
+            await (worker == null
+              ? enqueue()
+              : worker.enqueue(
+                  "retry",
+                  retryMessage,
+                  enqueueOptions.delay,
+                  enqueue,
+                  preparationFailures,
+                ));
+            this.metrics.recordQueueTaskEnqueued(
+              {
+                role: "outbox",
+                queue: outboxQueue,
+                activityType: retryMessage.activityType,
+              },
+              retryMessage.attempt,
+            );
+            recordOutboxActivity(
+              this.meterProvider,
+              "retried",
+              retryMessage.activityType,
+            );
+          } else {
+            tracker.abandon(
+              "queue-unavailable",
+              [message.inbox],
+              preparationFailures,
+            );
+            logger.error(
+              "Failed to send activity {activityId} to {inbox}, and no " +
+                "outbox queue is configured to retry it; giving up:\n{error}",
+              { ...logData, error },
+            );
+            recordOutboxActivity(
+              this.meterProvider,
+              "abandoned",
+              message.activityType,
+            );
+          }
+        } else {
+          tracker.abandon(
+            "retry-policy-declined",
+            [message.inbox],
+            preparationFailures,
+          );
+          logger.error(
+            "Failed to send activity {activityId} to {inbox} after {attempt} " +
+              "attempts; giving up:\n{error}",
+            { ...logData, error },
+          );
+          recordOutboxActivity(
+            this.meterProvider,
+            "abandoned",
+            message.activityType,
+          );
+        }
+      };
+      if (!(state.limited && state.consumed)) {
+        await handleFailure();
+        return;
+      }
+      try {
+        await handleFailure();
+      } catch (failure) {
+        this.#containLimitedOutboxFailure(failure, {
+          span,
+          tracker,
+          state,
+          logData,
+          inbox: message.inbox,
+          activityType: message.activityType,
           preparationFailures,
-        );
-        logger.error(
-          "Failed to send activity {activityId} to {inbox} after {attempt} " +
-            "attempts; giving up:\n{error}",
-          { ...logData, error },
-        );
-        recordOutboxActivity(
-          this.meterProvider,
-          "abandoned",
-          message.activityType,
-        );
+        });
       }
       return;
     }
     logger.info("Successfully sent activity {activityId} to {inbox}.", {
       ...logData,
     });
+  }
+
+  /**
+   * Finishes a limited delivery whose inbox accepted the activity even though
+   * the work after the response failed: the failure is no reason to send it
+   * again, but the circuit breaker still learns that the remote host
+   * succeeded, so that its recovery probe is released.  Nothing here throws.
+   */
+  async #settleDeliveredOutboxMessage(
+    span: Span,
+    inbox: string,
+    logData: Record<string, unknown>,
+    error: unknown,
+  ): Promise<void> {
+    try {
+      getLogger(["fedify", "federation", "outbox"]).warn(
+        "Delivered activity {activityId} to {inbox}, but the local work " +
+          "after the delivery failed; not retrying because the send limits " +
+          "automatic retries:\n{error}",
+        { ...logData, inbox, error },
+      );
+    } catch {
+      // Logging is best effort.
+    }
+    const circuit = this.outboxQueue == null ? undefined : this.circuitBreaker;
+    if (circuit == null) return;
+    let remoteHost: string;
+    try {
+      remoteHost = getRemoteHost(new URL(inbox));
+    } catch {
+      return;
+    }
+    try {
+      const stateChange = await circuit.recordSuccess(remoteHost);
+      if (stateChange != null) {
+        recordCircuitBreakerSpanEvent(span, remoteHost, stateChange);
+      }
+    } catch (circuitError) {
+      try {
+        getLogger(["fedify", "federation", "circuit"]).error(
+          "Failed to record successful delivery in circuit breaker state; " +
+            "the activity was already delivered:\n{error}",
+          { ...logData, remoteHost, error: circuitError },
+        );
+      } catch {
+        // Logging is best effort.
+      }
+    }
+  }
+
+  /**
+   * Contains a failure of a limited delivery after it used a delivery round,
+   * so that the queue does not deliver the message again, which would exceed
+   * the rounds the send allows.  If no queue operation was submitted and no
+   * route had ended, the remaining routes are abandoned as
+   * `"continuation-failed"`.  Every diagnostic is best effort; nothing here
+   * throws.
+   */
+  #containLimitedOutboxFailure(
+    error: unknown,
+    {
+      span,
+      tracker,
+      state,
+      logData,
+      inbox,
+      activityType,
+      preparationFailures,
+    }: {
+      readonly span: Span;
+      readonly tracker: OutboxRouteTracker<TContextData>;
+      readonly state: OutboxExecutionState;
+      readonly logData: Record<string, unknown>;
+      readonly inbox: string;
+      readonly activityType: string;
+      readonly preparationFailures: readonly OutboundWorkerPreparationDiagnostic[];
+    },
+  ): void {
+    const logger = getLogger(["fedify", "federation", "outbox"]);
+    const settled = state.settled !== "none";
+    // A submitted queue operation records its own failure:
+    const pending = settled || tracker.submitted ? [] : tracker.pending;
+    // A failure after the activity was delivered or its next round accepted
+    // does not fail the execution, but one while ending it does:
+    if (state.settled === "none" || state.settled === "terminal") {
+      try {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: describeError(error),
+        });
+      } catch {
+        // Telemetry is best effort.
+      }
+    }
+    if (pending.length > 0) {
+      try {
+        tracker.abandonContinuation(pending, preparationFailures, error);
+      } catch {
+        // Observation is best effort.
+      }
+      try {
+        recordOutboxActivity(this.meterProvider, "abandoned", activityType);
+      } catch {
+        // Telemetry is best effort.
+      }
+    }
+    try {
+      if (settled) {
+        logger.error(
+          "An error occurred after the delivery of activity {activityId} to " +
+            "{inbox} was settled; ignoring it because the send limits " +
+            "automatic retries:\n{error}",
+          { ...logData, inbox, settled: state.settled, error },
+        );
+      } else {
+        logger.error(
+          "Failed to schedule the next delivery round of activity " +
+            "{activityId} to {inbox}; not retrying because the send limits " +
+            "automatic retries:\n{error}",
+          { ...logData, inbox, error },
+        );
+      }
+    } catch {
+      // Logging is best effort.
+    }
   }
 
   /**
@@ -2291,6 +2648,14 @@ export class FederationImpl<TContextData>
         heldSince: Temporal.Instant,
         activity: Activity,
       ) => Promise<void>;
+      readonly state: OutboxExecutionState;
+      readonly tracker: OutboxRouteTracker<TContextData>;
+      readonly onDelivered: (() => void) | undefined;
+      /** Filled with the preparation failures of each route. */
+      readonly preparationFailuresByRoute: Map<
+        string,
+        readonly OutboundWorkerPreparationDiagnostic[]
+      >;
     },
   ): Promise<void> {
     const logger = getLogger(["fedify", "federation", "outbox"]);
@@ -2304,6 +2669,10 @@ export class FederationImpl<TContextData>
       getActorIds,
       parseActivity,
       dropHeldOutboxMessage,
+      state,
+      tracker,
+      onDelivered,
+      preparationFailuresByRoute,
     } = helpers;
     const circuit = this.outboxQueue == null ? undefined : this.circuitBreaker;
     const specDeterminer = new KvSpecDeterminer(
@@ -2325,10 +2694,6 @@ export class FederationImpl<TContextData>
       readonly retryAfter?: Temporal.Duration;
     }
     const survivors: Survivor[] = [];
-    const preparationFailuresByRoute = new Map<
-      string,
-      readonly OutboundWorkerPreparationDiagnostic[]
-    >();
     const permanentRoutes = new Set<string>();
     let lastError: unknown;
     let lastPermanent: { error: SendActivityError; inbox: URL } | undefined;
@@ -2343,19 +2708,20 @@ export class FederationImpl<TContextData>
       const routes = message.gatewayInboxes.filter(
         (route) => !permanentRoutes.has(route),
       );
-      worker?.abandon(
+      tracker.abandon(
         "held-ttl-expired",
         routes,
         routes.flatMap((route) => preparationFailuresByRoute.get(route) ?? []),
       );
-      const execute = async () =>
+      const execute = tracker.submission(async () =>
         dropHeldOutboxMessage(
           circuit,
           remoteHost,
           inbox,
           heldSince,
           await getActivity(),
-        );
+        ),
+      );
       await (worker == null ? execute() : worker.drop(routes, execute));
     };
     // Checked up front, as gateways deferred by Retry-After are skipped
@@ -2379,10 +2745,26 @@ export class FederationImpl<TContextData>
     }
     for (const inboxHref of message.gatewayInboxes) {
       const parseInbox = () => new URL(inboxHref);
-      const inbox =
-        worker == null
-          ? parseInbox()
-          : await worker.prepare("validation", parseInbox);
+      let inbox: URL;
+      try {
+        inbox =
+          worker == null
+            ? parseInbox()
+            : await worker.prepare("validation", parseInbox);
+      } catch (error) {
+        // An invalid gateway uses the round, as an invalid inbox does:
+        state.consumed = true;
+        if (state.limited) {
+          // A contained failure reports the diagnostic with the routes it
+          // abandons, as the failure is not rethrown to the worker:
+          const preparationFailures =
+            worker?.recordPreparationFailure(error, inboxHref) ?? [];
+          if (preparationFailures.length > 0) {
+            preparationFailuresByRoute.set(inboxHref, preparationFailures);
+          }
+        }
+        throw error;
+      }
       const remoteHost = getRemoteHost(inbox);
       const now = Temporal.Now.instant();
       const notBefore = parseInstant(message.gatewayNotBefore?.[inboxHref]);
@@ -2424,9 +2806,11 @@ export class FederationImpl<TContextData>
         }
       }
       try {
+        state.consumed = true;
         await sendActivity({
           attemptStarted: worker?.attemptStarted,
           observation,
+          ...(onDelivered == null ? {} : { onDelivered }),
           allowPrivateAddress: this.allowPrivateAddress,
           keys,
           activity: message.activity,
@@ -2446,6 +2830,17 @@ export class FederationImpl<TContextData>
           tracerProvider: this.tracerProvider,
         });
       } catch (error) {
+        if (state.limited && state.settled === "delivered") {
+          // The gateway accepted the activity, so neither this failure of the
+          // local work after it nor the other gateways are tried:
+          await this.#settleDeliveredOutboxMessage(
+            span,
+            inboxHref,
+            logData,
+            error,
+          );
+          return;
+        }
         const preparationFailures =
           worker?.recordPreparationFailure(error, inboxHref) ?? [];
         if (preparationFailures.length > 0) {
@@ -2523,7 +2918,7 @@ export class FederationImpl<TContextData>
         }
         if (isPermanentFailure) {
           permanentRoutes.add(inboxHref);
-          worker?.abandon(
+          tracker.abandon(
             "permanent-failure",
             [inboxHref],
             preparationFailures,
@@ -2566,6 +2961,7 @@ export class FederationImpl<TContextData>
         );
         continue;
       }
+      tracker.delivered();
       if (circuit != null) {
         try {
           const stateChange = await circuit.recordSuccess(remoteHost);
@@ -2602,7 +2998,7 @@ export class FederationImpl<TContextData>
         { ...logData, portableInbox: message.portableInbox },
       );
       if (this.outboxPermanentFailureHandler != null) {
-        const drop = async () => {
+        const drop = tracker.submission(async () => {
           const ctx = this.#createContext(
             new URL(message.baseUrl),
             contextData,
@@ -2630,7 +3026,7 @@ export class FederationImpl<TContextData>
               { ...logData, error: handlerError },
             );
           }
-        };
+        });
         await (worker == null
           ? drop()
           : worker.drop(message.gatewayInboxes, drop));
@@ -2639,6 +3035,34 @@ export class FederationImpl<TContextData>
         this.meterProvider,
         "abandoned",
         message.activityType,
+      );
+      return;
+    }
+    // Neither a hold nor a retry may exceed the rounds the send allows:
+    if (isLastRound(state)) {
+      tracker.abandon(
+        "attempt-limit-reached",
+        survivors.map((route) => route.inbox),
+        survivors.flatMap(
+          (route) => preparationFailuresByRoute.get(route.inbox) ?? [],
+        ),
+      );
+      recordOutboxActivity(
+        this.meterProvider,
+        "abandoned",
+        message.activityType,
+      );
+      logger.error(
+        "Failed to send activity {activityId} to every gateway of " +
+          "{portableInbox} after {roundsUsed} of {maxAttempts} allowed " +
+          "delivery rounds; giving up:\n{error}",
+        {
+          ...logData,
+          portableInbox: message.portableInbox,
+          roundsUsed: state.budget!.consumedRounds + 1,
+          maxAttempts: state.budget!.maxAttempts,
+          error: lastError,
+        },
       );
       return;
     }
@@ -2657,6 +3081,7 @@ export class FederationImpl<TContextData>
       gatewayNotBefore: _gatewayNotBefore,
       ...rest
     } = message;
+    const attemptBudget = getContinuationBudget(state);
     const nextMessage = {
       ...rest,
       inbox: survivors[0].inbox,
@@ -2664,6 +3089,7 @@ export class FederationImpl<TContextData>
       ...(globalThis.Object.keys(gatewayNotBefore).length < 1
         ? {}
         : { gatewayNotBefore }),
+      ...(attemptBudget == null ? {} : { attemptBudget }),
     } satisfies OutboxMessage;
     const { outboxQueue } = this;
     const policyDelay = this.outboxRetryPolicy({
@@ -2673,7 +3099,12 @@ export class FederationImpl<TContextData>
     if (
       outboxQueue != null &&
       survivors.every((s) => s.holdDelay != null) &&
-      (policyDelay != null || !survivors.some((s) => s.postFailure))
+      (policyDelay != null ||
+        // A round that sent something does not wait once the policy declines,
+        // even if every gateway is held, as it would not count the wait:
+        (state.limited && state.consumed
+          ? false
+          : !survivors.some((s) => s.postFailure)))
     ) {
       // Every remaining gateway is held, so the whole delivery waits for the
       // first of them without counting as an attempt:
@@ -2699,13 +3130,16 @@ export class FederationImpl<TContextData>
         delay: clampNegativeDelay(delay),
         orderingKey: message.orderingKey,
       };
+      const enqueue = tracker.continuation(() =>
+        outboxQueue.enqueue(heldMessage, enqueueOptions),
+      );
       await (worker == null
-        ? outboxQueue.enqueue(heldMessage, enqueueOptions)
+        ? enqueue()
         : worker.enqueue(
             "defer",
             heldMessage,
             enqueueOptions.delay,
-            () => outboxQueue.enqueue(heldMessage, enqueueOptions),
+            enqueue,
             survivors.flatMap(
               (route) => preparationFailuresByRoute.get(route.inbox) ?? [],
             ),
@@ -2727,7 +3161,8 @@ export class FederationImpl<TContextData>
       outboxQueue?.nativeRetrial &&
       !hasRetryAfter &&
       survivors.length === message.gatewayInboxes.length &&
-      globalThis.Object.keys(gatewayNotBefore).length < 1
+      globalThis.Object.keys(gatewayNotBefore).length < 1 &&
+      !(state.limited && state.consumed)
     ) {
       logger.error(
         "Failed to send activity {activityId} to every gateway of " +
@@ -2737,7 +3172,7 @@ export class FederationImpl<TContextData>
       throw lastError;
     }
     if (policyDelay == null || outboxQueue == null) {
-      worker?.abandon(
+      tracker.abandon(
         outboxQueue == null ? "queue-unavailable" : "retry-policy-declined",
         survivors.map((route) => route.inbox),
         survivors.flatMap(
@@ -2774,13 +3209,16 @@ export class FederationImpl<TContextData>
       delay: clampNegativeDelay(delay),
       orderingKey: message.orderingKey,
     };
+    const enqueue = tracker.continuation(() =>
+      outboxQueue.enqueue(retryMessage, enqueueOptions),
+    );
     await (worker == null
-      ? outboxQueue.enqueue(retryMessage, enqueueOptions)
+      ? enqueue()
       : worker.enqueue(
           "retry",
           retryMessage,
           enqueueOptions.delay,
-          () => outboxQueue.enqueue(retryMessage, enqueueOptions),
+          enqueue,
           survivors.flatMap(
             (route) => preparationFailuresByRoute.get(route.inbox) ?? [],
           ),
@@ -3690,6 +4128,7 @@ export class FederationImpl<TContextData>
     const logger = getLogger(["fedify", "federation", "outbox"]);
     const {
       immediate,
+      maxAttempts,
       collectionSync,
       orderingKey,
       context: ctx,
@@ -3698,6 +4137,20 @@ export class FederationImpl<TContextData>
       provenance = getOutboundProvenance(ctx),
     } = options;
     observation?.setPhase("validation");
+    if (maxAttempts !== undefined) {
+      // Callers validate the public option first, so these are invariant
+      // violations rather than invalid input:
+      if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
+        throw new TypeError(
+          "Internal error: maxAttempts must be a positive safe integer.",
+        );
+      }
+      if (immediate || this.outboxQueue == null) {
+        throw new TypeError(
+          "Internal error: maxAttempts requires queued delivery.",
+        );
+      }
+    }
     const validateActivity = () => {
       if (activity.id == null) {
         throw new TypeError("The activity to send must have an id.");
@@ -4003,6 +4456,9 @@ export class FederationImpl<TContextData>
                   },
             orderingKey: messageOrderingKey,
             ...getPortableMessageFields(portableInbox, gatewayInboxes),
+            ...(maxAttempts === undefined
+              ? {}
+              : { attemptBudget: { maxAttempts, consumedRounds: 0 } }),
             traceContext: carrier,
           };
           return { message, orderingKey: messageOrderingKey };
@@ -5643,6 +6099,61 @@ interface ContextOptions<TContextData> {
 
 const FANOUT_THRESHOLD = 5;
 
+/** The options of `sendActivity()` that its snapshot reads explicitly. */
+const SEND_ACTIVITY_OPTION_KEYS = [
+  "dispatchId",
+  "preferSharedInbox",
+  "immediate",
+  "fanout",
+  "normalizeExistingProofs",
+  "excludeBaseUris",
+  "orderingKey",
+  "syncCollection",
+  "maxAttempts",
+] as const;
+
+/**
+ * Reads the options of a `sendActivity()` call once, when it is called, so
+ * that the send follows the values it validates even if the caller changes
+ * the options object while the send is in progress.  Each known option is read
+ * exactly once, including one given through a getter of a class or a proxy,
+ * and no other property is read.
+ *
+ * A failure to read an option, e.g., from a throwing getter, is returned
+ * instead of thrown, so that the send rejects with it as a validation failure,
+ * which its observers see.  The options read before it are kept, so that
+ * `dispatchId`, which is read first, is still validated first.
+ * @param options The options given to `sendActivity()`.
+ * @returns The options read, and the failure to read the rest, if any.
+ */
+function readSendActivityOptions(
+  options: SendActivityOptionsForCollection | null | undefined,
+): {
+  readonly options: SendActivityOptionsForCollection & {
+    readonly maxAttempts?: unknown;
+  };
+  readonly failure?: { readonly error: unknown };
+} {
+  const snapshot: Record<string, unknown> = {};
+  const read = snapshot as SendActivityOptionsForCollection & {
+    readonly maxAttempts?: unknown;
+  };
+  if (
+    options == null ||
+    (typeof options !== "object" && typeof options !== "function")
+  ) {
+    return { options: read };
+  }
+  try {
+    for (const key of SEND_ACTIVITY_OPTION_KEYS) {
+      snapshot[key] = (options as Record<string, unknown>)[key];
+    }
+  } catch (error) {
+    return { options: read, failure: { error } };
+  }
+  return { options: read };
+}
+
 /**
  * A portable actor whose gateway keys this server holds, as resolved through
  * the portable actor ID mapper.
@@ -6440,10 +6951,18 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
     activity: Activity,
     options: SendActivityOptionsForCollection = {},
   ): Promise<void> {
+    const read = readSendActivityOptions(options);
+    options = read.options;
     return observeOutboundBroadcast(
       this,
       this.federation.outboundObservers,
       async (observation, provenance) => {
+        observation?.setPhase("validation");
+        if (read.failure != null) throw read.failure.error;
+        const maxAttempts = validateSendAttemptOptions(
+          options,
+          this.federation.outboxQueue != null,
+        );
         observation?.setPhase("signing");
         // Preserve the proof-covered representation before lazy accessors run.
         let activityJsonLd: unknown = undefined;
@@ -6505,7 +7024,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
                 sender,
                 recipients,
                 activity,
-                options,
+                { ...options, maxAttempts },
                 span,
                 observation,
                 provenance,
@@ -6536,7 +7055,10 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       | { username: string },
     recipients: Recipient | Recipient[] | "followers",
     activity: Activity,
-    options: SendActivityOptionsForCollection,
+    options: SendActivityOptionsForCollection & {
+      /** The validated attempt limit, or `undefined` for no limit. */
+      readonly maxAttempts?: number;
+    },
     span: Span,
     observation?: OutboundBroadcastObservation<TContextData>,
     provenance: OutboundProvenance = getOutboundProvenance(this),
@@ -6636,6 +7158,7 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       collectionSync,
       immediate: options.immediate,
       normalizeExistingProofs: options.normalizeExistingProofs,
+      maxAttempts: options.maxAttempts,
     };
     span.setAttribute("activitypub.inboxes", expandedRecipients.length);
     observation?.setPhase("transformation");
@@ -6876,6 +7399,9 @@ export class ContextImpl<TContextData> implements Context<TContextData> {
       collectionSync: opts.collectionSync,
       orderingKey: options.orderingKey,
       normalizeExistingProofs: proofCreated || options.normalizeExistingProofs,
+      ...(options.maxAttempts === undefined
+        ? {}
+        : { maxAttempts: options.maxAttempts }),
       traceContext: carrier,
     };
     if (!this.federation.manuallyStartQueue) {
@@ -7725,10 +8251,30 @@ function forwardActivity<TContextData>(
   recipients: Recipient | Recipient[] | "followers",
   options?: ForwardActivityOptions,
 ): Promise<boolean> {
+  // Read when it is called, as the observers may defer the validation; a
+  // failure to read it rejects as a validation failure:
+  let attemptOptions: { readonly maxAttempts?: unknown } | undefined;
+  let attemptOptionsFailure: { readonly error: unknown } | undefined;
+  try {
+    attemptOptions =
+      options == null
+        ? undefined
+        : {
+            maxAttempts: (options as { readonly maxAttempts?: unknown })
+              .maxAttempts,
+          };
+  } catch (error) {
+    attemptOptionsFailure = { error };
+  }
   return observeOutboundBroadcast(
     ctx,
     ctx.federation.outboundObservers,
     (observation, provenance) => {
+      // A synchronous throw still rejects, as the caller awaits this inside
+      // an async function:
+      observation?.setPhase("validation");
+      if (attemptOptionsFailure != null) throw attemptOptionsFailure.error;
+      validateForwardAttemptOptions(attemptOptions);
       observation?.setActivity({
         ...(ctx.activityId == null ? {} : { id: ctx.activityId }),
         type: ctx.activityType,
@@ -8186,10 +8732,20 @@ export class OutboxContextImpl<TContextData>
     activity: Activity,
     options: SendActivityOptionsForCollection = {},
   ): Promise<void> {
+    const read = readSendActivityOptions(options);
+    options = read.options;
     return observeOutboundBroadcast(
       this,
       this.federation.outboundObservers,
       (observation, provenance) => {
+        // A synchronous throw still rejects, as the caller awaits this inside
+        // an async function:
+        observation?.setPhase("validation");
+        if (read.failure != null) throw read.failure.error;
+        const maxAttempts = validateSendAttemptOptions(
+          options,
+          this.federation.outboxQueue != null,
+        );
         const tracer = this.tracerProvider.getTracer(
           metadata.name,
           metadata.version,
@@ -8233,7 +8789,7 @@ export class OutboxContextImpl<TContextData>
                 sender,
                 recipients,
                 activity,
-                options,
+                { ...options, maxAttempts },
                 span,
                 observation,
                 provenance,
@@ -8312,6 +8868,12 @@ interface SendActivityInternalOptions<TContextData> {
   readonly provenance?: OutboundProvenance;
   readonly observation?: OutboundBroadcastObservation<TContextData>;
   readonly immediate?: boolean;
+  /**
+   * The validated `maxAttempts` of a send that limits its automatic retries,
+   * written into every queued outbox message as its attempt budget.  It
+   * requires an outbox queue and must not be combined with `immediate`.
+   */
+  readonly maxAttempts?: number;
   readonly collectionSync?: string;
   readonly orderingKey?: string;
   readonly normalizeExistingProofs?: boolean;

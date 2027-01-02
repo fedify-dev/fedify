@@ -25,6 +25,7 @@ import {
 } from "@opentelemetry/api";
 import metadata from "../../deno.json" with { type: "json" };
 import {
+  type DoubleKnockObservation,
   type DoubleKnockOpenHop,
   doubleKnockScoped,
   type HttpMessageSignaturesSpecDeterminer,
@@ -228,6 +229,14 @@ export interface SendActivityParameters {
   readonly observation?: {
     startAttempt(inboxUrl: string): OutboundAttemptObservation | undefined;
   };
+  /**
+   * Called once, as soon as a successful final response is received, before
+   * any local work that follows it, such as remembering the signature spec,
+   * closing the session, or recording telemetry, which can still fail.
+   * Its exceptions are ignored.
+   * @internal
+   */
+  readonly onDelivered?: () => void;
 
   /**
    * The activity to send.
@@ -539,6 +548,7 @@ async function sendActivityInternal(
     specDeterminer,
     meterProvider,
     tracerProvider,
+    onDelivered,
   }: SendActivityParameters,
   span: Span,
   deps: SendActivityDependencies,
@@ -718,6 +728,11 @@ async function sendActivityInternal(
     const consume = (response: Response) => {
       return consumeSendActivityResponse(response, inbox, signal);
     };
+    const transportObservation = createTransportObservation(
+      attempt,
+      onDelivered,
+      logger,
+    );
     let outcome: SendActivityOutcome;
     const boundedSpecDeterminer:
       | HttpMessageSignaturesSpecDeterminer
@@ -747,7 +762,7 @@ async function sendActivityInternal(
               request,
               openDeliveryHop,
               consume,
-              attempt,
+              onDelivered == null ? attempt : transportObservation,
               signal,
             )
           : await doubleKnockScoped(
@@ -756,15 +771,7 @@ async function sendActivityInternal(
               { tracerProvider, specDeterminer: boundedSpecDeterminer, signal },
               openDeliveryHop,
               consume,
-              attempt == null
-                ? undefined
-                : {
-                    fetch: (request, submit) => attempt.fetch(request, submit),
-                    response: (response, disposition) =>
-                      attempt.response(response, disposition),
-                    error: (phase, error) =>
-                      attempt.failure({ kind: "local", phase, error }),
-                  },
+              transportObservation,
             );
     } catch (error) {
       attempt?.unknown(error);
@@ -837,6 +844,53 @@ async function sendActivityInternal(
   }
 }
 
+/**
+ * Creates the in-process hooks given to the transport of a delivery.  Without
+ * `onDelivered`, these only forward to the attempt observation, if any, as
+ * before.  With it, the hooks always exist, so that the first successful
+ * final response is reported whether or not an attempt is observed.
+ */
+function createTransportObservation(
+  attempt: OutboundAttemptObservation | undefined,
+  onDelivered: (() => void) | undefined,
+  logger: ReturnType<typeof getLogger>,
+): DoubleKnockObservation | undefined {
+  if (onDelivered == null) {
+    return attempt == null
+      ? undefined
+      : {
+          fetch: (request, submit) => attempt.fetch(request, submit),
+          response: (response, disposition) =>
+            attempt.response(response, disposition),
+          error: (phase, error) =>
+            attempt.failure({ kind: "local", phase, error }),
+        };
+  }
+  let delivered = false;
+  return {
+    fetch: (request, submit) =>
+      attempt == null ? submit() : attempt.fetch(request, submit),
+    response(response, disposition) {
+      // The same test as consumeSendActivityResponse() uses for success:
+      if (disposition === "final" && response.ok && !delivered) {
+        delivered = true;
+        try {
+          onDelivered();
+        } catch (error) {
+          logger.debug("Failed to report the delivery to {url}: {error}", {
+            url: response.url,
+            error,
+          });
+        }
+      }
+      attempt?.response(response, disposition);
+    },
+    error(phase, error) {
+      attempt?.failure({ kind: "local", phase, error });
+    },
+  };
+}
+
 function createFetchError(url: string, cause: unknown): FetchError {
   const message = cause instanceof Error ? cause.message : String(cause);
   const error = new FetchError(url, message);
@@ -904,14 +958,15 @@ async function consumeSendActivityResponse(
  * @param request The request to send.
  * @param openHop The function to open a session for each hop.
  * @param consume The function to consume the final response.
- * @param attempt The in-process attempt observation, if registered.
+ * @param attempt The in-process transport hooks, such as the attempt
+ *                observation, if any.
  * @returns The value returned by `consume`.
  */
 export async function fetchWithValidatedRedirects<T>(
   request: Request,
   openHop: DoubleKnockOpenHop,
   consume: (response: Response) => Promise<T>,
-  attempt?: OutboundAttemptObservation,
+  attempt?: Pick<DoubleKnockObservation, "fetch" | "response">,
   signal?: AbortSignal,
 ): Promise<T> {
   const logger = getLogger(["fedify", "federation", "outbox"]);

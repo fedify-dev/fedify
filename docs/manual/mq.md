@@ -1387,8 +1387,17 @@ To avoid duplicate retry logic and improve efficiency, Fedify supports
 the `~MessageQueue.nativeRetrial` property on `MessageQueue` implementations.
 
 When `MessageQueue.nativeRetrial` is `true`, Fedify will skip its own retry
-logic and rely entirely on the backend's native retry mechanisms.
+logic for ordinary failures and rely on the backend's native retry mechanisms.
 When `false` or omitted, Fedify handles retries using its own retry policies.
+Fedify still schedules some outgoing retries itself on backends with native
+retries, such as those after a [`Retry-After`] header on a
+`429 Too Many Requests` or `503 Service Unavailable` response, those of
+a delivery to a [portable actor](./send.md#delivering-to-portable-actors) that
+leave out a gateway that failed permanently, and those of a send that
+[limits its retries](./send.md#limiting-automatic-retries-for-a-send), since
+the backend's redelivery would not respect the limit.
+
+[`Retry-After`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Retry-After
 
 ### Current implementations
 
@@ -1401,6 +1410,14 @@ The following implementations currently support native retry:
 `WorkersMessageQueue`
 :   Cloudflare Queues provide automatic retry with exponential backoff and
     dead-letter queues (`~MessageQueue.nativeRetrial` is `true`).
+
+[`NetlifyMessageQueue`]
+:   Netlify Async Workloads retry failed events
+    (`~MessageQueue.nativeRetrial` is `true`).
+
+[`AmqpMessageQueue`]
+:   Uses the broker's redelivery when its `nativeRetrial` option is `true`;
+    the option is `false` by default.
 
 The following implementations do not yet support native retry:
 
@@ -1415,9 +1432,6 @@ The following implementations do not yet support native retry:
 
 [`MysqlMessageQueue`]
 :   No native retry support (`~MessageQueue.nativeRetrial` is `false`).
-
-[`AmqpMessageQueue`]
-:   Native retry support planned for future release.
 
 [`SqliteMessageQueue`]
 :   No native retry support (`~MessageQueue.nativeRetrial` is `false`).

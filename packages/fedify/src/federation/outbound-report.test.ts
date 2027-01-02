@@ -53,7 +53,9 @@ import {
 import {
   OutboundAttemptObservation,
   OutboundBroadcastObservation,
+  OutboundWorkerObservation,
 } from "./outbound-observation.ts";
+import { emptyProvenance } from "./outbound-provenance.ts";
 import { snapshotHeaderPolicy, snapshotHeaders } from "./outbound-headers.ts";
 import { rsaPrivateKey2, rsaPublicKey2 } from "../testing/keys.ts";
 import { exportJwk } from "../sig/key.ts";
@@ -3766,6 +3768,72 @@ test("gateway retry preparation diagnostics include only the failed route", asyn
   } finally {
     fetchMock.hardReset();
   }
+});
+
+test("worker abandonment reasons narrow the error of a failed continuation", async () => {
+  const federation = createFederation<void>(options);
+  const ctx = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const reports: OutboundWorkerReport[] = [];
+  const observation = new OutboundWorkerObservation<void>(
+    () => ctx,
+    (_context, report) => {
+      reports.push(report);
+    },
+    continuationMessage("https://receiver.example/inbox", false),
+    emptyProvenance,
+  );
+  observation.enableActions();
+  const error = new Error("The retry policy failed.");
+  await observation.run(() => {
+    observation.abandon("attempt-limit-reached", [
+      "https://receiver.example/inbox",
+    ]);
+    observation.abandon(
+      "continuation-failed",
+      ["https://receiver.example/other"],
+      undefined,
+      error,
+    );
+    return Promise.resolve();
+  });
+  strictEqual(reports.length, 1);
+  deepStrictEqual(reports[0].actions, [
+    {
+      type: "abandoned",
+      reason: "attempt-limit-reached",
+      inboxUrls: ["https://receiver.example/inbox"],
+    },
+    {
+      type: "abandoned",
+      reason: "continuation-failed",
+      inboxUrls: ["https://receiver.example/other"],
+      error,
+    },
+  ]);
+  const errors: unknown[] = [];
+  for (const action of reports[0].actions ?? []) {
+    ok(Object.isFrozen(action));
+    if (
+      action.type === "abandoned" &&
+      action.reason === "continuation-failed"
+    ) {
+      // Narrowing by the reason exposes the error without a cast:
+      errors.push(action.error);
+    }
+  }
+  deepStrictEqual(errors, [error]);
+  strictEqual(errors[0], error);
+  ok(!("error" in reports[0].actions![0]));
+  // Only a failed continuation carries an error, and it always does:
+  const _typeChecks = (worker: OutboundWorkerObservation<void>) => {
+    // @ts-expect-error: a failed continuation requires its error.
+    worker.abandon("continuation-failed", [], undefined);
+    // @ts-expect-error: other reasons take no error.
+    worker.abandon("attempt-limit-reached", [], undefined, error);
+  };
 });
 
 test("gateway worker actions retain route abandonment without claiming an unqueued deferral", async () => {

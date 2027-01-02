@@ -593,7 +593,8 @@ permanent delivery failures.
 The retry policy for sending activities to recipients' inboxes.
 
 By default, this uses an exponential backoff strategy with a maximum of 10
-attempts and a maximum delay of 12 hours.
+retries and a maximum delay of 12 hours.  A send can lower this limit with its
+[`maxAttempts`](./send.md#limiting-automatic-retries-for-a-send) option.
 
 You can fully customize the retry policy by providing a custom function that
 satisfies the `RetryPolicy` type.  Or you can adjust the parameters of
@@ -601,9 +602,12 @@ the `createExponentialBackoffRetryPolicy()` function, which is a default
 implementation of the retry policy.
 
 > [!NOTE]
-> This policy is ignored when using message queue backends that provide native
-> retry mechanisms (`MessageQueue.nativeRetrial` is `true`).  In such cases,
-> the backend's native retry logic takes precedence.
+> On message queue backends that provide native retry mechanisms
+> (`MessageQueue.nativeRetrial` is `true`), the backend retries ordinary
+> delivery failures, and this policy does not apply to them.  Fedify still uses
+> this policy for the retries it schedules itself on such backends, such as
+> those of a send that
+> [limits its retries](./send.md#limiting-automatic-retries-for-a-send).
 
 ### `inboxRetryPolicy`
 
@@ -612,7 +616,7 @@ implementation of the retry policy.
 The retry policy for processing incoming activities.
 
 By default, this uses an exponential backoff strategy with a maximum of 10
-attempts and a maximum delay of 12 hours.
+retries and a maximum delay of 12 hours.
 
 In the same way as the `outboxRetryPolicy` option, you can fully customize
 the retry policy by providing a custom function that satisfies the `RetryPolicy`

@@ -532,13 +532,46 @@ export type OutboundWorkerAction =
     }
   | {
       readonly type: "abandoned";
+      /**
+       * Why the worker stopped delivering to these routes:
+       *
+       * - `"held-ttl-expired"`: the circuit breaker held the delivery for
+       *   longer than its held activity TTL.
+       * - `"permanent-failure"`: the inbox answered with a permanent failure
+       *   status.
+       * - `"retry-policy-declined"`: the outbox retry policy declined another
+       *   attempt.
+       * - `"queue-unavailable"`: no outbox queue could take the next attempt.
+       * - `"attempt-limit-reached"`: the delivery used every round allowed by
+       *   the `maxAttempts` option of its send.
+       * - `"invalid-attempt-limit"`: the queued message carried an attempt
+       *   limit that is not valid, so nothing was sent.
+       */
       readonly reason:
         | "held-ttl-expired"
         | "permanent-failure"
         | "retry-policy-declined"
-        | "queue-unavailable";
+        | "queue-unavailable"
+        | "attempt-limit-reached"
+        | "invalid-attempt-limit";
       /** Routes locally abandoned; other routes of the delivery may continue. */
       readonly inboxUrls: readonly string[];
+      /** Local preparation failures that contributed to this abandonment. */
+      readonly preparationFailures?: readonly OutboundWorkerPreparationDiagnostic[];
+    }
+  | {
+      readonly type: "abandoned";
+      /**
+       * A send that limits its attempts used a delivery round, but the worker
+       * failed before it could schedule the next one, for example because the
+       * retry policy threw.  To stay within the limit, Fedify does not leave
+       * the message to be delivered again by the queue.
+       */
+      readonly reason: "continuation-failed";
+      /** Routes locally abandoned; other routes of the delivery may continue. */
+      readonly inboxUrls: readonly string[];
+      /** The error that stopped Fedify from scheduling the next round. */
+      readonly error: unknown;
       /** Local preparation failures that contributed to this abandonment. */
       readonly preparationFailures?: readonly OutboundWorkerPreparationDiagnostic[];
     }
@@ -557,6 +590,14 @@ export type OutboundWorkerAction =
  * establish HTTP success or backend acknowledgment. Actions retain local route
  * decisions and actual enqueue settlement, separately from attempt outcomes.
  * A native rethrow does not establish a scheduled continuation or future replay.
+ *
+ * For a send that limits its retries with `maxAttempts`, a failure after
+ * a delivery round was used is contained rather than left to the queue, so
+ * the worker can still report `completed`; its actions show whether the next
+ * round was scheduled or the delivery was abandoned.  A failure that occurs
+ * only after the worker's own processing, such as in its instrumentation, can
+ * be reported as `failed` even though Fedify does not return the message to
+ * the queue for redelivery.
  * @since 2.5.0
  */
 export type OutboundWorkerReport = OutboundSourceMetadata & {

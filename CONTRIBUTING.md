@@ -398,7 +398,9 @@ smaller part of the protocol.
 
 Add JSDoc to public APIs.  Update the documentation when behavior or signatures
 change, and include an example when the API is not self-explanatory.  Check the
-affected examples before submitting the change.
+affected examples before submitting the change.  When the type checker decides
+what an API accepts or infers, add type-level tests as described in
+“Type-level tests.”
 
 #### Naming
 
@@ -536,6 +538,50 @@ creating new test infrastructure.
 See *packages/fixture/README.md* for the fixture APIs and runtime-specific
 notes.
 
+### Type-level tests
+
+Some public APIs depend on the type checker for what they accept, reject, or
+infer: overload resolution, discriminated unions that make options mutually
+exclusive, conditional, mapped, or template literal types, generic inference,
+or optional properties whose meaning changes with `exactOptionalPropertyTypes`,
+such as `?: never`, which accepts an explicit `undefined` only when the setting
+is off, unlike `?: undefined`.  A documented example that uses
+`satisfies` to check a value's type belongs to the same group.  Runtime tests
+cannot see these results, so add type-level tests for them.  A simple type that
+ordinary tests and ordinary use already exercise needs none.
+
+Put the source-level cases in a `*.test.ts` file that the package's
+*tsconfig.check.json* covers, so that `mise run check:types` checks them.
+Write the calls inside a function that the tests never call, and refer to it
+from one test so that the linter does not report it as unused.  Write each
+accepted call as a plain expression; when the inferred type is what the case
+checks, also assign the result to a variable of the expected type.  Put each
+rejected call on a line of its own, after a `// @ts-expect-error` comment that
+gives the reason; the check then fails if the call becomes accepted.  Keep a
+rejected call on one line, because TypeScript may report an unmatched overload
+at a position that depends on the call's layout.
+
+Test the built declarations as well when declaration bundling or the user's
+compiler options can change the result, as they can for overloads, unions
+whose members come from separate chunks, and types that depend on settings
+such as `exactOptionalPropertyTypes`.  Add the calls to the consumers in
+*scripts/test\_declarations\_pack.mjs* and run
+`mise run test:declarations:pack`.  Cover the ES module consumer and, if the
+package supports `require()`, the CommonJS consumer, each with both values of
+any setting that changes the result.  The declaration consumers of
+`mise run check:types` only import each export, so they do not catch these
+cases.  The script covers only the packages it packs; to cover another
+package, add it to the script's pack list, to the dependencies of the consumer
+that `installConsumer()` writes, and to the `prepare-each` line of the task in
+*mise.toml*.
+
+The two layers use different compilers: `mise run check:types` uses the
+TypeScript 7.1 beta, and `mise run test:declarations:pack` uses TypeScript 6.
+The tests of the `maxAttempts` option of `Context.sendActivity()` are an
+example of both layers, in
+*packages/fedify/src/federation/send-attempt-options.test.ts* and in the
+`sendActivity()` call matrix of *scripts/test\_declarations\_pack.mjs*.
+
 ### Testing the initializer
 
 The `test:init` task runs on Node.js and exercises `fedify init` across web
@@ -598,6 +644,10 @@ Deno blocked, inheriting configured database and message-queue URLs:
 ~~~~ bash
 mise run test:tooling:no-deno -- --default-test
 ~~~~
+
+`mise run test:declarations:pack` installs the packed packages into isolated
+TypeScript consumers and checks their declarations, including the type-level
+calls described in “Type-level tests.”
 
 JSR file checks and the typed publishing dry run remain explicit:
 

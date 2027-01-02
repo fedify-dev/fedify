@@ -3054,3 +3054,452 @@ test("receiveActivity keeps the default portable object verifier", async () => {
   strictEqual(calls, 1);
 });
 import { configure, type LogRecord, reset } from "@logtape/logtape";
+
+test("sendActivity validates maxAttempts as Fedify does", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const sender = { identifier: "alice" };
+  const recipient = new Person({
+    id: new URL("https://example.com/users/bob"),
+  });
+  const activity = new Create({
+    id: new URL("https://example.com/activities/max-attempts"),
+    actor: new URL("https://example.com/users/alice"),
+  });
+  const rejected: [Record<string, unknown>, string, string][] = [
+    [{ maxAttempts: "1" }, "TypeError", "maxAttempts must be a number."],
+    [{ maxAttempts: null }, "TypeError", "maxAttempts must be a number."],
+    ...[0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53].map(
+      (maxAttempts): [Record<string, unknown>, string, string] => [
+        { maxAttempts },
+        "RangeError",
+        "maxAttempts must be a positive safe integer.",
+      ],
+    ),
+    [
+      { maxAttempts: 0, immediate: true },
+      "RangeError",
+      "maxAttempts must be a positive safe integer.",
+    ],
+    ...[true, 0, null, "", "yes"].map(
+      (immediate): [Record<string, unknown>, string, string] => [
+        { maxAttempts: 1, immediate },
+        "TypeError",
+        "immediate must be false or omitted when maxAttempts is specified.",
+      ],
+    ),
+  ];
+  for (const [options, name, message] of rejected) {
+    await rejects(
+      context.sendActivity(sender, recipient, activity, options as never),
+      { name, message },
+    );
+  }
+  // Nothing is recorded, and the send order is not taken:
+  strictEqual(context.getSentActivities().length, 0);
+  strictEqual(federation.sentActivities.length, 0);
+
+  await context.sendActivity(sender, recipient, activity, { maxAttempts: 1 });
+  await context.sendActivity(sender, recipient, activity, {
+    immediate: false,
+    maxAttempts: 3,
+  });
+  await context.sendActivity(sender, recipient, activity);
+  await context.sendActivity(sender, recipient, activity, {
+    maxAttempts: undefined,
+  });
+  deepStrictEqual(
+    federation.sentActivities.map((record) => record.sentOrder),
+    [1, 2, 3, 4],
+  );
+  const contextRecords = context.getSentActivities();
+  const federationRecords = federation.sentActivities;
+  for (const records of [contextRecords, federationRecords]) {
+    deepStrictEqual(
+      records.map((record) => record.maxAttempts),
+      [1, 3, undefined, undefined],
+    );
+    // An omitted limit leaves no key, as for dispatchId:
+    strictEqual(Object.hasOwn(records[2], "maxAttempts"), false);
+    strictEqual(Object.hasOwn(records[3], "maxAttempts"), false);
+  }
+  // The mock has no outbox queue to check, so a limited send is recorded
+  // even before the queue is started:
+  strictEqual(federationRecords[0].queued, false);
+  await federation.startQueue(undefined);
+  await context.sendActivity(sender, recipient, activity, { maxAttempts: 2 });
+  strictEqual(federation.sentActivities[4].queued, true);
+  strictEqual(federation.sentActivities[4].maxAttempts, 2);
+});
+
+test("postOutboxActivity rejects maxAttempts in forwardActivity and keeps delivery state", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  const errors: unknown[] = [];
+  const deliveryStates: boolean[] = [];
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      const bob = new Person({ id: new URL("https://example.com/users/bob") });
+      const note = new Create({
+        id: new URL("https://example.com/activities/2"),
+        actor: new URL("https://example.com/users/alice"),
+      });
+      for (const maxAttempts of [1, null]) {
+        try {
+          // Rejected even though skipIfUnsigned would skip the activity:
+          await ctx.forwardActivity({ identifier: ctx.identifier }, bob, {
+            skipIfUnsigned: true,
+            maxAttempts,
+          } as never);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      try {
+        await ctx.sendActivity({ identifier: ctx.identifier }, bob, note, {
+          maxAttempts: 0,
+        });
+      } catch (error) {
+        errors.push(error);
+      }
+      deliveryStates.push(ctx.hasDeliveredActivity());
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  deepStrictEqual(
+    errors.map((error) => [(error as Error).name, (error as Error).message]),
+    [
+      ["TypeError", "maxAttempts is not supported by forwardActivity()."],
+      ["TypeError", "maxAttempts is not supported by forwardActivity()."],
+      ["RangeError", "maxAttempts must be a positive safe integer."],
+    ],
+  );
+  deepStrictEqual(deliveryStates, [false]);
+  strictEqual(mockFederation.sentActivities.length, 0);
+});
+
+test("postOutboxActivity forwardActivity reads maxAttempts once", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  let reads = 0;
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      // Omitted on the first read, as Fedify reads it only once:
+      const options = {
+        get maxAttempts(): number | undefined {
+          return ++reads === 1 ? undefined : 2;
+        },
+      };
+      await ctx.forwardActivity(
+        { identifier: ctx.identifier },
+        new Person({ id: new URL("https://example.com/users/bob") }),
+        options as never,
+      );
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  strictEqual(reads, 1);
+  strictEqual(mockFederation.sentActivities.length, 1);
+  strictEqual(
+    Object.hasOwn(mockFederation.sentActivities[0], "maxAttempts"),
+    false,
+  );
+});
+
+test("postOutboxActivity forwardActivity reads maxAttempts before dispatchId", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  const reads: string[] = [];
+  let rejection: unknown;
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      // Fedify sees the limit before this getter removes it:
+      const options: Record<string, unknown> = { maxAttempts: 1 };
+      Object.defineProperty(options, "dispatchId", {
+        get() {
+          reads.push("dispatchId");
+          delete options.maxAttempts;
+          return undefined;
+        },
+      });
+      const maxAttempts = options.maxAttempts;
+      Object.defineProperty(options, "maxAttempts", {
+        configurable: true,
+        get() {
+          reads.push("maxAttempts");
+          return maxAttempts;
+        },
+      });
+      try {
+        await ctx.forwardActivity(
+          { identifier: ctx.identifier },
+          new Person({ id: new URL("https://example.com/users/bob") }),
+          options as never,
+        );
+      } catch (error) {
+        rejection = error;
+      }
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  deepStrictEqual(reads, ["maxAttempts", "dispatchId"]);
+  ok(rejection instanceof TypeError);
+  strictEqual(mockFederation.sentActivities.length, 0);
+});
+
+test("postOutboxActivity forwardActivity reads an inherited skipIfUnsigned", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  class Options {
+    get skipIfUnsigned(): boolean {
+      return true;
+    }
+  }
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      await ctx.forwardActivity(
+        { identifier: ctx.identifier },
+        new Person({ id: new URL("https://example.com/users/bob") }),
+        new Options(),
+      );
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  // The activity is unsigned, so it is skipped:
+  strictEqual(mockFederation.sentActivities.length, 0);
+});
+
+test("postOutboxActivity forwardActivity reads options in Fedify's order", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  const errors: unknown[] = [];
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      const bob = new Person({ id: new URL("https://example.com/users/bob") });
+      // An unsigned activity is skipped without reading other options:
+      await ctx.forwardActivity({ identifier: ctx.identifier }, bob, {
+        skipIfUnsigned: true,
+        get unrelated(): never {
+          throw new Error("Not an option of forwardActivity().");
+        },
+      } as never);
+      // maxAttempts is rejected before skipIfUnsigned is read:
+      try {
+        await ctx.forwardActivity({ identifier: ctx.identifier }, bob, {
+          maxAttempts: 1,
+          get skipIfUnsigned(): never {
+            throw new Error("skipIfUnsigned was read.");
+          },
+        } as never);
+      } catch (error) {
+        errors.push(error);
+      }
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  deepStrictEqual(
+    errors.map((error) => (error as Error).message),
+    ["maxAttempts is not supported by forwardActivity()."],
+  );
+  strictEqual(mockFederation.sentActivities.length, 0);
+});
+
+test("sendActivity reads immediate before maxAttempts as Fedify does", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const options = {
+    maxAttempts: 1,
+    // Fedify reads this first, so it sees the changed limit:
+    get immediate(): boolean {
+      this.maxAttempts = 0;
+      return false;
+    },
+  };
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      options as never,
+    ),
+    { name: "RangeError" },
+  );
+  strictEqual(federation.sentActivities.length, 0);
+});
+
+test("sendActivity reads every known option before maxAttempts as Fedify does", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const options = {
+    maxAttempts: 1,
+    // Fedify reads this before the limit, so it sees the changed limit:
+    get orderingKey(): string {
+      this.maxAttempts = 0;
+      return "key";
+    },
+  };
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      options as never,
+    ),
+    { name: "RangeError" },
+  );
+  strictEqual(federation.sentActivities.length, 0);
+});
+
+test("sendActivity reports an invalid dispatchId before a failed read", async () => {
+  const federation = createFederation<void>();
+  const context = federation.createContext(
+    new URL("https://example.com"),
+    undefined,
+  );
+  const unreadable = (dispatchId: unknown) => ({
+    dispatchId,
+    get orderingKey(): string {
+      throw new SyntaxError("unreadable");
+    },
+  });
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      unreadable(1) as never,
+    ),
+    { name: "TypeError", message: "dispatchId must be a string." },
+  );
+  await rejects(
+    context.sendActivity(
+      { identifier: "alice" },
+      new Person({ id: new URL("https://example.com/users/bob") }),
+      new Create({ id: new URL("https://example.com/activities/1") }),
+      unreadable(undefined) as never,
+    ),
+    { name: "SyntaxError", message: "unreadable" },
+  );
+  strictEqual(federation.sentActivities.length, 0);
+});
+
+test("postOutboxActivity forwardActivity validates dispatchId first", async () => {
+  const mockFederation = createFederation<{ test: string }>({
+    contextData: { test: "data" },
+  });
+  mockFederation.setActorDispatcher(
+    "/users/{identifier}",
+    (_ctx, identifier) =>
+      new Person({ id: new URL(`https://example.com/users/${identifier}`) }),
+  );
+  const errors: unknown[] = [];
+  mockFederation
+    .setOutboxListeners("/users/{identifier}/outbox")
+    .on(Create, async (ctx: OutboxContext<{ test: string }>) => {
+      try {
+        await ctx.forwardActivity(
+          { identifier: ctx.identifier },
+          new Person({ id: new URL("https://example.com/users/bob") }),
+          {
+            dispatchId: "a".repeat(1025),
+            maxAttempts: 1,
+            skipIfUnsigned: false,
+          } as never,
+        );
+      } catch (error) {
+        errors.push(error);
+      }
+    });
+
+  await mockFederation.postOutboxActivity(
+    "alice",
+    new Create({
+      id: new URL("https://example.com/activities/1"),
+      actor: new URL("https://example.com/users/alice"),
+    }),
+  );
+
+  deepStrictEqual(
+    errors.map((error) => [(error as Error).name, (error as Error).message]),
+    [["RangeError", "dispatchId must not exceed 1,024 UTF-8 bytes."]],
+  );
+});

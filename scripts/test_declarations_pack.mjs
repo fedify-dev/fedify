@@ -64,6 +64,299 @@ jsonld.expand(${JSON.stringify(document)}).then((expanded) => {
 });
 `;
 
+// The overloads of Context.sendActivity() accept the maxAttempts option only
+// in combinations that the type checker sorts out through overload resolution,
+// a discriminated union, and excess property checks.  Declaration bundling and
+// the consumer's compiler options can change that outcome, so these calls are
+// checked against the packed declarations, for both overloads, for both
+// Context and the mock context of @fedify/testing, in ES module and CommonJS
+// consumers, with exactOptionalPropertyTypes both on and off.
+//
+// Each rejected row names accepted rows that differ from it only in their
+// option literals, so a rejection can come only from the combination of
+// options, whatever TypeScript's messages say.  The control check also
+// requires the reason TypeScript gives for each rejection to match the row's
+// pattern, which is tied to the TypeScript version the harness uses.
+const sendActivityRows = [
+  { name: "limit", options: "{ maxAttempts: 1 }" },
+  { name: "deferred limit", options: "{ immediate: false, maxAttempts: 1 }" },
+  {
+    name: "known deferred limit",
+    options: "{ immediate: no, maxAttempts: 1 }",
+  },
+  { name: "omitted limit", options: "{ maxAttempts: undefined }" },
+  { name: "immediate", options: "{ immediate: true }" },
+  { name: "maybe immediate", options: "{ immediate: flag }" },
+  { name: "existing options", options: "{ ...$existing }" },
+  { name: "existing options object", options: "$existing" },
+  { name: "extended options object", options: "$extended" },
+  { name: "reusable options", options: "$reusable" },
+  {
+    name: "immediate limit",
+    options: "{ immediate: true, maxAttempts: 1 }",
+    rejection: {
+      pairs: ["limit", "deferred limit", "immediate"],
+      reason: /'number'.*'undefined'/,
+    },
+  },
+  {
+    name: "maybe immediate limit",
+    options: "{ immediate: flag, maxAttempts: 1 }",
+    rejection: {
+      pairs: ["limit", "maybe immediate"],
+      reason: /'boolean'.*'false'/,
+    },
+  },
+  {
+    name: "existing options with a limit",
+    options: "{ ...$existing, maxAttempts: 1 }",
+    rejection: {
+      pairs: ["limit", "existing options"],
+      reason: /'boolean( \| undefined)?'.*'false( \| undefined)?'/,
+    },
+  },
+];
+const sendActivityRecipients = {
+  recipient: {
+    recipients: "recipient",
+    existing: "existing",
+    extended: "extended",
+    reusable: "reusable",
+  },
+  followers: {
+    recipients: '"followers"',
+    existing: "existingForCollection",
+    extended: "extendedForCollection",
+    reusable: "reusableForCollection",
+  },
+};
+const sendActivityContexts = ["ctx", "testCtx"];
+const sendActivityImports = {
+  mts: `import * as fedify from "@fedify/fedify";
+import * as testing from "@fedify/testing";`,
+  cts: `import fedify = require("@fedify/fedify");
+import testing = require("@fedify/testing");`,
+};
+
+for (const row of sendActivityRows) {
+  for (const pair of row.rejection?.pairs ?? []) {
+    const accepted = sendActivityRows.find((r) => r.name === pair);
+    ok(accepted != null && accepted.rejection == null, `${row.name}: ${pair}`);
+  }
+}
+
+/**
+ * Writes the sendActivity() call matrix for one module kind.
+ * @returns The generated source, and the rejected calls by line number.
+ */
+function sendActivityMatrix(extension) {
+  const lines = [
+    ...sendActivityImports[extension].split("\n"),
+    "// The parameters of the overload for explicit recipients, as Parameters<>",
+    "// would give those of the last overload only:",
+    "type Overloads<T> = T extends {",
+    "  (...args: infer A): unknown;",
+    "  (...args: infer B): unknown;",
+    "}",
+    "  ? A | B",
+    "  : never;",
+    "type SendActivityParameters = Exclude<",
+    '  Overloads<fedify.Context<void>["sendActivity"]>,',
+    '  [unknown, "followers", ...unknown[]]',
+    ">;",
+    "interface Extended extends fedify.SendActivityOptions {",
+    "  readonly label?: string;",
+    "}",
+    "interface ExtendedForCollection",
+    "  extends fedify.SendActivityOptionsForCollection {",
+    "  readonly label?: string;",
+    "}",
+    "// Never called; only type-checked:",
+    "export async function sendActivityCalls(",
+    "  ctx: fedify.Context<void>,",
+    "  recipient: SendActivityParameters[1],",
+    "  activity: SendActivityParameters[2],",
+    "  flag: boolean,",
+    "  no: false,",
+    "  existing: fedify.SendActivityOptions,",
+    "  existingForCollection: fedify.SendActivityOptionsForCollection,",
+    "  extended: Extended,",
+    "  extendedForCollection: ExtendedForCollection,",
+    "): Promise<void> {",
+    "  const testCtx = testing",
+    "    .createFederation<void>()",
+    '    .createContext(new URL("https://example.com/"), undefined);',
+    '  const sender = { identifier: "alice" };',
+    '  const reusable = { maxAttempts: 3, orderingKey: "key" } satisfies',
+    "    fedify.SendActivityOptions & fedify.SendActivityAttemptOptions;",
+    "  const reusableForCollection = { maxAttempts: 3, syncCollection: true } satisfies",
+    "    fedify.SendActivityOptionsForCollection & fedify.SendActivityAttemptOptions;",
+  ];
+  const rejections = new Map();
+  for (const context of sendActivityContexts) {
+    for (const [kind, names] of Object.entries(sendActivityRecipients)) {
+      for (const row of sendActivityRows) {
+        const options = row.options
+          .replace("$existing", names.existing)
+          .replace("$extended", names.extended)
+          .replace("$reusable", names.reusable);
+        if (row.rejection != null) {
+          lines.push(`  // @ts-expect-error ${row.name}`);
+        }
+        // Each call stays on one line, where TypeScript reports a rejection:
+        lines.push(
+          `  await ${context}.sendActivity(sender, ${names.recipients}, activity, ${options});`,
+        );
+        if (row.rejection != null) {
+          rejections.set(lines.length, { context, kind, row });
+        }
+      }
+    }
+  }
+  lines.push("}", "");
+  return { source: lines.join("\n"), rejections };
+}
+
+/** Runs tsc and returns its diagnostics, each with its detail lines. */
+function compile(cwd, tsc, project) {
+  const result = spawnSync(
+    process.execPath,
+    [tsc, "-p", project, "--pretty", "false"],
+    { cwd, env, encoding: "utf8" },
+  );
+  if (result.error) throw result.error;
+  const diagnostics = [];
+  // tsc ends lines with the platform's newline:
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const match = /^(.+)\((\d+),\d+\): error (TS\d+): (.*)$/.exec(line);
+    if (match != null) {
+      diagnostics.push({
+        file: match[1],
+        line: Number(match[2]),
+        code: match[3],
+        message: match[4],
+        details: [],
+      });
+    } else if (/^\s/.test(line) && diagnostics.length > 0) {
+      diagnostics.at(-1).details.push(line.trim());
+    } else if (line.trim() !== "") {
+      diagnostics.push({
+        file: "",
+        line: 0,
+        code: "",
+        message: line,
+        details: [],
+      });
+    }
+  }
+  return { status: result.status, stdout: result.stdout, diagnostics };
+}
+
+/**
+ * Returns the detail lines that explain why the overload for the given kind
+ * of recipients rejected a call.
+ */
+function overloadReason(diagnostic, kind) {
+  const sections = [];
+  for (const detail of diagnostic.details) {
+    const header =
+      /^Overload \d+ of \d+, '(.*)', gave the following error\.$/.exec(detail);
+    if (header != null) {
+      sections.push({ signature: header[1], details: [] });
+    } else if (sections.length > 0) {
+      sections.at(-1).details.push(detail);
+    }
+  }
+  const section = sections.find((s) =>
+    kind === "followers"
+      ? s.signature.includes('recipients: "followers"')
+      : !s.signature.includes('recipients: "followers"'),
+  );
+  ok(section != null, diagnostic.details.join("\n"));
+  return section.details;
+}
+
+/**
+ * Checks the sendActivity() call matrix against the packed declarations.
+ */
+function checkSendActivityMatrix(cwd, tsc) {
+  const matrices = {};
+  for (const extension of ["mts", "cts"]) {
+    const matrix = sendActivityMatrix(extension);
+    matrices[extension] = matrix;
+    writeFileSync(join(cwd, `send-activity.${extension}`), matrix.source);
+    // A copy without the directives, which keeps the line numbers:
+    writeFileSync(
+      join(cwd, `send-activity-control.${extension}`),
+      matrix.source.replace(/\/\/ @ts-expect-error .*$/gm, "//"),
+    );
+  }
+  for (const exactOptionalPropertyTypes of [false, true]) {
+    const suffix = exactOptionalPropertyTypes ? "exact" : "loose";
+    const compilerOptions = {
+      module: "nodenext",
+      strict: true,
+      exactOptionalPropertyTypes,
+      noEmit: true,
+      skipLibCheck: false,
+      lib: ["esnext", "dom"],
+    };
+    const project = `tsconfig.send-activity.${suffix}.json`;
+    writeFileSync(
+      join(cwd, project),
+      JSON.stringify({
+        compilerOptions,
+        files: ["send-activity.mts", "send-activity.cts"],
+      }),
+    );
+    const matrix = compile(cwd, tsc, project);
+    strictEqual(matrix.status, 0, `${project}:\n${matrix.stdout}`);
+
+    const controlProject = `tsconfig.send-activity-control.${suffix}.json`;
+    writeFileSync(
+      join(cwd, controlProject),
+      JSON.stringify({
+        compilerOptions,
+        files: ["send-activity-control.mts", "send-activity-control.cts"],
+      }),
+    );
+    const control = compile(cwd, tsc, controlProject);
+    strictEqual(control.status, 2, `${controlProject}:\n${control.stdout}`);
+    const unmatched = new Set(
+      Object.entries(matrices).flatMap(([extension, { rejections }]) =>
+        [...rejections.keys()].map((line) => `${extension}:${line}`),
+      ),
+    );
+    for (const diagnostic of control.diagnostics) {
+      const extension = /send-activity-control\.(mts|cts)$/.exec(
+        diagnostic.file,
+      )?.[1];
+      const rejection = matrices[extension]?.rejections.get(diagnostic.line);
+      ok(
+        rejection != null,
+        `${controlProject}: unexpected diagnostic:\n${control.stdout}`,
+      );
+      const where = `${controlProject}: ${extension}:${diagnostic.line} ${rejection.context} ${rejection.kind} ${rejection.row.name}`;
+      ok(unmatched.delete(`${extension}:${diagnostic.line}`), where);
+      strictEqual(diagnostic.code, "TS2769", `${where}\n${control.stdout}`);
+      const reason = overloadReason(diagnostic, rejection.kind);
+      ok(
+        reason.some((line) => rejection.row.rejection.reason.test(line)),
+        `${where}: unexpected reason:\n${reason.join("\n")}`,
+      );
+      ok(
+        !reason.some((line) =>
+          /Argument of type .* is not assignable to parameter of type '(Recipient|"followers")/.test(
+            line,
+          ),
+        ),
+        `${where}: rejected for its recipients:\n${reason.join("\n")}`,
+      );
+    }
+    deepStrictEqual([...unmatched], [], `${controlProject}: not rejected`);
+  }
+}
+
 function installConsumer(cwd, tarballs, typescript, withTypes) {
   mkdirSync(cwd);
   writeFileSync(
@@ -72,6 +365,7 @@ function installConsumer(cwd, tarballs, typescript, withTypes) {
       private: true,
       dependencies: {
         "@fedify/fedify": tarballs["@fedify/fedify"],
+        "@fedify/testing": tarballs["@fedify/testing"],
         "@fedify/vocab-runtime": tarballs["@fedify/vocab-runtime"],
       },
       devDependencies: {
@@ -175,6 +469,7 @@ try {
   const tarballs = {};
   for (const name of [
     "fedify",
+    "testing",
     "uri-template",
     "vocab-runtime",
     "vocab",
@@ -217,6 +512,9 @@ const jsonld = require("@fedify/vocab-runtime/jsonld");\n` + runtimeChecks,
       );
       run(process.execPath, ["smoke.mjs"], cwd);
       run(process.execPath, ["smoke.cjs"], cwd);
+      // Before the next check, which edits the installed declarations:
+      checkSendActivityMatrix(cwd, tsc);
+      console.log("Packed sendActivity() overloads passed");
       checkSuppressedDiagnostics(cwd, tsc);
     }
     console.log(

@@ -741,7 +741,7 @@ export interface Context<TContextData> {
       | { username: string },
     recipients: Recipient | Recipient[],
     activity: Activity,
-    options?: SendActivityOptions,
+    options?: SendActivityOptions & SendActivityAttemptOptions,
   ): Promise<void>;
 
   /**
@@ -757,7 +757,7 @@ export interface Context<TContextData> {
     sender: { identifier: string } | { username: string },
     recipients: "followers",
     activity: Activity,
-    options?: SendActivityOptionsForCollection,
+    options?: SendActivityOptionsForCollection & SendActivityAttemptOptions,
   ): Promise<void>;
 
   /**
@@ -1937,6 +1937,15 @@ export interface SendActivityOptions {
    *
    * When omitted, no ordering is guaranteed (maximum parallelism).
    *
+   * A delivery that Fedify retries or holds itself is enqueued again, so it
+   * takes a new position in the queue: a later activity with the same key can
+   * be delivered before it.  This applies to every retry on message queues
+   * without native retries, and, on every message queue, to retries after
+   * a `Retry-After` header on a 429 or 503 response, deliveries held for an
+   * open circuit, retries of a delivery to a portable actor that leave out
+   * a gateway that failed permanently, and retries of sends limited by
+   * {@link SendActivityAttemptOptions.maxAttempts}.
+   *
    * @since 2.0.0
    */
   readonly orderingKey?: string;
@@ -1955,6 +1964,61 @@ export interface SendActivityOptionsForCollection extends SendActivityOptions {
    */
   syncCollection?: boolean;
 }
+
+/**
+ * Options that limit how many queued delivery rounds Fedify spends on each
+ * destination of a send.  Combine them with {@link SendActivityOptions} or
+ * {@link SendActivityOptionsForCollection}:
+ *
+ * ``` typescript
+ * const options = {
+ *   maxAttempts: 3,
+ *   orderingKey: noteId.href,
+ * } satisfies SendActivityOptions & SendActivityAttemptOptions;
+ * ```
+ *
+ * `maxAttempts` works only with queued delivery: `immediate` must be omitted
+ * or `false`.
+ * @since 2.5.0
+ */
+export type SendActivityAttemptOptions =
+  | {
+      readonly immediate?: boolean;
+      readonly maxAttempts?: undefined;
+    }
+  | {
+      readonly immediate?: false;
+      /**
+       * The maximum number of queued delivery rounds for each destination,
+       * including the first one.  With `1`, Fedify does not schedule another
+       * round after a retryable failure.
+       *
+       * A round counts once Fedify starts sending to the destination, or fails
+       * while preparing the request.  Waiting for an open circuit before
+       * sending does not count, nor does a failure to import the sender's keys,
+       * which is left to the queue as for a send without a limit.  One round can try several gateways of an FEP-ef61
+       * portable inbox, and can make several HTTP requests while negotiating
+       * the signature format.
+       *
+       * This can only lower the limit of the federation's
+       * `outboxRetryPolicy`, never raise it.  Unlike the `maxAttempts` option
+       * of `createExponentialBackoffPolicy()`, which counts retries, this also
+       * counts the first round.
+       *
+       * On message queues with native retries, Fedify retries limited
+       * deliveries itself, using the retry policy instead of the queue's own
+       * retry schedule.  Fedify does not stop a queue from delivering the same
+       * job again after a crash or a handler timeout.
+       *
+       * Once a destination accepts the activity, Fedify does not retry it
+       * because of a local failure afterwards, such as a failure to cache the
+       * signature format; it logs the failure instead of passing it to
+       * `onOutboxError`.
+       *
+       * Must be a positive safe integer.  Requires an outbox queue.
+       */
+      readonly maxAttempts: number;
+    };
 
 /**
  * Options for {@link InboxContext.forwardActivity} method.

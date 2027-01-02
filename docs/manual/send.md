@@ -408,6 +408,10 @@ However, if your message queue backend provides native retry mechanisms
 (indicated by `MessageQueue.nativeRetrial` being `true`), Fedify will skip
 its own retry logic and rely on the backend to handle retries.  This avoids
 duplicate retry mechanisms and leverages the backend's optimized retry features.
+Fedify still handles some failures itself on such backends, such as permanent
+failures, `429 Too Many Requests` and `503 Service Unavailable` responses with
+a [`Retry-After`] header, and sends that
+[limit their retries](#limiting-automatic-retries-for-a-send).
 
 If the `queue` is not set, the `~Context.sendActivity()` method immediately
 sends the activity to the recipient's inbox.  If the delivery fails, it throws
@@ -417,6 +421,186 @@ an error and does not retry the delivery.
 [`@fedify/redis`]: https://github.com/fedify-dev/fedify/tree/main/packages/redis
 [`MysqlMessageQueue`]: https://jsr.io/@fedify/mysql/doc/mq/~/MysqlMessageQueue
 [`@fedify/mysql`]: https://github.com/fedify-dev/fedify/tree/main/packages/mysql
+[`Retry-After`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Retry-After
+
+### Limiting automatic retries for a send
+
+*This API is available since Fedify 2.5.0.*
+
+The [`outboxRetryPolicy`](./federation.md#outboxretrypolicy) decides how often
+Fedify retries a failed queued delivery.  To give one `~Context.sendActivity()`
+call a lower limit, for example to try a delivery only once from a federation
+debugging tool, pass the `SendActivityAttemptOptions.maxAttempts` option:
+
+~~~~ typescript twoslash
+import type { Context } from "@fedify/fedify";
+import type { Create, Recipient } from "@fedify/vocab";
+declare const ctx: Context<void>;
+declare const recipient: Recipient;
+declare const activity: Create;
+// ---cut-before---
+await ctx.sendActivity({ identifier: "alice" }, recipient, activity, {
+  maxAttempts: 1,
+});
+~~~~
+
+The option is a positive safe integer.  It requires an outbox
+[`queue`](./federation.md#queue), and it cannot be combined with
+`immediate: true`; `~Context.sendActivity()` rejects such a call with
+a `TypeError` or a `RangeError` before it sends anything.  To keep a set of
+options in a variable, check it against both option types with `satisfies`,
+so that TypeScript still rejects `immediate: true` next to `maxAttempts`:
+
+~~~~ typescript twoslash
+import type {
+  Context,
+  SendActivityAttemptOptions,
+  SendActivityOptions,
+  SendActivityOptionsForCollection,
+} from "@fedify/fedify";
+import type { Create, Recipient } from "@fedify/vocab";
+declare const ctx: Context<void>;
+declare const recipient: Recipient;
+declare const activity: Create;
+// ---cut-before---
+const once = {
+  maxAttempts: 1,
+  orderingKey: "notes/1",
+} satisfies SendActivityOptions & SendActivityAttemptOptions;
+await ctx.sendActivity({ identifier: "alice" }, recipient, activity, once);
+
+const fewTimes = {
+  maxAttempts: 3,
+  syncCollection: true,
+} satisfies SendActivityOptionsForCollection & SendActivityAttemptOptions;
+await ctx.sendActivity({ identifier: "alice" }, "followers", activity, fewTimes);
+~~~~
+
+`InboxContext.forwardActivity()` and `OutboxContext.forwardActivity()` do not
+accept the option.
+
+#### What a limit counts
+
+`maxAttempts` counts delivery rounds for each
+destination inbox, including the first one.  A round is one run of the outbox
+worker for that inbox.  It can try several senders, such as the gateways of
+a [portable actor](#delivering-to-portable-actors), and each try can take
+several HTTP requests, for example to negotiate a signature.  A round counts
+once Fedify starts sending in it or fails to prepare the request, so
+`maxAttempts: 1` can end without any HTTP request.  Holding a delivery for an
+[open circuit](./circuit-breaker.md) before sending counts no round, and
+neither does a failure to import the sender's keys: it is left to the queue,
+as for a send without a limit.
+
+The limit only lowers the `outboxRetryPolicy`; it never adds retries that the
+policy would not make.  Note that the `maxAttempts` option of
+`createExponentialBackoffPolicy()` counts retries: with its default of 10,
+a delivery gives up after the tenth retry fails.  Holds for open circuits do
+not count toward it, even when the delivery is tried during the hold and fails
+again, so the policy alone does not limit how many rounds a delivery that
+keeps meeting an open circuit uses.  A send's limit does.
+For a limited send, a round that fails counts whether Fedify follows it with
+a retry or with a hold.  The limit is stored in the queued messages, so it
+survives worker restarts and carries over to the deliveries of a fan-out.
+
+#### Message queues with native retries
+
+Every built-in message queue enforces the limit.  On queues whose
+`~MessageQueue.nativeRetrial` is `true`, such as `WorkersMessageQueue`,
+`NetlifyMessageQueue`, and `AmqpMessageQueue` with `nativeRetrial` enabled,
+the backend normally redelivers a failed message itself and does not know
+about the limit.  For a limited send, Fedify therefore schedules the retries
+itself after the first round.  This changes three things for such a send:
+
+ -  A retry waits as long as the `outboxRetryPolicy` or a `Retry-After`
+    header says, or, for a portable actor, until the first of its remaining
+    gateways can be tried again, which can be sooner if one of them is held
+    for an open circuit.  It is enqueued as a new message, so it takes a new
+    position in the queue, even among activities with the same
+    `~SendActivityOptions.orderingKey`.
+ -  The number of retries follows the limit and the `outboxRetryPolicy`, not
+    the backend's settings, and a delivery that gives up does not go to the
+    backend's dead-letter queue.
+ -  If the backend rejects a retry, for example because its delay is longer
+    than the backend allows, the worker reports the enqueue failure and
+    schedules nothing more for that delivery in that run.
+
+#### What a limit does not cover
+
+The limit counts the rounds that Fedify itself records.  A queue can still
+deliver the same message again when a worker crashes, the backend times out
+the handler, or an acknowledgment is lost, and a fan-out that fails part of
+the way through can run again.  A failure before a round starts, such as
+a failure to load the sender's keys, also follows the usual behavior of the
+queue.  If a backend reports that it rejected a held delivery but in fact
+accepted it, the held message and the delivery that follows the rejection can
+each start a separate chain of rounds with the same remaining limit.  That
+second delivery can be one that Fedify schedules or the queue's redelivery of
+the original message.
+
+#### Failures after a round
+
+Once a round has counted, Fedify handles later failures itself instead of
+returning the message to the queue for redelivery, since a redelivery would
+add a round the limit does not allow:
+
+ -  If the worker fails before it can schedule the next round, for example
+    because the retry policy throws, it gives up on that delivery.
+ -  If the inbox accepted the activity but a local step after it failed, such
+    as saving the negotiated signature method, Fedify logs the failure and
+    neither retries nor calls `onOutboxError`.  A send without a limit still
+    reports such a failure through `onOutboxError` and follows its usual retry
+    behavior.
+ -  A failure after the worker finished its work, such as one in telemetry,
+    is logged, and the worker's report can show it as failed.
+
+#### Observing a limited send
+
+`onOutboxError` is called for each failed delivery try whose activity Fedify
+can read, once per gateway for a portable inbox; a local failure after the
+inbox accepted the activity does not call it, as described above.  To see when
+and why a delivery gives up, use the `onWorker` callback of
+[outbound observers](#worker-execution-and-actions) and check its `abandoned`
+actions:
+
+~~~~ typescript twoslash
+import type { Federation } from "@fedify/fedify";
+declare const federation: Federation<void>;
+// ---cut-before---
+federation.setOutboundObservers({
+  onWorker(_ctx, report) {
+    for (const action of report.actions) {
+      if (action.type === "abandoned") {
+        if (action.reason === "attempt-limit-reached") {
+          console.warn("Gave up after the last allowed round:", action.inboxUrls);
+        } else if (action.reason === "continuation-failed") {
+          console.error("Could not schedule the next round:", action.error);
+        }
+      } else if (action.type === "action-failed" && action.action !== "drop") {
+        console.error("The next round may not have been scheduled:", action.error);
+      }
+    }
+  },
+});
+~~~~
+
+The `"attempt-limit-reached"` reason means the delivery used every round that
+its send allowed, and `"continuation-failed"` means the worker could not
+schedule the next round; only the latter carries an `error`.
+`"invalid-attempt-limit"` means the queued message carried a limit that is
+not valid, so nothing was sent.  If the queue rejects the next round instead,
+the report has no `abandoned` action for the affected routes but an
+`action-failed` one, whose
+`acceptance` is `"unknown"`: the queue may or may not run that round, and
+the worker schedules nothing more for the delivery in that run.
+
+> [!CAUTION]
+> Before using `maxAttempts`, upgrade every
+> fan-out and outbox worker to Fedify 2.5.0 or later.  Older outbox workers
+> ignore the limit, and older fan-out workers drop it from the deliveries
+> they enqueue.  Every fan-out worker also needs an outbox queue: one without it
+> gives up on a limited send with the `"queue-unavailable"` reason, so no
+> recipient receives the activity.
 
 
 Observing outgoing activities
@@ -1051,8 +1235,17 @@ await ctx.sendActivity(
 ~~~~
 
 Activities with the same `~SendActivityOptions.orderingKey` are guaranteed to be
-delivered in the order they were enqueued, per recipient server.  Activities
-with different `~SendActivityOptions.orderingKey` values (or no
+delivered in the order they were enqueued, per recipient server.  A delivery
+that Fedify retries or holds itself is enqueued again and takes a new position
+in the queue, so it can arrive after a later activity with the same key.  This
+applies to every retry on queues without native retries, and, on every queue,
+to retries after a `Retry-After` header on a `429 Too Many Requests` or
+`503 Service Unavailable` response, deliveries held for an
+[open circuit](./circuit-breaker.md), retries of a delivery to
+a [portable actor](#delivering-to-portable-actors) that leave out a gateway
+that failed permanently, and retries of
+[sends that limit their retries](#limiting-automatic-retries-for-a-send).
+Activities with different `~SendActivityOptions.orderingKey` values (or no
 `~SendActivityOptions.orderingKey`) can be delivered in parallel for maximum
 throughput.
 

@@ -160,7 +160,7 @@ order:
 
 1.  The task's own `retryPolicy` passed to `~TaskRegistry.defineTask()`.
 2.  The federation-wide `~FederationOptions.taskRetryPolicy`.
-3.  The default: exponential backoff with a maximum of 10 attempts.
+3.  The default: exponential backoff with a maximum of 10 retries.
 
 When the queue backend reports `~MessageQueue.nativeRetrial`, Fedify rethrows
 the error instead and lets the backend drive retries.
