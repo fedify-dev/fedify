@@ -111,6 +111,7 @@ export function describeNodeInfoFailure(
 async function fetchFaviconResource(
   url: URL | string,
   userAgent?: string,
+  signal?: AbortSignal,
 ): Promise<{ response: Response; url: URL }> {
   let current = typeof url === "string" ? new URL(url) : url;
   for (let redirects = 0; ; redirects++) {
@@ -120,6 +121,7 @@ async function fetchFaviconResource(
         "User-Agent": userAgent == null ? getUserAgent() : userAgent,
       },
       redirect: "manual",
+      signal,
     });
     if (
       response.status !== 301 &&
@@ -349,8 +351,12 @@ export const nodeInfoCommand = Command(
   nodeInfoMetadata,
 );
 
-async function renderFavicon(url: URL, userAgent?: string): Promise<string[]> {
-  const { response } = await fetchFaviconResource(url, userAgent);
+async function renderFavicon(
+  url: URL,
+  userAgent?: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const { response } = await fetchFaviconResource(url, userAgent, signal);
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(
@@ -461,19 +467,36 @@ export async function runNodeInfo(command: InferValue<typeof nodeInfoCommand>) {
   if (!command.noFavicon) {
     spinner.text = "Fetching the favicon...";
     try {
-      const faviconUrl = await getFaviconUrl(url, command.userAgent);
-      const fallbackUrl = new URL("/favicon.ico", url);
-      try {
-        layout = await renderFavicon(faviconUrl, command.userAgent);
-      } catch (error) {
-        if (faviconUrl.href === fallbackUrl.href) throw error;
-        logger.debug(
-          "Failed to fetch or render {url}; retrying {fallbackUrl}: {error}",
-          { url: faviconUrl.href, fallbackUrl: fallbackUrl.href, error },
-        );
-        layout = await renderFavicon(fallbackUrl, command.userAgent);
+      // The favicon is decoration: a page that stalls on it must not keep the
+      // whole command from printing the NodeInfo document.
+      const { value: faviconLayout, timeoutSeconds } =
+        await withNodeInfoTimeout(command.timeout, async (signal) => {
+          const faviconUrl = await getFaviconUrl(
+            url,
+            command.userAgent,
+            signal,
+          );
+          const fallbackUrl = new URL("/favicon.ico", url);
+          try {
+            return await renderFavicon(faviconUrl, command.userAgent, signal);
+          } catch (error) {
+            if (faviconUrl.href === fallbackUrl.href) throw error;
+            logger.debug(
+              "Failed to fetch or render {url}; retrying {fallbackUrl}: {error}",
+              { url: faviconUrl.href, fallbackUrl: fallbackUrl.href, error },
+            );
+            return await renderFavicon(fallbackUrl, command.userAgent, signal);
+          }
+        });
+      if (faviconLayout == null) {
+        logger.debug("Favicon request timed out after {seconds} seconds.", {
+          seconds: timeoutSeconds,
+        });
+        layout = [""];
+      } else {
+        layout = faviconLayout;
+        defaultWidth = 41;
       }
-      defaultWidth = 41;
     } catch (error) {
       logger.error("Failed to fetch or render the favicon: {error}", { error });
       layout = [""];
@@ -583,10 +606,12 @@ const LINK_ATTRS_REGEXP = /(?:\s+([-a-z]+)=("[^"]*"|'[^']*'|[^\s]+))/gi;
 export async function getFaviconUrl(
   url: string | URL,
   userAgent?: string,
+  signal?: AbortSignal,
 ): Promise<URL> {
   const { response, url: finalUrl } = await fetchFaviconResource(
     url,
     userAgent,
+    signal,
   );
   const text = await response.text();
   let svgCandidate: URL | undefined;
