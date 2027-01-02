@@ -30,8 +30,8 @@ Sponsors
 Supporters
 ----------
 
-- [tkgka](https://app.xenon.social/)
 - [Blaine](https://opencollective.com/blaine)
+- [tkgka](https://app.xenon.social/)
 - [Erick González Aguilar](https://opencollective.com/erick-gonzalez-aguilar)
 - [Daniel Supernault](https://pixelfed.org/)
 - [Evan Prodromou](https://opencollective.com/evan-prodromou)
