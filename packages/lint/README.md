@@ -143,9 +143,9 @@ gateway-compatible IDs.
     callback does not derive its return value from `getObjectUri`
  -  **`media-uploader-authorization-required`**: Warns when `setMediaUploader`
     is registered without an `authorize` hook
- -  **`outbox-listener-delivery-not-awaited`**: Warns when an outbox listener
-    calls `sendActivity` or `forwardActivity` and does not wait for the result
-    (ESLint and Oxlint only)
+ -  **`outbox-listener-delivery-not-awaited`**: Warns when an outbox or inbox
+    listener, or a task handler, calls `sendActivity` or `forwardActivity` and
+    does not wait for the result (ESLint and Oxlint only)
  -  **`raw-property-iri-invalid`**: Warns when a property IRI passed to
     `getRawPropertyValues()`, `getRawPropertyValue()`, or `withRawProperty()`,
     or a static record or tuple key passed to `withRawProperties()`, is not a

@@ -1,7 +1,6 @@
 import {
   hasIdentifierProperty,
   hasMemberExpressionCallee,
-  hasMethodName,
   isFunction,
   isNode,
 } from "./pred.ts";
@@ -13,6 +12,7 @@ import type {
   Expression,
   Identifier,
   Node,
+  ObjectExpression,
   VariableDeclarator,
 } from "./types.ts";
 
@@ -21,7 +21,25 @@ export const DELIVERY_METHOD_NAMES = new Set([
   "forwardActivity",
 ]);
 
-const isChainedFromOutboxListeners = (
+/** Methods that start a listener registration chain. */
+const LISTENER_SETTER_METHODS = new Set([
+  "setInboxListeners",
+  "setOutboxListeners",
+]);
+
+/**
+ * Methods a listener registration chain can pass through. `withIdempotency()`
+ * takes a strategy rather than a callback, but a chain can reach a listener
+ * through it.
+ */
+const LISTENER_CHAIN_METHODS = new Set([
+  "authorize",
+  "on",
+  "onError",
+  "withIdempotency",
+]);
+
+const isChainedFromListenerSetters = (
   expr: Expression,
   federationTracker: ReturnType<typeof trackFederationVariables>,
 ): boolean => {
@@ -30,15 +48,11 @@ const isChainedFromOutboxListeners = (
     return false;
   }
   const methodName = expr.callee.property.name;
-  if (methodName === "setOutboxListeners") {
+  if (LISTENER_SETTER_METHODS.has(methodName)) {
     return federationTracker.isFederationObject(expr.callee.object);
   }
-  if (
-    methodName === "authorize" ||
-    methodName === "onError" ||
-    methodName === "on"
-  ) {
-    return isChainedFromOutboxListeners(expr.callee.object, federationTracker);
+  if (LISTENER_CHAIN_METHODS.has(methodName)) {
+    return isChainedFromListenerSetters(expr.callee.object, federationTracker);
   }
   return false;
 };
@@ -49,6 +63,26 @@ const getMemberPropertyName = (expr: Expression): string | null => {
   if (property.type === "Identifier") return property.name;
   if (property.type === "Literal" && typeof property.value === "string") {
     return property.value;
+  }
+  return null;
+};
+
+/** The value of a plain `name: value` property of an object literal. */
+const getObjectPropertyValue = (
+  expr: ObjectExpression,
+  name: string,
+): Expression | null => {
+  for (const prop of expr.properties) {
+    if (!isNode(prop) || prop.type !== "Property" || prop.computed) continue;
+    const key = prop.key;
+    const keyName =
+      key.type === "Identifier"
+        ? key.name
+        : key.type === "Literal" && typeof key.value === "string"
+          ? key.value
+          : null;
+    if (keyName !== name || !isNode(prop.value)) continue;
+    return prop.value as Expression;
   }
   return null;
 };
@@ -65,8 +99,8 @@ export function unwrapContextParam(node: Node | undefined): Node | null {
  * Resolves an expression to the function it refers to: a direct function
  * literal, a local variable bound to one, or a property of a local object
  * literal bound to one (e.g. `handlers.deliver` where
- * `const handlers = { deliver() {} }`). Used to resolve a listener argument
- * (`.on(Activity, handler)`).
+ * `const handlers = { deliver() {} }`). Used to resolve a registered callback
+ * (`.on(Activity, handler)`, `defineTask(name, { handler })`).
  */
 const resolveFunctionBinding = (
   expr: Expression,
@@ -126,7 +160,7 @@ const resolveFunctionBinding = (
   return null;
 };
 
-type OutboxListenerVisitor = {
+type DeliveryCallbackVisitor = {
   VariableDeclarator(node: VariableDeclarator): void;
   FunctionDeclaration(
     node: Node & { type: "FunctionDeclaration"; id: Identifier | null },
@@ -136,42 +170,51 @@ type OutboxListenerVisitor = {
 };
 
 /**
- * Builds the visitor an outbox-listener rule registers: it follows
- * `federation.setOutboxListeners(...).on(Type, listener)` chains through the
- * file and, once the whole file has been seen, hands each listener, resolved
- * to its function, to `onListener`. The listener may be an inline function or
- * a name bound to one elsewhere in the file.
+ * Builds the visitor a delivery rule registers: it follows
+ * `setOutboxListeners()` and `setInboxListeners()` chains through their
+ * `on()` registrations and `onError()` handlers, and `defineTask()` handlers,
+ * through the file and, once the whole file has been seen, hands each
+ * callback, resolved to its function, to `onCallback`. The callback may be an
+ * inline function or a name bound to one elsewhere in the file.
  */
-export function createOutboxListenerVisitor(
-  onListener: (listener: FunctionLikeNode) => void,
-): OutboxListenerVisitor {
+export function createDeliveryCallbackVisitor(
+  onCallback: (callback: FunctionLikeNode) => void,
+): DeliveryCallbackVisitor {
   const federationTracker = trackFederationVariables();
   const bindings = new Map<string, unknown>();
   const pendingCalls: CallExpression[] = [];
 
+  const resolveCallback = (expr: Expression): FunctionLikeNode | null =>
+    isFunction(expr) ? expr : resolveFunctionBinding(expr, bindings);
+
   const inspectCall = (node: CallExpression): void => {
-    if (
-      !hasMemberExpressionCallee(node) ||
-      !hasIdentifierProperty(node) ||
-      !hasMethodName("on")(node) ||
-      node.arguments.length < 2
-    ) {
+    if (!hasMemberExpressionCallee(node) || !hasIdentifierProperty(node)) {
       return;
     }
-    if (!isChainedFromOutboxListeners(node.callee.object, federationTracker)) {
+    const methodName = node.callee.property.name;
+
+    if (methodName === "defineTask") {
+      if (!federationTracker.isFederationObject(node.callee.object)) return;
+      if (node.arguments.length < 2) return;
+      const options = node.arguments[1] as unknown;
+      if (!isNode(options) || options.type !== "ObjectExpression") return;
+      const handler = getObjectPropertyValue(options, "handler");
+      if (handler == null) return;
+      const resolvedHandler = resolveCallback(handler);
+      if (resolvedHandler != null) onCallback(resolvedHandler);
       return;
     }
 
-    const listener = node.arguments[1] as unknown;
-    const resolvedListener =
-      isNode(listener) && isFunction(listener as Expression)
-        ? (listener as FunctionLikeNode)
-        : isNode(listener)
-          ? resolveFunctionBinding(listener as Expression, bindings)
-          : null;
-    if (resolvedListener == null) return;
-
-    onListener(resolvedListener);
+    if (methodName !== "on" && methodName !== "onError") return;
+    if (!isChainedFromListenerSetters(node.callee.object, federationTracker)) {
+      return;
+    }
+    const index = methodName === "on" ? 1 : 0;
+    if (node.arguments.length <= index) return;
+    const callback = node.arguments[index] as unknown;
+    if (!isNode(callback)) return;
+    const resolvedCallback = resolveCallback(callback as Expression);
+    if (resolvedCallback != null) onCallback(resolvedCallback);
   };
 
   return {
