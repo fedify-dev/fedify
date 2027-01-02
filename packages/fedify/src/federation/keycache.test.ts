@@ -1,6 +1,10 @@
 import { mockDocumentLoader, test } from "@fedify/fixture";
 import { CryptographicKey, Multikey } from "@fedify/vocab";
-import { FetchError } from "@fedify/vocab-runtime";
+import {
+  FetchError,
+  NonPublicAccessError,
+  UrlError,
+} from "@fedify/vocab-runtime";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import { assert } from "@std/assert/assert";
 import { assertEquals } from "@std/assert/assert-equals";
@@ -138,6 +142,119 @@ test("KvKeyCache keeps unknown error types generic", async () => {
   assertEquals(result.error.constructor, Error);
   assertEquals(result.error.name, "FetchError");
   assertEquals(result.error.message, "Custom failure");
+});
+
+test("KvKeyCache stores NonPublicAccessError as an extended UrlError", async () => {
+  class CustomAccessError extends NonPublicAccessError {
+    override name = "CustomAccessError";
+  }
+  const kv = new MemoryKvStore();
+  const keyId = new URL("https://example.com/key");
+  const options = {
+    hostname: "social.example",
+    address: "192.168.1.20",
+    source: "dns",
+    cause: new TypeError("Underlying failure"),
+  } as const;
+  for (const error of [
+    new NonPublicAccessError("Rejected address", options),
+    new CustomAccessError("Rejected address", options),
+  ]) {
+    await new KvKeyCache(kv, ["pk"]).setFetchError(keyId, { error });
+    // Older versions read the first four fields and ignore the others:
+    assertEquals(await kv.get(["pk", "__fetchError", keyId.href]), {
+      errorName: error.name,
+      errorMessage: "Rejected address",
+      errorType: "UrlError",
+      errorReason: "disallowed",
+      errorHostname: "social.example",
+      errorAddress: "192.168.1.20",
+      errorSource: "dns",
+      errorCause: {
+        name: "TypeError",
+        message: "Underlying failure",
+        isDomException: false,
+      },
+    });
+
+    const result = await new KvKeyCache(kv, ["pk"]).getFetchError(keyId);
+    assert(result != null && "error" in result);
+    assertInstanceOf(result.error, NonPublicAccessError);
+    assertEquals(result.error.name, error.name);
+    assertEquals(result.error.message, "Rejected address");
+    assertEquals(result.error.reason, "disallowed");
+    assertEquals(result.error.hostname, "social.example");
+    assertEquals(result.error.address, "192.168.1.20");
+    assertEquals(result.error.source, "dns");
+    assertInstanceOf(result.error.cause, Error);
+    assertEquals(result.error.cause.name, "TypeError");
+    assertEquals(result.error.cause.message, "Underlying failure");
+  }
+});
+
+test("KvKeyCache reads incomplete UrlError entries", async (t) => {
+  const complete = {
+    errorName: "NonPublicAccessError",
+    errorMessage: "Rejected address",
+    errorType: "UrlError",
+    errorReason: "disallowed",
+    errorHostname: "social.example",
+    errorAddress: "192.168.1.20",
+    errorSource: "dns",
+  };
+  const without = (field: keyof typeof complete) =>
+    Object.fromEntries(
+      Object.entries(complete).filter(([name]) => name !== field),
+    );
+  const cases: readonly (readonly [
+    string,
+    Record<string, unknown>,
+    (
+      | ErrorConstructor
+      | typeof UrlError
+      | typeof NonPublicAccessError
+      | undefined
+    ),
+  ])[] = [
+    ["complete", complete, NonPublicAccessError],
+    [
+      "from an IP literal",
+      { ...complete, errorSource: "ip-literal" },
+      NonPublicAccessError,
+    ],
+    ["no name", without("errorName"), undefined],
+    ["no message", without("errorMessage"), undefined],
+    ["no type", without("errorType"), Error],
+    ["no reason", without("errorReason"), Error],
+    ["unknown reason", { ...complete, errorReason: "unknown" }, Error],
+    ["DNS failure", { ...complete, errorReason: "dns" }, UrlError],
+    ["no hostname", without("errorHostname"), UrlError],
+    ["empty hostname", { ...complete, errorHostname: "" }, UrlError],
+    ["no address", without("errorAddress"), UrlError],
+    ["empty address", { ...complete, errorAddress: "" }, UrlError],
+    ["invalid address", { ...complete, errorAddress: 1 }, UrlError],
+    ["no source", without("errorSource"), UrlError],
+    ["unknown source", { ...complete, errorSource: "unknown" }, UrlError],
+  ];
+  for (const [name, entry, expected] of cases) {
+    await t.step(name, async () => {
+      const kv = new MemoryKvStore();
+      const keyId = new URL("https://example.com/key");
+      await kv.set(["pk", "__fetchError", keyId.href], entry);
+      const result = await new KvKeyCache(kv, ["pk"]).getFetchError(keyId);
+      if (expected == null) {
+        assertEquals(result, undefined);
+        return;
+      }
+      assert(result != null && "error" in result);
+      assertEquals(result.error.constructor, expected);
+      assertEquals(result.error.name, "NonPublicAccessError");
+      assertEquals(result.error.message, "Rejected address");
+      if (result.error instanceof UrlError) {
+        assertEquals(result.error.reason, entry.errorReason);
+      }
+    });
+  }
 });
 
 test("KvKeyCache unavailable entries expire", async () => {

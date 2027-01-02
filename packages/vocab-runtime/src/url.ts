@@ -44,6 +44,90 @@ export class UrlError extends Error {
   }
 }
 
+/**
+ * Options for creating a {@link NonPublicAccessError}.
+ * @since 2.5.0
+ */
+export interface NonPublicAccessErrorOptions {
+  /**
+   * The hostname whose address was rejected.
+   */
+  readonly hostname: string;
+
+  /**
+   * The IP address that was rejected.
+   */
+  readonly address: string;
+
+  /**
+   * Where the IP address came from.
+   */
+  readonly source: "dns" | "ip-literal";
+
+  /**
+   * The underlying cause of the error, if any.
+   */
+  readonly cause?: unknown;
+}
+
+/**
+ * An error thrown when a URL is rejected because its host is, or resolves to,
+ * an IP address that is not public.
+ *
+ * Its {@link UrlError.reason | reason} is always `"disallowed"`.  URLs that
+ * are disallowed for another reason, such as an unsupported protocol or
+ * the hostname `localhost`, are rejected with a plain {@link UrlError}, and so
+ * are addresses that are refused by the additional check right before
+ * connecting to them.
+ *
+ * The properties can reveal the layout of an internal network.  Use them for
+ * diagnostics, but do not include them in responses to remote servers.
+ * @since 2.5.0
+ */
+export class NonPublicAccessError extends UrlError {
+  // This only narrows the type.  Without `declare`, the field would be
+  // redefined and lose the value that the superclass assigned:
+  declare readonly reason: "disallowed";
+
+  /**
+   * The hostname whose address was rejected.  Errors thrown by Fedify have
+   * the hostname as normalized by `URL`, and IPv6 addresses have no brackets.
+   * It is not necessarily the host of the URL that was requested first, since
+   * redirects and alternate documents are checked too.
+   */
+  readonly hostname: string;
+
+  /**
+   * The IP address that was rejected.  If the hostname resolves to several
+   * addresses, this is the first non-public one in the order returned by
+   * the resolver.  If {@link source} is `"ip-literal"`, it equals
+   * {@link hostname}.
+   *
+   * An IPv6 address from the resolver can have a zone identifier, e.g.,
+   * `fe80::1%eth0`.
+   */
+  readonly address: string;
+
+  /**
+   * Where the IP address came from: `"dns"` if the hostname was resolved to
+   * it, or `"ip-literal"` if the URL itself contained it.
+   */
+  readonly source: "dns" | "ip-literal";
+
+  /**
+   * Creates a new `NonPublicAccessError`.
+   * @param message The error message.
+   * @param options The details of the rejected address.
+   */
+  constructor(message: string, options: NonPublicAccessErrorOptions) {
+    super(message, "cause" in options ? { cause: options.cause } : undefined);
+    this.name = "NonPublicAccessError";
+    this.hostname = options.hostname;
+    this.address = options.address;
+    this.source = options.source;
+  }
+}
+
 const PORTABLE_IRI_PATTERN =
   /^(ap|ap\+ef61):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i;
 const INVALID_PERCENT_ENCODING_PATTERN = /%(?![0-9A-Fa-f]{2})/;
@@ -1025,6 +1109,11 @@ function replaceGatewayHints(
  * resolves to; it does not pin the connection to those addresses.  A request
  * made after this check resolves the hostname again, so this function alone
  * does not prevent DNS rebinding.
+ *
+ * @throws {NonPublicAccessError} If the host is, or resolves to, a non-public
+ *                                IP address.
+ * @throws {UrlError} If the URL is not allowed for another reason, or if
+ *                    the DNS lookup fails.
  */
 export async function validatePublicUrl(url: string): Promise<void> {
   const { hostname, family } = parsePublicUrl(url);
@@ -1197,7 +1286,8 @@ export interface ParsedPublicUrl {
 /**
  * Checks the parts of a URL that can be validated without resolving it:
  * the protocol, the `localhost` hostname, and IP literal hostnames.
- * @throws {UrlError} If the URL is not allowed.
+ * @throws {NonPublicAccessError} If the hostname is a non-public IP literal.
+ * @throws {UrlError} If the URL is not allowed for another reason.
  * @internal
  */
 export function parsePublicUrl(url: string | URL): ParsedPublicUrl {
@@ -1213,7 +1303,9 @@ export function parsePublicUrl(url: string | URL): ParsedPublicUrl {
     throw new UrlError("Localhost is not allowed");
   }
   const family = isIP(hostname);
-  if (family !== 0) validatePublicIpAddress(hostname, family);
+  if (family !== 0 && !isPublicIpAddress(hostname, family)) {
+    throw createNonPublicAccessError(hostname, hostname, "ip-literal");
+  }
   return { url: parsed, hostname, family };
 }
 
@@ -1221,8 +1313,8 @@ export function parsePublicUrl(url: string | URL): ParsedPublicUrl {
  * Resolves the given hostname and checks that every returned IP address is
  * public.
  * @returns The IP addresses of the hostname, without non-IP entries.
- * @throws {UrlError} If the lookup fails, returns no IP address, or returns
- *                    any non-public address.
+ * @throws {NonPublicAccessError} If the lookup returns any non-public address.
+ * @throws {UrlError} If the lookup fails or returns no IP address.
  * @internal
  */
 export async function lookupPublicAddresses(
@@ -1235,7 +1327,7 @@ export async function lookupPublicAddresses(
   } catch (error) {
     throw new UrlError("DNS lookup failed", { cause: error, reason: "dns" });
   }
-  validateLookupAddresses(addresses);
+  validateLookupAddresses(hostname, addresses);
   return addresses
     .filter(({ address }) => isIP(address) !== 0)
     .map(({ address }) => ({ address, family: isIP(address) }));
@@ -1244,15 +1336,19 @@ export async function lookupPublicAddresses(
 /**
  * Checks that the given IP address is public.  This is used right before
  * connecting to an address that passed {@link lookupPublicAddresses}.
+ * The hostname is not known here, so this never throws
+ * a {@link NonPublicAccessError}.
  * @throws {UrlError} If the address is not a public IP address.
  * @internal
  */
 export function assertPublicAddress(address: ResolvedAddress): void {
   const family = isIP(address.address);
-  if (family === 0 || family !== address.family) {
+  if (
+    family !== address.family ||
+    !isPublicIpAddress(address.address, family)
+  ) {
     throw new UrlError(`Invalid or private address: ${address.address}`);
   }
-  validatePublicIpAddress(address.address, family);
 }
 
 /**
@@ -1270,9 +1366,12 @@ export function assertPublicAddress(address: ResolvedAddress): void {
  * still validated and must be public.  This workaround can be revisited once
  * the Workerd issue is fixed in supported Cloudflare Workers runtimes.
  *
+ * @throws {NonPublicAccessError} If any of the IP addresses is not public.
+ * @throws {UrlError} If there is no IP address.
  * @internal
  */
 export function validateLookupAddresses(
+  hostname: string,
   addresses: readonly ResolvedAddress[],
 ): void {
   let ipAddressCount = 0;
@@ -1280,7 +1379,9 @@ export function validateLookupAddresses(
     const family = isIP(address);
     if (family === 0) continue;
     ipAddressCount++;
-    validatePublicIpAddress(address, family);
+    if (!isPublicIpAddress(address, family)) {
+      throw createNonPublicAccessError(hostname, address, "dns");
+    }
   }
   if (ipAddressCount === 0) {
     throw new UrlError("DNS lookup did not return any IP address", {
@@ -1289,14 +1390,23 @@ export function validateLookupAddresses(
   }
 }
 
-function validatePublicIpAddress(address: string, family: number): void {
-  if (
+function isPublicIpAddress(address: string, family: number): boolean {
+  return (
     (family === 4 && isValidPublicIPv4Address(address)) ||
     (family === 6 && isValidPublicIPv6Address(address))
-  ) {
-    return;
-  }
-  throw new UrlError(`Invalid or private address: ${address}`);
+  );
+}
+
+function createNonPublicAccessError(
+  hostname: string,
+  address: string,
+  source: "dns" | "ip-literal",
+): NonPublicAccessError {
+  return new NonPublicAccessError(`Invalid or private address: ${address}`, {
+    hostname,
+    address,
+    source,
+  });
 }
 
 export function isValidPublicIPv4Address(address: string): boolean {

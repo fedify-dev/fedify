@@ -2,6 +2,7 @@ import { CryptographicKey, Multikey } from "@fedify/vocab";
 import {
   type DocumentLoader,
   FetchError,
+  NonPublicAccessError,
   UrlError,
 } from "@fedify/vocab-runtime";
 import { getLogger } from "@logtape/logtape";
@@ -408,9 +409,11 @@ export class KvKeyCache implements FetchErrorMetadataCache {
         "errorReason" in cached &&
         (cached.errorReason === "dns" || cached.errorReason === "disallowed")
       ) {
-        error = new UrlError(cached.errorMessage, {
-          reason: cached.errorReason,
-        });
+        error = restoreUrlError(
+          cached.errorMessage,
+          cached.errorReason,
+          cached,
+        );
       } else {
         // Older entries and unknown error classes keep their generic shape.
         error = new Error(cached.errorMessage);
@@ -473,6 +476,35 @@ export class KvKeyCache implements FetchErrorMetadataCache {
   }
 }
 
+/**
+ * Restores a `UrlError` from its cached form, as a `NonPublicAccessError` if
+ * the entry has everything that one has.
+ */
+function restoreUrlError(
+  message: string,
+  reason: UrlError["reason"],
+  cached: object,
+): UrlError {
+  if (
+    reason === "disallowed" &&
+    "errorHostname" in cached &&
+    typeof cached.errorHostname === "string" &&
+    cached.errorHostname !== "" &&
+    "errorAddress" in cached &&
+    typeof cached.errorAddress === "string" &&
+    cached.errorAddress !== "" &&
+    "errorSource" in cached &&
+    (cached.errorSource === "dns" || cached.errorSource === "ip-literal")
+  ) {
+    return new NonPublicAccessError(message, {
+      hostname: cached.errorHostname,
+      address: cached.errorAddress,
+      source: cached.errorSource,
+    });
+  }
+  return new UrlError(message, { reason });
+}
+
 function serializeFetchException(error: Error) {
   const cause = error.cause;
   return {
@@ -481,7 +513,19 @@ function serializeFetchException(error: Error) {
     ...(error instanceof FetchError
       ? { errorType: "FetchError", errorUrl: error.url.href }
       : error instanceof UrlError
-        ? { errorType: "UrlError", errorReason: error.reason }
+        ? {
+            // A NonPublicAccessError is stored as a UrlError with additional
+            // fields, so that older versions sharing the store can read it:
+            errorType: "UrlError",
+            errorReason: error.reason,
+            ...(error instanceof NonPublicAccessError
+              ? {
+                  errorHostname: error.hostname,
+                  errorAddress: error.address,
+                  errorSource: error.source,
+                }
+              : {}),
+          }
         : {}),
     ...(cause instanceof Error || cause instanceof DOMException
       ? {

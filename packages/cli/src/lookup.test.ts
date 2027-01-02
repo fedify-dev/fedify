@@ -11,6 +11,7 @@ import { parse, type Parser, type Result } from "@optique/core/parser";
 import {
   type DocumentLoader,
   FetchError,
+  NonPublicAccessError,
   UrlError,
 } from "@fedify/vocab-runtime";
 import assert from "node:assert/strict";
@@ -1020,6 +1021,18 @@ test("getLookupFailureHint - suggests private-address for UrlError", () => {
       new UrlError("Localhost is not allowed", { reason: "disallowed" }),
     ),
     "private-address",
+  );
+});
+
+test("getLookupFailureHint - suggests private-address for NonPublicAccessError", () => {
+  const error = new NonPublicAccessError(
+    "Invalid or private address: 192.168.1.20",
+    { hostname: "social.example", address: "192.168.1.20", source: "dns" },
+  );
+  assert.equal(getLookupFailureHint(error), "private-address");
+  assert.equal(
+    getLookupFailureHint(error, { recursive: true }),
+    "recursive-private-address",
   );
 });
 

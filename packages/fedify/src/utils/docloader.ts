@@ -11,6 +11,7 @@ import {
   UrlError,
 } from "@fedify/vocab-runtime";
 import {
+  describeDisallowedUrl,
   openDirectFetch,
   openPublicFetch,
   type PublicFetchSession,
@@ -313,9 +314,10 @@ export function createAuthenticatedDocumentLoader(
         if (error.reason === "dns") {
           logger.debug("DNS lookup failed for {url}", { url, error });
         } else {
+          const { message, properties } = describeDisallowedUrl(url, error);
           logger[options?.suppressError ? "warn" : "error"](
-            "Disallowed private URL: {url}",
-            { url, error },
+            message,
+            properties,
           );
         }
       }

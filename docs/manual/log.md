@@ -247,6 +247,11 @@ related to the document loader.  When you are curious about what specific
 requests are made by the document loader, you can check the log messages in
 this category with the `"debug"` level.
 
+When a URL is rejected because its host is, or resolves to, a non-public IP
+address, the log message includes that address.  See
+[*Public hostnames that resolve to private addresses*](./deploy.md#public-hostnames-that-resolve-to-private-addresses)
+for what to do about it, and for what to redact if you share your logs.
+
 ### `["fedify", "sig", "http"]`
 
 *This category is available since Fedify 0.9.0.*
@@ -291,6 +296,16 @@ The `["fedify", "sig", "owner"]` category is used for logging the decision of
 whether a signing key belongs to the actor that claims it, with the `"debug"`
 level.  Why a particular key was refused is logged where the key is resolved,
 under `["fedify", "sig", "key"]`.
+
+### `["fedify", "utils", "docloader"]`
+
+*This category is available since Fedify 2.0.0.*
+
+The `["fedify", "utils", "docloader"]` category is used for logging messages
+related to the authenticated document loader, which signs its requests.  You
+can check the requests it makes with the `"debug"` level.  As in the
+`["fedify", "runtime", "docloader"]` category, the messages about rejected URLs
+include the non-public IP address.
 
 ### `["fedify", "vocab", "lookup"]`
 

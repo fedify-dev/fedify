@@ -1412,7 +1412,42 @@ Disable automatic redirects and validate every new destination before
 connecting to it.  A redirect limit bounds the number of requests; it does
 not prevent a redirect to a private address.
 
+#### Public hostnames that resolve to private addresses
+
+The same check can reject a legitimate server when your own resolver returns
+a private address for its public hostname.  This typically happens with split
+DNS, where an internal resolver answers with the LAN address of a server on
+the same network.  Fedify then cannot fetch that server's public keys, so it
+responds to its activities with `401 Unauthorized`, and it cannot deliver
+activities to that server either.
+
+Since Fedify 2.5.0, the log message tells which address was rejected:
+
+~~~~ text
+Disallowed private URL: 'https://social.example/users/alice' (address: '192.168.1.20', source: 'dns')
+~~~~
+
+If `source` is `dns`, the hostname was resolved to that address; if it is
+`ip-literal`, the URL itself contained the address.  In the former case, look up
+the hostname on the machine or in the container that runs your application, and
+change the DNS configuration it uses so that it gets the server's public
+address.  Do not set `allowPrivateAddress: true` to work around this, since it
+disables the protection for every URL.
+
+> [!WARNING]
+> The address can reveal the layout of your internal network.  If people outside
+> your team can read your logs, or you forward them to an external service,
+> redact the address first.  Do not rely on removing individual fields.  The
+> address appears in the log message, the `address` property, and the attached
+> `error`, including its message and stack.  Other log records about the same
+> failure can include that error too.  If `source` is `ip-literal`, the URL and
+> the hostname also contain the address.  If your sink writes formatted text,
+> including JSON Lines, you can redact the whole output with LogTape's
+> [`redactByPattern()`].  If it sends structured records, redact the address
+> everywhere in them.
+
 [`validatePublicUrl()`]: https://jsr.io/@fedify/vocab-runtime/doc/~/validatePublicUrl
+[`redactByPattern()`]: https://logtape.org/manual/redaction#pattern-based-redaction
 
 ### Secret and key management
 
