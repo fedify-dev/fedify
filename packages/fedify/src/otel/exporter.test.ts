@@ -19,7 +19,31 @@ import {
   type KvStoreListEntry,
   MemoryKvStore,
 } from "../federation/kv.ts";
-import { FedifySpanExporter } from "./exporter.ts";
+import { type ExportableSpan, FedifySpanExporter } from "./mod.ts";
+
+function checkExportableSpanTypes(
+  exporter: FedifySpanExporter,
+  span: ReadableSpan,
+) {
+  const minimal: ExportableSpan = {
+    spanContext: () => ({ traceId: "trace", spanId: "span" }),
+    parentSpanContext: undefined,
+    events: [{ name: "event", time: [0, 0], attributes: undefined }],
+  };
+  exporter.export([span, minimal], () => {});
+  // @ts-expect-error An event needs a timestamp for the stored trace record.
+  exporter.export([{ ...minimal, events: [{ name: "event" }] }], () => {});
+  const invalidTrace = {
+    ...minimal,
+    spanContext: () => ({ traceId: 5, spanId: "span" }),
+  };
+  // @ts-expect-error A trace identifier must be a string.
+  exporter.export([invalidTrace], () => {});
+}
+
+test("FedifySpanExporter accepts both SDK spans and minimal span data", () => {
+  void checkExportableSpanTypes;
+});
 
 function createGatedStore() {
   const kv = new MemoryKvStore();

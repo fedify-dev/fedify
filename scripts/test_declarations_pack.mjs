@@ -1,9 +1,11 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -357,22 +359,15 @@ function checkSendActivityMatrix(cwd, tsc) {
   }
 }
 
-function installConsumer(cwd, tarballs, typescript, withTypes) {
+function installConsumer(cwd, overrides, dependencies, devDependencies) {
   mkdirSync(cwd);
   writeFileSync(
     join(cwd, "package.json"),
     JSON.stringify({
       private: true,
-      dependencies: {
-        "@fedify/fedify": tarballs["@fedify/fedify"],
-        "@fedify/testing": tarballs["@fedify/testing"],
-        "@fedify/vocab-runtime": tarballs["@fedify/vocab-runtime"],
-      },
-      devDependencies: {
-        typescript,
-        ...(withTypes ? { "@types/jsonld": "1.5.15" } : {}),
-      },
-      pnpm: { overrides: tarballs },
+      dependencies,
+      devDependencies,
+      pnpm: { overrides },
     }),
   );
   writeFileSync(
@@ -393,6 +388,22 @@ function installConsumer(cwd, tarballs, typescript, withTypes) {
   );
   run("pnpm", ["install", "--ignore-scripts", "--no-frozen-lockfile"], cwd);
   ok(!existsSync(join(cwd, "node_modules/.pnpm/node_modules")));
+}
+
+function installJsonldConsumer(cwd, tarballs, typescript, withTypes) {
+  installConsumer(
+    cwd,
+    tarballs,
+    {
+      "@fedify/fedify": tarballs["@fedify/fedify"],
+      "@fedify/testing": tarballs["@fedify/testing"],
+      "@fedify/vocab-runtime": tarballs["@fedify/vocab-runtime"],
+    },
+    {
+      typescript,
+      ...(withTypes ? { "@types/jsonld": "1.5.15" } : {}),
+    },
+  );
   writeFileSync(
     join(cwd, "tsconfig.json"),
     JSON.stringify({
@@ -422,6 +433,197 @@ void jsonld.expand(${JSON.stringify(document)}, { safe: true });`;
       header + typeChecks + jsonldTypeCheck + "\nvoid untyped;\n",
     );
   }
+}
+
+const traceBase = "@opentelemetry/sdk-trace-base";
+const trace = "@opentelemetry/sdk-trace";
+const api = "@opentelemetry/api";
+const otelProfiles = [
+  { name: "without-trace-sdk" },
+  {
+    name: "trace-sdk-2",
+    sdk: traceBase,
+    version: "2.7.1",
+    apiVersion: "1.9.1",
+    argument: "exporter",
+  },
+  {
+    name: "trace-sdk-3",
+    sdk: trace,
+    version: "3.2.0",
+    apiVersion: "1.10.0",
+    argument: "{ exporter }",
+  },
+];
+
+function checkOtelDeclarations(cwd, profile, tarballs, typescript) {
+  const { sdk } = profile;
+  installConsumer(
+    cwd,
+    tarballs,
+    {
+      "@fedify/fedify": tarballs["@fedify/fedify"],
+      ...(sdk ? { [sdk]: profile.version, [api]: profile.apiVersion } : {}),
+    },
+    { typescript },
+  );
+  const manifest = (name) =>
+    JSON.parse(
+      readFileSync(join(cwd, "node_modules", name, "package.json"), "utf8"),
+    );
+  const fedify = manifest("@fedify/fedify");
+  for (const sdkName of [traceBase, trace]) {
+    ok(
+      !fedify.dependencies?.[sdkName] &&
+        !fedify.peerDependencies?.[sdkName] &&
+        !fedify.optionalDependencies?.[sdkName],
+      `Fedify's manifest declares ${sdkName}`,
+    );
+  }
+  if (sdk == null) {
+    const packages = readdirSync(join(cwd, "node_modules/.pnpm"));
+    ok(
+      !packages.some((name) =>
+        /^@opentelemetry\+sdk-trace(?:-base)?@/.test(name),
+      ),
+      "The SDK-free Fedify installation contains a trace SDK",
+    );
+    copyFileSync(
+      join(repo, "scripts/otel_export_smoke.mjs"),
+      join(cwd, "otel_export_smoke.mjs"),
+    );
+  } else {
+    strictEqual(manifest(sdk).version, profile.version);
+    strictEqual(manifest(api).version, profile.apiVersion);
+  }
+
+  for (const extension of ["mts", "cts"]) {
+    const esm = extension === "mts";
+    const fedifyImports = esm
+      ? `import * as fedify from "@fedify/fedify";
+import * as otel from "@fedify/fedify/otel";`
+      : `import fedify = require("@fedify/fedify");
+import otel = require("@fedify/fedify/otel");`;
+    const sdkImports = esm
+      ? `import * as sdk from "${sdk}";`
+      : `import sdk = require("${sdk}");`;
+    writeFileSync(
+      join(cwd, `otel.${extension}`),
+      fedifyImports +
+        `
+const exporter = new otel.FedifySpanExporter(new fedify.MemoryKvStore());
+const structural: otel.SpanExporter = exporter;
+void structural;
+exporter.export([], ({ code }) => {
+  if (code === 0 || code === 1) return;
+  const exhaustive: never = code;
+  void exhaustive;
+});
+` +
+        (sdk
+          ? sdkImports +
+            `
+const processor = new sdk.SimpleSpanProcessor(${profile.argument});
+const native: sdk.SpanExporter = exporter;
+declare const spans: sdk.ReadableSpan[];
+declare const callback: Parameters<sdk.SpanExporter["export"]>[1];
+exporter.export(spans, callback);
+void processor;
+void native;
+`
+          : ""),
+    );
+    if (sdk == null) {
+      const runtime = esm
+        ? fedifyImports
+        : `
+const fedify = require("@fedify/fedify");
+const otel = require("@fedify/fedify/otel");`;
+      const smoke = esm
+        ? "await checkOtelExport(otel.FedifySpanExporter, fedify.MemoryKvStore);"
+        : `
+import("./otel_export_smoke.mjs").then(({ checkOtelExport }) =>
+  checkOtelExport(otel.FedifySpanExporter, fedify.MemoryKvStore)
+).catch((error) => { console.error(error); process.exitCode = 1; });`;
+      const file = esm ? "smoke.mjs" : "smoke.cjs";
+      writeFileSync(
+        join(cwd, file),
+        (esm
+          ? 'import { checkOtelExport } from "./otel_export_smoke.mjs";\n'
+          : "") +
+          runtime +
+          "\n" +
+          smoke,
+      );
+      run(process.execPath, [file], cwd);
+    }
+  }
+  for (const exactOptionalPropertyTypes of [false, true]) {
+    writeFileSync(
+      join(cwd, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          module: "nodenext",
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+          exactOptionalPropertyTypes,
+          lib: ["esnext", "dom"],
+        },
+        files: ["otel.mts", "otel.cts"],
+      }),
+    );
+    run(
+      process.execPath,
+      ["node_modules/typescript/bin/tsc", "--pretty", "false"],
+      cwd,
+    );
+  }
+  console.log(`Packed OpenTelemetry declarations passed: ${profile.name}`);
+}
+
+function checkPackedDebugger(cwd, tarballs) {
+  installConsumer(
+    cwd,
+    tarballs,
+    {
+      "@fedify/fedify": tarballs["@fedify/fedify"],
+      "@fedify/debugger": tarballs["@fedify/debugger"],
+      [api]: "1.9.1",
+    },
+    {},
+  );
+  writeFileSync(
+    join(cwd, "smoke.mjs"),
+    `
+import { ok, strictEqual } from "node:assert/strict";
+import { createRequire } from "node:module";
+import { setImmediate } from "node:timers/promises";
+import { createFederation, MemoryKvStore } from "@fedify/fedify";
+import { createFederationDebugger } from "@fedify/debugger";
+import { trace } from "@opentelemetry/api";
+
+const require = createRequire(import.meta.url);
+const manifest = require.resolve("@fedify/debugger/package.json");
+ok(require(manifest).dependencies["@opentelemetry/sdk-trace-base"]);
+const sdk = createRequire(manifest)("@opentelemetry/sdk-trace-base/package.json");
+ok(sdk.version.startsWith("2."));
+
+const debuggerFederation = createFederationDebugger(createFederation({ kv: new MemoryKvStore() }));
+const span = trace.getTracer("pack-test").startSpan("send");
+span.addEvent("activitypub.activity.sent", { "activitypub.activity.type": "Create" });
+const { traceId } = span.spanContext();
+span.end();
+await setImmediate();
+const response = await debuggerFederation.fetch(
+  new Request("https://example.com/__debug__/api/traces"), { contextData: undefined }
+);
+strictEqual(response.status, 200);
+ok((await response.json()).some((record) => record.traceId === traceId));
+`,
+  );
+  run(process.execPath, ["smoke.mjs"], cwd);
+  console.log("Packed debugger exported and queried a span");
 }
 
 function checkSuppressedDiagnostics(cwd, tsc) {
@@ -468,6 +670,7 @@ function checkSuppressedDiagnostics(cwd, tsc) {
 try {
   const tarballs = {};
   for (const name of [
+    "debugger",
     "fedify",
     "testing",
     "uri-template",
@@ -490,9 +693,18 @@ try {
       "utf8",
     ),
   ).version;
+  for (const profile of otelProfiles) {
+    checkOtelDeclarations(
+      join(root, profile.name),
+      profile,
+      tarballs,
+      typescript,
+    );
+  }
+  checkPackedDebugger(join(root, "debugger"), tarballs);
   for (const withTypes of [false, true]) {
     const cwd = join(root, withTypes ? "with-types" : "without-types");
-    installConsumer(cwd, tarballs, typescript, withTypes);
+    installJsonldConsumer(cwd, tarballs, typescript, withTypes);
     const tsc = join(cwd, "node_modules/typescript/bin/tsc");
     run(process.execPath, [tsc, "--pretty", "false"], cwd);
     if (!withTypes) {

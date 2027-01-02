@@ -29,10 +29,13 @@
  */
 export {
   type ActivityDirection,
+  type ExportableSpan,
   FedifySpanExporter,
   type FedifySpanExporterOptions,
   type GetRecentTracesOptions,
   type SignatureVerificationDetails,
+  type SpanExporter,
+  type SpanExportResult,
   type TraceActivityRecord,
   type TraceSummary,
 } from "./exporter.ts";
