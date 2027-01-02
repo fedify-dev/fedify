@@ -9,6 +9,7 @@ import {
 } from "node:assert/strict";
 import { spawn } from "node:child_process";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { type JqEngine, JqFilterError, loadJqFilter } from "./jq.ts";
 
 const deno = "Deno" in globalThis;
@@ -217,6 +218,7 @@ test(
             source,
           ];
     const child = spawn(process.execPath, args, {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stderr = "";
