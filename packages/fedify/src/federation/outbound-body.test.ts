@@ -2,6 +2,21 @@ import { test } from "@fedify/fixture";
 import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
 import { ResponseBodyPump } from "./outbound-body.ts";
 
+function stubPerformanceNow(now: () => number): () => void {
+  const original = Object.getOwnPropertyDescriptor(performance, "now");
+  Object.defineProperty(performance, "now", {
+    configurable: true,
+    value: now,
+  });
+  return () => {
+    if (original == null) {
+      ok(Reflect.deleteProperty(performance, "now"));
+    } else {
+      Object.defineProperty(performance, "now", original);
+    }
+  };
+}
+
 test("response body pump pulls once on demand and releases at EOF", async () => {
   let pulls = 0;
   let cancels = 0;
@@ -75,8 +90,14 @@ test("response body pump deadline bounds stalled reads and cancellation cleanup"
         },
         { highWaterMark: 0 },
       );
-      const pump = new ResponseBodyPump(body, 25);
+      // Let the first read reach the stream even if the runner was paused.
+      // The real timer still ends the pending read.
+      const startedAt = performance.now();
+      const restoreNow =
+        mode === "no-pull" ? undefined : stubPerformanceNow(() => startedAt);
+      let pump: ResponseBodyPump | undefined;
       try {
+        pump = new ResponseBodyPump(body, 25);
         if (mode === "no-pull") await cancelling;
         else strictEqual(await pump.read(), undefined);
         strictEqual(cancels, 1);
@@ -92,19 +113,26 @@ test("response body pump deadline bounds stalled reads and cancellation cleanup"
           await Promise.resolve();
         }
       } finally {
-        pump.close();
+        try {
+          pump?.close();
+        } finally {
+          restoreNow?.();
+        }
       }
     });
   }
 });
 
 test("response body pump deadline also stops continuously ready empty chunks", async () => {
+  const timeoutMs = 25;
+  let now = performance.now();
   let pulls = 0;
   let cancels = 0;
   const body = new ReadableStream<Uint8Array>(
     {
       pull(controller) {
         pulls++;
+        if (pulls === 3) now += timeoutMs;
         controller.enqueue(new Uint8Array());
       },
       cancel() {
@@ -113,19 +141,29 @@ test("response body pump deadline also stops continuously ready empty chunks", a
     },
     { highWaterMark: 0 },
   );
-  const pump = new ResponseBodyPump(body, 25);
+  const restoreNow = stubPerformanceNow(() => now);
+  let pump: ResponseBodyPump | undefined;
   try {
-    while ((await pump.read()) != null) {
-      /* Keep pulling a non-terminating source. */
+    pump = new ResponseBodyPump(body, timeoutMs);
+    // Synchronous pulls and sequential reads reach expiry through microtasks.
+    for (let i = 0; i < 2; i++) {
+      deepStrictEqual(await pump.read(), {
+        done: false,
+        value: new Uint8Array(),
+      });
     }
-    ok(pulls > 0);
+    strictEqual(await pump.read(), undefined);
+    strictEqual(pulls, 3);
     strictEqual(cancels, 1);
     strictEqual(body.locked, false);
-    const stoppedAt = pulls;
     strictEqual(await pump.read(), undefined);
-    strictEqual(pulls, stoppedAt);
+    strictEqual(pulls, 3);
   } finally {
-    pump.close();
+    try {
+      pump?.close();
+    } finally {
+      restoreNow();
+    }
   }
 });
 
