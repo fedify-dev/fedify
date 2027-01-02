@@ -267,6 +267,23 @@ const PORTABLE_REJECTION_REASONS: Record<
   untrustedGateway:
     "it is a collection without an integrity proof served by a gateway that " +
     "its owner does not list",
+  "policy-rejected":
+    "the signature policy does not accept its integrity proofs",
+};
+
+// A policy rejection is described by what the policy rules out, since the
+// type alone does not tell a disabled scheme from an excluded cryptosuite:
+const POLICY_VIOLATIONS: Record<
+  Extract<
+    VerifyPortableObjectFailureReason,
+    { type: "policy-rejected" }
+  >["violation"],
+  string
+> = {
+  "scheme-disabled": "integrity proofs are disabled by the signature policy",
+  "algorithm-not-allowed":
+    "none of its integrity proofs uses a cryptosuite that the signature " +
+    "policy allows",
 };
 
 function describePortableFailure(failure: LookupFailure): string {
@@ -282,7 +299,11 @@ function describePortableFailure(failure: LookupFailure): string {
   }
   if (failure.reason != null) {
     const reason =
-      PORTABLE_REJECTION_REASONS[failure.reason.type] ?? failure.reason.type;
+      failure.reason.type === "policy-rejected"
+        ? (POLICY_VIOLATIONS[failure.reason.violation] ??
+          PORTABLE_REJECTION_REASONS["policy-rejected"])
+        : (PORTABLE_REJECTION_REASONS[failure.reason.type] ??
+          failure.reason.type);
     return `Rejected the portable object ${id}, as ${reason}.`;
   }
   if (failure.error != null) {

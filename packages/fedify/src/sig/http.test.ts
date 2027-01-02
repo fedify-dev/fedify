@@ -5119,6 +5119,88 @@ test("doubleKnock(): Accept-Signature with multiple compatible entries fulfills 
   fetchMock.hardReset();
 });
 
+test("doubleKnock(): a single-signature plan does not answer a challenge for more signatures", async (t) => {
+  const identity = { keyId: rsaPublicKey2.id!, privateKey: rsaPrivateKey2 };
+  const plan = {
+    rfc9421: identity,
+    draft: identity,
+    rfc9421Mode: "first-match",
+  } as const;
+  const cases: [string, string, number, string[]][] = [
+    [
+      "two signatures",
+      'sig1=("@method" "@target-uri" "content-digest");created,' +
+        'sig2=("@method" "@target-uri" "content-digest");created;' +
+        'nonce="nonce-for-sig2"',
+      202,
+      // The initial RFC 9421 request, and the draft-cavage fallback:
+      ["rfc9421", "draft-cavage-http-signatures-12"],
+    ],
+    [
+      // Only one of the two signatures could be made with the local RSA key,
+      // which would not fulfill the challenge either:
+      "two signatures with different algorithms",
+      'sig1=("@method" "@target-uri" "content-digest");created;' +
+        'alg="rsa-v1_5-sha256",' +
+        'sig2=("@method" "@target-uri" "content-digest");created;' +
+        'alg="ed25519"',
+      202,
+      ["rfc9421", "draft-cavage-http-signatures-12"],
+    ],
+    [
+      "one signature",
+      'sig1=("@method" "@target-uri" "content-digest");created',
+      202,
+      // The initial RFC 9421 request, and the challenge retry:
+      ["rfc9421", "challenge"],
+    ],
+  ];
+  for (const [name, challenge, status, expected] of cases) {
+    await t.step(name, async () => {
+      fetchMock.spyGlobal();
+      const requests: string[] = [];
+      fetchMock.post("https://example.com/inbox-single-signature", (cl) => {
+        const req = cl.request!;
+        const input = req.headers.get("Signature-Input");
+        if (input == null) {
+          requests.push("draft-cavage-http-signatures-12");
+          return new Response("", { status: 202 });
+        }
+        if (requests.length < 1) {
+          requests.push("rfc9421");
+          return new Response("Not Authorized", {
+            status: 401,
+            headers: { "Accept-Signature": challenge },
+          });
+        }
+        requests.push("challenge");
+        // A single signature:
+        return new Response("", {
+          status: input.includes("sig2=") ? 400 : 202,
+        });
+      });
+      try {
+        // Only the internal API takes a plan:
+        const responseStatus = await doubleKnockScoped(
+          new Request("https://example.com/inbox-single-signature", {
+            method: "POST",
+            body: "Test message",
+            headers: { "Content-Type": "text/plain" },
+          }),
+          plan,
+          {},
+          openDirectFetch,
+          (response) => Promise.resolve(response.status),
+        );
+        assertEquals(responseStatus, status);
+        assertEquals(requests, expected);
+      } finally {
+        fetchMock.hardReset();
+      }
+    });
+  }
+});
+
 test("listRequestSignatures()", async (t) => {
   const request = () =>
     new Request("https://example.com/inbox", {

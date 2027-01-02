@@ -32,6 +32,11 @@ activities whose signatures/proofs cannot be verified are rejected with
 why some activities are rejected, you can turn on [logging](./log.md) for
 `["fedify", "sig"]` category.
 
+To stop accepting a scheme, or to accept only certain keys, e.g., RSA keys of
+at least 2048 bits, set the [`signaturePolicy`](./federation.md#signaturepolicy)
+option when creating a `Federation`.  A scheme that the policy turns off or
+rejects cannot authenticate an activity, but another scheme still can.
+
 [HTTP Signatures]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
 [RFC 9421]: https://www.rfc-editor.org/rfc/rfc9421
 [Linked Data Signatures]: https://web.archive.org/web/20170923124140/https://w3c-dvcg.github.io/ld-signatures/
@@ -140,6 +145,9 @@ parameters.
 
 Note that actor/key mismatch `401` responses are *not* challenged, since
 re-signing with different parameters does not resolve an impersonation issue.
+Responses are not challenged either if
+the [`signaturePolicy`](./federation.md#signaturepolicy) option turns off
+verifying HTTP Message Signatures.
 
 When `requestNonce` is enabled, a cryptographically random nonce is included
 in each challenge and must be echoed back in the retry signature.  The nonce
@@ -162,6 +170,9 @@ verifies only the first three signatures in the order of the
  -  A signature counts even if it fails before its key is fetched, e.g.,
     because it is too old, its `Signature` member is missing, or it does not
     match the `Content-Digest` header.
+ -  A signature counts even if
+    the [`signaturePolicy`](./federation.md#signaturepolicy) option rejects
+    its key.
  -  A key is looked up only once for all the signatures that name it.
  -  A valid signature after the first three does not authenticate the
     request.
@@ -255,7 +266,14 @@ A verified check's `key` is the successful entry in `triedKeys`, and a verified
 attempt's `signatures` references its successful checks directly.  Attempts
 can repeat a mechanism when additional portable proof policy is evaluated.
 The subject includes its ID and an RFC 6901 JSON Pointer when known; the root
-pointer is `""`.
+pointer is `""`.  If the [`signaturePolicy`](./federation.md#signaturepolicy)
+option turns off verifying a scheme, a signature or proof of that scheme that
+the request carries is retained as a rejected attempt without checks, whose
+`reason` has the `type` `"policy-rejected"` and the `violation`
+`"scheme-disabled"`; it is not verified.  Nothing is fetched to tell whether
+the request carries a proof, so a proof under a JSON-LD alias of the `proof`
+property is retained only if a context inside the activity or a preloaded
+context defines the alias.
 
 Cryptographic checks and authentication are separate.  For example, valid
 proofs can leave an actor attribution uncovered, or a valid HTTP Signature can
@@ -312,7 +330,25 @@ include:
 For these cases, you can register
 `~InboxListenerSetters.onUnverifiedActivity()`.  The callback receives the
 `RequestContext`, the parsed activity, and a reason object whose `type` is one
-of `"noSignature"`, `"invalidSignature"`, or `"keyFetchError"`.
+of `"noSignature"`, `"invalidSignature"`, `"keyFetchError"`, or
+`"policy-rejected"`.
+
+A `"policy-rejected"` reason means that
+the [`signaturePolicy`](./federation.md#signaturepolicy) option rejected the
+request's HTTP signature.  Its `violation` tells why:
+
+`"scheme-disabled"`
+:   The policy turns off verifying the scheme of the signature.
+
+`"algorithm-not-allowed"`
+:   The policy does not allow the algorithm of the key.
+
+`"key-too-small"`
+:   The key is an RSA key smaller than any `minModulusLength` that the policy
+    allows.
+
+It also has the `keyId` that the rejected signature names, if Fedify can
+read it.
 
 For a `"keyFetchError"` without an HTTP response, `reason.result.error`
 contains the failure.  The built-in key cache preserves `FetchError` and

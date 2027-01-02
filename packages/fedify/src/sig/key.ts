@@ -397,6 +397,16 @@ export interface PortableKeyResolvers {
    * `ap:` or `ap+ef61:` URI.
    */
   actorKey(keyId: URL): Promise<PortableActorKeyResolution>;
+
+  /**
+   * Tells apart what these resolvers resolve from what resolvers that
+   * judge differently resolve, e.g., under a signature policy that rejects
+   * the proofs of portable actors' documents.  What they resolve is cached
+   * apart for each variant, so that a key resolved under one policy is
+   * neither accepted nor rejected from the cache under another one.  If
+   * omitted, the default variant is used.
+   */
+  readonly cacheVariant?: string;
 }
 
 /**
@@ -757,8 +767,16 @@ export interface FetchErrorMetadataCache extends KeyCache {
    * fetch failures of such keys.
    *
    * [FEP-ef61]: https://w3id.org/fep/ef61
+   * @param scope The purpose of the lookups.
+   * @param variant Separates the entries of the same purpose resolved by
+   *                resolvers that judge differently; see
+   *                {@link PortableKeyResolvers.cacheVariant}.  If omitted,
+   *                the default variant is used.
    */
-  compatibleKeyScope?(scope: CompatibleKeyScope): CompatibleKeyCache;
+  compatibleKeyScope?(
+    scope: CompatibleKeyScope,
+    variant?: string,
+  ): CompatibleKeyCache;
 }
 
 /**
@@ -784,8 +802,8 @@ export function bypassKeyCacheReads(keyCache?: KeyCache): KeyCache {
       await cache?.setFetchError?.(keyId, error),
   };
   if (cache?.compatibleKeyScope != null) {
-    bypassed.compatibleKeyScope = (scope) => {
-      const scoped = cache.compatibleKeyScope!(scope);
+    bypassed.compatibleKeyScope = (scope, variant) => {
+      const scoped = cache.compatibleKeyScope!(scope, variant);
       return {
         get: () => Promise.resolve(undefined),
         getEntry: () => Promise.resolve(undefined),
@@ -796,6 +814,40 @@ export function bypassKeyCacheReads(keyCache?: KeyCache): KeyCache {
     };
   }
   return bypassed;
+}
+
+/**
+ * Checks whether a key made a signature, without throwing if the key cannot
+ * verify signatures of the algorithm.  It is for a cached key that the
+ * signature policy rejects: if the key made the signature, the signer still
+ * uses it, so a fresh copy of the key is not fetched to see whether it has
+ * been rotated.  Otherwise, every request signed with a key that the policy
+ * rejects would make the verifier fetch the key again.
+ * @param algorithm The algorithm of the signature.
+ * @param publicKey The public key.
+ * @param signature The signature.
+ * @param data The signed data.
+ * @returns Whether the key verifies the signature.
+ * @internal
+ */
+export async function isSignedWithKey(
+  algorithm: AlgorithmIdentifier | RsaPssParams | EcdsaParams,
+  publicKey: CryptoKey,
+  signature: Uint8Array,
+  data: Uint8Array,
+): Promise<boolean> {
+  const name = typeof algorithm === "string" ? algorithm : algorithm.name;
+  if (publicKey.algorithm.name !== name) return false;
+  try {
+    return await crypto.subtle.verify(
+      algorithm,
+      publicKey,
+      signature.slice(),
+      data.slice(),
+    );
+  } catch {
+    return false;
+  }
 }
 
 type FetchableKeyClass<T extends CryptographicKey | Multikey> =
@@ -1756,6 +1808,7 @@ async function fetchCompatibleKey<
   const sharedCache = options.keyCache as FetchErrorMetadataCache | undefined;
   const scopedCache = sharedCache?.compatibleKeyScope?.(
     getCompatibleKeyScope(cls, options),
+    options.portableKeyResolvers?.cacheVariant,
   );
   // What this purpose resolved takes precedence over the shared namespace:
   const cached = await getCachedCompatibleKey(
@@ -1879,7 +1932,10 @@ async function fetchPortableActorKey<
     };
   }
   const sharedCache = options.keyCache as FetchErrorMetadataCache | undefined;
-  const scopedCache = sharedCache?.compatibleKeyScope?.("httpSignature");
+  const scopedCache = sharedCache?.compatibleKeyScope?.(
+    "httpSignature",
+    resolvers.cacheVariant,
+  );
   // What HTTP Signatures resolved takes precedence over the shared namespace:
   const cached = await getCachedCompatibleKey(
     cacheKey,

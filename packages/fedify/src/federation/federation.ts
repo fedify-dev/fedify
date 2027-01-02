@@ -9,15 +9,16 @@ import type {
   Recipient,
 } from "@fedify/vocab";
 import type {
-  AuthenticatedDocumentLoaderFactory,
   CryptoKeyLike,
   CryptoKeyPairLike,
+  DocumentLoader,
   DocumentLoaderFactory,
   GetUserAgentOptions,
 } from "@fedify/vocab-runtime";
 import type { MeterProvider, TracerProvider } from "@opentelemetry/api";
 import type { ActivityTransformer } from "../compat/types.ts";
 import type { HttpMessageSignaturesSpec } from "../sig/http.ts";
+import type { AuthenticatedDocumentLoaderFactoryOptions } from "../utils/docloader.ts";
 import type {
   ActorAliasMapper,
   ActorDispatcher,
@@ -58,6 +59,7 @@ import type {
 import type { MessageQueue } from "./mq.ts";
 import type { Message } from "./queue.ts";
 import type { RetryPolicy } from "./retry.ts";
+import type { FederationSignaturePolicy } from "./signing.ts";
 import type { TaskRegistry } from "./tasks/mod.ts";
 
 /**
@@ -1145,8 +1147,36 @@ export interface FederationOptions<TContextData> {
    * A factory function that creates an authenticated document loader for a
    * given identity.  This is used for fetching documents that require
    * authentication.
+   *
+   * If {@link FederationOptions.signaturePolicy} is set, the options that
+   * the factory gets carry it in their `signaturePolicy` property, and
+   * the keys that it chooses for each HTTP signature scheme in their
+   * `signingKeys` property, so that a factory that passes them on to
+   * `getAuthenticatedDocumentLoader()` signs requests with the same keys as
+   * the built-in loader.  The identity that the factory gets is the key for
+   * HTTP Message Signatures (RFC 9421), or for HTTP Signatures
+   * (draft-cavage) if the policy chooses no key for the former.  It is
+   * an Ed25519 key if the policy prefers Ed25519 keys for HTTP Message
+   * Signatures, which cannot sign HTTP Signatures (draft-cavage); a factory
+   * that does not pass its options on therefore signs requests only with
+   * HTTP Message Signatures.
+   *
+   * If the policy has a signing callback for an HTTP signature scheme, how
+   * to sign is decided for each document, after the factory has been called.
+   * The identity is then the key that would sign if every callback chose
+   * the default behavior, and `signingKeys` is a function that takes the URL
+   * of a document, calls the callbacks, and returns the keys that they
+   * choose, which `getAuthenticatedDocumentLoader()` calls each time its
+   * loader is called.
+   *
+   * Any `AuthenticatedDocumentLoaderFactory` of `@fedify/vocab-runtime`
+   * can be set; the options are typed as
+   * {@link AuthenticatedDocumentLoaderFactoryOptions} since Fedify 2.5.0.
    */
-  authenticatedDocumentLoaderFactory?: AuthenticatedDocumentLoaderFactory;
+  authenticatedDocumentLoaderFactory?: (
+    identity: { keyId: URL; privateKey: CryptoKey },
+    options?: AuthenticatedDocumentLoaderFactoryOptions,
+  ) => DocumentLoader;
 
   /**
    * Whether to allow private network addresses in the document loader and
@@ -1278,10 +1308,117 @@ export interface FederationOptions<TContextData> {
    * Whether to skip HTTP Signatures verification for incoming activities.
    * This is useful for testing purposes, but should not be used in production.
    *
+   * Unlike setting every `verify` direction of
+   * {@link FederationOptions.signaturePolicy} to `false`, which rejects every
+   * incoming activity, this accepts incoming activities without
+   * authenticating them.
+   *
    * By default, this is `false` (i.e., signatures are verified).
    * @since 0.13.0
    */
   skipSignatureVerification?: boolean;
+
+  /**
+   * The policy for creating and accepting signatures of each of the four
+   * signature schemes: [HTTP Signatures (draft-cavage-http-signatures-12)]
+   * (`httpSignatures`), [HTTP Message Signatures (RFC 9421)]
+   * (`httpMessageSignatures`), Linked Data Signatures
+   * (`linkedDataSignatures`), and [Object Integrity Proofs]
+   * (`objectIntegrityProofs`).
+   *
+   * Each scheme has a `sign` direction for outgoing activities and requests,
+   * and a `verify` direction for incoming ones.  Setting a direction to
+   * `false` disables it: a disabled `sign` direction creates no signature
+   * of the scheme, and a disabled `verify` direction makes the scheme unable
+   * to authenticate anything, so that a signature of the scheme is treated as
+   * if it were invalid.  A `sign` direction with a `prefer` list signs with
+   * the first of the actor's keys that matches the first entry it can; if
+   * no key matches any entry, the signature is not created and a warning is
+   * logged.  A `verify` direction with an `allow` list accepts only
+   * signatures whose keys (or cryptosuites, for Object Integrity Proofs)
+   * match one of the entries.
+   *
+   * An omitted scheme or direction keeps Fedify's default behavior, and so
+   * does a `sign` direction set to `"default"`.  Setting this option to
+   * `null` is equivalent to omitting it.
+   *
+   * ```typescript
+   * import { createFederation, MemoryKvStore } from "@fedify/fedify";
+   *
+   * const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+   * createFederation({
+   *   kv: new MemoryKvStore(),
+   *   signaturePolicy: {
+   *     // Stop creating Linked Data Signatures, but keep accepting them:
+   *     linkedDataSignatures: { sign: false },
+   *     // Accept only RSA keys of 3072 bits or more:
+   *     httpSignatures: {
+   *       verify: { allow: [{ ...rsa, minModulusLength: 3072 }] },
+   *     },
+   *   },
+   * });
+   * ```
+   *
+   * A policy made only of such values is plain data, so it can be read from
+   * a configuration file.
+   *
+   * A `sign` direction can also be a callback, which decides the setting
+   * for each activity that `Context.sendActivity()` sends: it gets
+   * the context and the activity with its sender, and returns what
+   * the `sign` direction would otherwise be set to, or `undefined` for
+   * the default behavior.  It runs once per scheme and activity, after
+   * the activity transformers and before any signature or proof is created,
+   * and what it returns is stored in the queued messages, so the workers
+   * sign as it decided.  The callbacks of the two HTTP signature schemes are
+   * also called for the documents that an authenticated document loader
+   * fetches, with the URL that the loader was called with and the signer;
+   * their input tells the two cases apart by its `kind`.
+   * `SendActivityOptions.signing` overrides the `sign` directions for
+   * a single send, without calling the callbacks of the schemes it sets.
+   * The `verify` directions cannot be callbacks.
+   *
+   * ```typescript
+   * import { createFederation, MemoryKvStore } from "@fedify/fedify";
+   * import { Create } from "@fedify/vocab";
+   *
+   * createFederation<{ legacyActors: Set<string> }>({
+   *   kv: new MemoryKvStore(),
+   *   signaturePolicy: {
+   *     objectIntegrityProofs: {
+   *       // No new proof on the Create activities of some actors:
+   *       sign(ctx, { activity, sender }) {
+   *         if (
+   *           activity instanceof Create &&
+   *           sender.type === "actor" &&
+   *           ctx.data.legacyActors.has(sender.identifier)
+   *         ) {
+   *           return false;
+   *         }
+   *         return { prefer: ["eddsa-jcs-2022"] };
+   *       },
+   *     },
+   *   },
+   * });
+   * ```
+   *
+   * Where a callback is not called, its scheme signs by default: when
+   * an activity is forwarded with `InboxContext.forwardActivity()` or by
+   * portable inbox forwarding, when a queue worker gets a message that
+   * records no decision for the scheme, e.g., one that an application
+   * without the callback enqueued, and when a queue worker loads documents
+   * to parse a queued activity.
+   *
+   * [HTTP Signatures (draft-cavage-http-signatures-12)]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
+   * [HTTP Message Signatures (RFC 9421)]: https://www.rfc-editor.org/rfc/rfc9421
+   * [Object Integrity Proofs]: https://w3id.org/fep/8b32
+   * @throws {TypeError} Thrown when the federation is created if the policy
+   *         is invalid, e.g., a `prefer` or `allow` list is empty, or an
+   *         entry names an unsupported algorithm.  What a callback returns
+   *         is checked when it returns, and an invalid value makes the send
+   *         or the fetch fail with a `TypeError`.
+   * @since 2.5.0
+   */
+  signaturePolicy?: FederationSignaturePolicy<TContextData> | null;
 
   /**
    * The HTTP Signatures specification to use for the first signature
@@ -1295,6 +1432,9 @@ export interface FederationOptions<TContextData> {
    * alternative specification.
    *
    * Defaults to `"rfc9421"` (HTTP Message Signatures).
+   *
+   * If {@link FederationOptions.signaturePolicy} disables signing with
+   * the scheme this option names, the other scheme is used instead.
    *
    * @see {@link https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions}
    * @default `"rfc9421"`

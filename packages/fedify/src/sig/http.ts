@@ -58,6 +58,7 @@ import {
   fetchKeyDetailed,
   type FetchKeyDetailedResult,
   type FetchKeyErrorResult,
+  isSignedWithKey,
   type KeyCache,
   type PortableKeyResolvers,
   validateCryptoKey,
@@ -69,6 +70,15 @@ import {
   verifyPortableGatewayKeyDocument,
 } from "./portable-key.ts";
 import { parseKeyIdString } from "./portable-key-id.ts";
+import {
+  checkKeyAlgorithm,
+  getProofVerificationCacheVariant,
+  getVerificationPolicy,
+  isVerificationDisabled,
+  type MultipleSigningPolicy,
+  type SignaturePolicy,
+  type SignaturePolicyViolation,
+} from "./policy.ts";
 
 const DEFAULT_MAX_REDIRECTION = 20;
 const DOUBLE_KNOCK_TRANSPORT_RETRY_DELAY_MS = 100;
@@ -522,6 +532,40 @@ function parseDraftSignature(signature: string): Record<string, string> {
 }
 
 /**
+ * Whether a request carries a draft-cavage `Signature` header, rather than
+ * the `Signature` header of RFC 9421, which is a dictionary of signatures.
+ */
+function hasDraftSignature(request: Request): boolean {
+  const signature = request.headers.get("Signature");
+  if (signature == null) return false;
+  const parameters = parseDraftSignature(signature);
+  return parameters.keyId != null && parameters.signature != null;
+}
+
+/**
+ * Chooses the HTTP signature scheme to verify a request with.  A request that
+ * carries a `Signature-Input` header is verified as RFC 9421, unless
+ * the policy turns RFC 9421 off but still accepts a draft-cavage `Signature`
+ * header that the request carries as well.
+ * @param request The request.
+ * @param signaturePolicy The signature policy.
+ * @returns The spec to verify the request with.
+ */
+function chooseVerificationSpec(
+  request: Request,
+  signaturePolicy: SignaturePolicy | undefined,
+): HttpMessageSignaturesSpec {
+  return request.headers.has("Signature-Input") &&
+    !(
+      isVerificationDisabled(signaturePolicy, "httpMessageSignatures") &&
+      hasDraftSignature(request) &&
+      !isVerificationDisabled(signaturePolicy, "httpSignatures")
+    )
+    ? "rfc9421"
+    : "draft-cavage-http-signatures-12";
+}
+
+/**
  * A signature that a request claims to carry, which is not verified yet.
  * @internal
  */
@@ -548,16 +592,24 @@ export interface RequestSignature {
  * @param maxSignatures The maximum number of RFC 9421 signatures to consider,
  *                      counted the same way as by {@link verifyRequest}, so
  *                      that the signatures it ignores are not listed either.
+ * @param signaturePolicy The signature policy, which chooses the scheme
+ *                        the same way as {@link verifyRequestDetailed} does.
  * @returns The signatures; RFC 9421 ones if the request has
- *          a `Signature-Input` header, or a draft-cavage one otherwise.
+ *          a `Signature-Input` header, or a draft-cavage one otherwise or if
+ *          the policy has {@link verifyRequestDetailed} verify the request's
+ *          draft-cavage signature instead.
  * @internal
  */
 export function listRequestSignatures(
   request: Request,
   maxSignatures: number = DEFAULT_MAX_RFC9421_SIGNATURES,
+  signaturePolicy?: SignaturePolicy,
 ): RequestSignature[] {
   const signatureInput = request.headers.get("Signature-Input");
-  if (signatureInput != null) {
+  if (
+    signatureInput != null &&
+    chooseVerificationSpec(request, signaturePolicy) === "rfc9421"
+  ) {
     const signatures: RequestSignature[] = [];
     const inputs = Object.entries(parseRfc9421SignatureInput(signatureInput));
     for (const [label, input] of inputs.slice(0, maxSignatures)) {
@@ -618,19 +670,18 @@ export function selectRequestSignature(
 }
 
 /**
- * Determines the RFC 9421 algorithm identifier to sign with the given private
- * key.
- * @param privateKey The private key to sign with, which
- *                   {@link validateCryptoKey} has admitted: an
- *                   RSASSA-PKCS1-v1_5 key with SHA-256 or an Ed25519 key.
- * @returns The RFC 9421 algorithm identifier.
+ * Gets the RFC 9421 algorithm identifier of a signing key, which an
+ * `Accept-Signature` challenge may require.
  */
-function getRfc9421SigningAlgorithm(
-  privateKey: CryptoKeyLike,
-): "rsa-v1_5-sha256" | "ed25519" {
-  return privateKey.algorithm.name === "Ed25519"
-    ? "ed25519"
-    : "rsa-v1_5-sha256";
+function getRfc9421Algorithm(key: CryptoKeyLike): string | null {
+  switch (key.algorithm.name) {
+    case "RSASSA-PKCS1-v1_5":
+      return "rsa-v1_5-sha256";
+    case "Ed25519":
+      return "ed25519";
+    default:
+      return null;
+  }
 }
 
 async function signRequestRfc9421(
@@ -642,7 +693,7 @@ async function signRequestRfc9421(
   bodyBuffer?: ArrayBuffer | null,
   rfc9421Options?: Rfc9421SignRequestOptions,
 ): Promise<Request> {
-  const alg = getRfc9421SigningAlgorithm(privateKey);
+  const alg = getRfc9421Algorithm(privateKey)!;
   const url = new URL(request.url);
   const body: ArrayBuffer | null =
     bodyBuffer !== undefined
@@ -865,6 +916,22 @@ export interface VerifyRequestOptions extends VerificationObservationOptions {
    * @since 2.3.0
    */
   meterProvider?: MeterProvider;
+
+  /**
+   * The signature policy that decides which signatures are accepted.  Only
+   * the `verify` directions of its `httpSignatures` (draft-cavage) and
+   * `httpMessageSignatures` (RFC 9421) entries are used.  A signature that
+   * the policy rejects fails verification with the `"policy-rejected"`
+   * reason; a signature of a disabled scheme fails without its key being
+   * fetched.
+   *
+   * The policy is checked against the key that verifies a signature, not
+   * against the algorithm the signature declares.
+   *
+   * If omitted, every signature Fedify can verify is accepted.
+   * @since 2.5.0
+   */
+  signaturePolicy?: SignaturePolicy;
 }
 
 /**
@@ -883,6 +950,18 @@ export type VerifyRequestFailureReason =
     }
   | {
       readonly type: "noSignature";
+    }
+  | {
+      /**
+       * The signature was rejected by
+       * {@link VerifyRequestOptions.signaturePolicy}.
+       * @since 2.5.0
+       */
+      readonly type: "policy-rejected";
+      /** The ID of the key the rejected signature names, if known. */
+      readonly keyId?: URL;
+      /** Why the policy rejected the signature. */
+      readonly violation: SignaturePolicyViolation;
     };
 
 /**
@@ -931,6 +1010,62 @@ function keyFetchErrorResult(
   };
 }
 
+function policyRejectedResult(
+  keyId: URL | null,
+  violation: SignaturePolicyViolation,
+): VerifyRequestDetailedResult {
+  return {
+    verified: false,
+    reason:
+      keyId == null
+        ? { type: "policy-rejected", violation }
+        : { type: "policy-rejected", keyId, violation },
+  };
+}
+
+/**
+ * Checks the key that would verify an HTTP signature against the signature
+ * policy of the signature's scheme.
+ * @returns `null` if the key is allowed, or why it is not.
+ */
+function checkHttpSignatureKey(
+  policy: SignaturePolicy | undefined,
+  spec: HttpMessageSignaturesSpec,
+  key: CryptographicKey & { publicKey: CryptoKey },
+): SignaturePolicyViolation | null {
+  const verify = getVerificationPolicy(
+    policy,
+    spec === "rfc9421" ? "httpMessageSignatures" : "httpSignatures",
+  );
+  if (verify === false) return "scheme-disabled";
+  if (verify == null) return null;
+  return checkKeyAlgorithm(key.publicKey, verify.allow);
+}
+
+/**
+ * Gets the ID of the key that the first signature of a request names,
+ * without verifying anything.
+ */
+function getDeclaredKeyId(
+  request: Request,
+  spec: HttpMessageSignaturesSpec,
+): URL | null {
+  try {
+    if (spec === "rfc9421") {
+      const input = request.headers.get("Signature-Input");
+      if (input == null) return null;
+      const [first] = Object.values(parseRfc9421SignatureInput(input));
+      return parseKeyId(first?.keyId);
+    }
+    const signature = request.headers.get("Signature");
+    return signature == null
+      ? null
+      : parseKeyId(parseDraftSignature(signature).keyId);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Creates the resolvers of keys of FEP-ef61 portable actors, which HTTP
  * Signature verification alone passes to key lookups.
@@ -938,10 +1073,16 @@ function keyFetchErrorResult(
 function createPortableKeyResolvers(
   options: PortableGatewayKeyOptions,
 ): PortableKeyResolvers {
+  const cacheVariant = getProofVerificationCacheVariant(
+    options.signaturePolicy,
+  );
   return {
     gatewayKey: (document, actor, keyId) =>
       verifyPortableGatewayKeyDocument(document, actor, keyId, options),
     actorKey: (keyId) => resolvePortableActorKey(keyId, options),
+    // The keys are vouched for by the proofs of the portable actors'
+    // documents, which the policy may reject:
+    ...(cacheVariant == null ? {} : { cacheVariant }),
   };
 }
 
@@ -990,6 +1131,9 @@ function recordVerificationResult(
   if (result.verified === true) return;
   const reason = result.reason;
   span.setAttribute("http_signatures.failure_reason", reason.type);
+  if (reason.type === "policy-rejected") {
+    span.setAttribute("http_signatures.policy_violation", reason.violation);
+  }
   if ("keyId" in reason && reason.keyId != null) {
     span.setAttribute("http_signatures.key_id", reason.keyId.href);
   }
@@ -1058,7 +1202,10 @@ export async function verifyRequestDetailed(
           observation.attempt!.reason =
             result.reason.type === "noSignature"
               ? { type: "noSignature" }
-              : { type: "signatureVerificationFailed" };
+              : result.reason.type === "policy-rejected" &&
+                  result.reason.violation === "scheme-disabled"
+                ? { type: "policy-rejected", violation: "scheme-disabled" }
+                : { type: "signatureVerificationFailed" };
         }
         return result;
       },
@@ -1086,14 +1233,31 @@ export async function verifyRequestDetailed(
       let threw = false;
       try {
         // Choose implementation based on spec option
-        let spec = options.spec;
-        if (spec == null) {
-          spec = request.headers.has("Signature-Input")
-            ? "rfc9421"
-            : "draft-cavage-http-signatures-12";
-        }
+        const spec =
+          options.spec ??
+          chooseVerificationSpec(request, options.signaturePolicy);
 
-        if (spec === "rfc9421") {
+        const signed =
+          spec === "rfc9421"
+            ? request.headers.has("Signature-Input")
+            : request.headers.has("Signature");
+        if (
+          signed &&
+          getVerificationPolicy(
+            options.signaturePolicy,
+            spec === "rfc9421" ? "httpMessageSignatures" : "httpSignatures",
+          ) === false
+        ) {
+          // A disabled scheme fails before any key is fetched:
+          getLogger(["fedify", "sig", "http"]).debug(
+            "Failed to verify; {spec} is disabled by the signature policy.",
+            { spec },
+          );
+          result = policyRejectedResult(
+            getDeclaredKeyId(request, spec),
+            "scheme-disabled",
+          );
+        } else if (spec === "rfc9421") {
           result = await verifyRequestRfc9421(
             request,
             span,
@@ -1185,12 +1349,16 @@ async function verifyRequestDraft(
         ...options,
         [verificationObservation]: observation,
       });
-      if (
-        !result.verified &&
-        result.reason.type === "keyFetchError" &&
-        observation.check != null
-      )
-        observation.check.reason = result.reason;
+      if (!result.verified && observation.check != null) {
+        if (result.reason.type === "keyFetchError") {
+          observation.check.reason = result.reason;
+        } else if (result.reason.type === "policy-rejected") {
+          observation.check.reason = {
+            type: "policy-rejected",
+            violation: result.reason.violation,
+          };
+        }
+      }
       return result.verified ? result.key : null;
     },
   );
@@ -1209,6 +1377,7 @@ async function verifyRequestDraftInternal(
     keyCache,
     meterProvider,
     tracerProvider,
+    signaturePolicy,
     [verificationObservation]: observation,
   }: VerifyRequestOptions = {},
 ): Promise<VerifyRequestDetailedResult> {
@@ -1433,6 +1602,7 @@ async function verifyRequestDraftInternal(
           keyCache,
           tracerProvider,
           meterProvider,
+          signaturePolicy,
         }),
       }),
   );
@@ -1441,6 +1611,22 @@ async function verifyRequestDraftInternal(
     return keyFetchErrorResult(keyIdUrl, fetchError);
   }
   if (key == null) return invalidSignatureResult(keyIdUrl);
+  const violation = checkHttpSignatureKey(
+    signaturePolicy,
+    "draft-cavage-http-signatures-12",
+    key,
+  );
+  // A cached key that the policy rejects may be stale, e.g., a key since
+  // rotated to a larger one, so it is decided below, after the signature is
+  // checked, whether to look the key up again:
+  if (violation != null && !cached) {
+    logger.debug(
+      "Failed to verify; the key {keyId} is not allowed by the signature " +
+        "policy ({violation}).",
+      { keyId, violation },
+    );
+    return policyRejectedResult(keyIdUrl, violation);
+  }
   const headerNames = headers.split(/\s+/g);
   if (
     !headerNames.includes("(request-target)") ||
@@ -1478,6 +1664,48 @@ async function verifyRequestDraftInternal(
     .join("\n");
   const sig = decodeBase64(signature);
   span?.setAttribute("http_signatures.signature", encodeHex(sig));
+  if (violation != null) {
+    // The cached key is not allowed by the signature policy.  If it made
+    // the signature, the signer still uses it, so looking it up again would
+    // only fetch the same key for every request.  The key is tried, and
+    // therefore recorded as tried, only if it is an RSASSA-PKCS1-v1_5 key,
+    // as isSignedWithKey() does not try a key of another algorithm:
+    const tried = key.publicKey.algorithm.name === "RSASSA-PKCS1-v1_5";
+    if (tried) triedKey({ [verificationObservation]: observation }, key);
+    if (
+      tried &&
+      (await isSignedWithKey(
+        "RSASSA-PKCS1-v1_5",
+        key.publicKey,
+        sig,
+        new TextEncoder().encode(message),
+      ))
+    ) {
+      logger.debug(
+        "Failed to verify; the key {keyId} is not allowed by the signature " +
+          "policy ({violation}).",
+        { keyId, violation },
+      );
+      return policyRejectedResult(keyIdUrl, violation);
+    }
+    logger.debug(
+      "The cached key {keyId} is not allowed by the signature policy " +
+        "({violation}) and did not make the signature; retrying with " +
+        "the freshly fetched key...",
+      { keyId, violation },
+    );
+    return await verifyRequestDraft(originalRequest, span, metricsContext, {
+      documentLoader,
+      contextLoader,
+      timeWindow,
+      currentTime,
+      keyCache: bypassKeyCacheReads(keyCache),
+      meterProvider,
+      tracerProvider,
+      signaturePolicy,
+      [verificationObservation]: observation,
+    });
+  }
   // TODO: support other than RSASSA-PKCS1-v1_5:
   triedKey({ [verificationObservation]: observation }, key);
   const verified = await crypto.subtle.verify(
@@ -1505,6 +1733,7 @@ async function verifyRequestDraftInternal(
         keyCache: bypassKeyCacheReads(keyCache),
         meterProvider,
         tracerProvider,
+        signaturePolicy,
         [verificationObservation]: observation,
       });
     }
@@ -1735,6 +1964,7 @@ async function verifyRequestRfc9421(
     [verificationObservation]: observation,
     meterProvider,
     tracerProvider,
+    signaturePolicy,
   }: VerifyRequestOptions = {},
 ): Promise<VerifyRequestDetailedResult> {
   const logger = getLogger(["fedify", "sig", "http"]);
@@ -1821,6 +2051,7 @@ async function verifyRequestRfc9421(
           keyCache,
           tracerProvider,
           meterProvider,
+          signaturePolicy,
         }),
       }),
     );
@@ -1984,6 +2215,49 @@ async function verifyRequestRfc9421(
             setFailure(invalidSignatureResult(keyId));
             break;
           }
+          const violation = checkHttpSignatureKey(
+            signaturePolicy,
+            "rfc9421",
+            key,
+          );
+          if (violation != null) {
+            // If the cached key made the signature, the signer still uses it,
+            // so looking it up again would only fetch the same key for every
+            // request.  As in the ordinary case below, only a signature that
+            // does not match the key may have been made with a fresher copy
+            // of it, unlike, e.g., one with an unsupported algorithm:
+            const probe =
+              cached && !refreshedKeyIds.has(keyId.href)
+                ? await verifyRfc9421SignatureWithKey(
+                    request,
+                    sigInput,
+                    sigBytes,
+                    key,
+                    span,
+                    { [verificationObservation]: candidateObservation },
+                  )
+                : null;
+            if (probe != null && !probe.verified && probe.mismatched) {
+              // The cached key may be stale, e.g., a key since rotated to
+              // a larger one, so look it up again without the cache once:
+              logger.debug(
+                "The cached key {keyId} is not allowed by the signature " +
+                  "policy ({violation}); retrying with fresh key...",
+                { keyId: sigInput.keyId, violation },
+              );
+              refreshedKeyIds.add(keyId.href);
+              lookup = await lookUpKey(keyId, bypassKeyCacheReads(keyCache));
+              keyLookups.set(keyId.href, lookup);
+              continue;
+            }
+            logger.debug(
+              "Failed to verify signature {signatureName}; the key {keyId} " +
+                "is not allowed by the signature policy ({violation}).",
+              { signatureName: sigName, keyId: sigInput.keyId, violation },
+            );
+            setFailure(policyRejectedResult(keyId, violation));
+            break;
+          }
           const result = await verifyRfc9421SignatureWithKey(
             request,
             sigInput,
@@ -2014,12 +2288,16 @@ async function verifyRequestRfc9421(
           setFailure(invalidSignatureResult(keyId), result.algorithm);
           break;
         }
-        if (
-          !failure.verified &&
-          failure.reason.type === "keyFetchError" &&
-          candidateObservation.check != null
-        )
-          candidateObservation.check.reason = failure.reason;
+        if (!failure.verified && candidateObservation.check != null) {
+          if (failure.reason.type === "keyFetchError") {
+            candidateObservation.check.reason = failure.reason;
+          } else if (failure.reason.type === "policy-rejected") {
+            candidateObservation.check.reason = {
+              type: "policy-rejected",
+              violation: failure.reason.violation,
+            };
+          }
+        }
         return null;
       },
     );
@@ -2285,6 +2563,78 @@ function getAbortReason(signal: AbortSignal): unknown {
 }
 
 /**
+ * A key pair that signs HTTP requests.
+ * @internal
+ */
+export interface HttpSigningIdentity {
+  readonly keyId: URL;
+  readonly privateKey: CryptoKeyLike;
+}
+
+/**
+ * The identities to sign an HTTP request with, per HTTP signature scheme.
+ * A request is signed only with the schemes that have an identity, and is
+ * never retried with a scheme that has none.
+ * @internal
+ */
+export interface HttpSigningPlan {
+  /** The identity for HTTP Message Signatures (RFC 9421). */
+  readonly rfc9421?: HttpSigningIdentity;
+  /**
+   * How many HTTP Message Signatures (RFC 9421) a request may carry, if
+   * an explicit signing policy says so.  With `"first-match"`, a request
+   * carries a single signature, so an `Accept-Signature` challenge that
+   * asks for more than one is not answered.  If omitted, every signature
+   * a challenge asks for is made.
+   */
+  readonly rfc9421Mode?: NonNullable<MultipleSigningPolicy<unknown>["mode"]>;
+  /** The identity for HTTP Signatures (draft-cavage-http-signatures-12). */
+  readonly draft?: HttpSigningIdentity;
+}
+
+/**
+ * Turns a single identity into a plan that signs with it in both schemes,
+ * as {@link doubleKnock} does, and leaves a plan as is.
+ * @internal
+ */
+export function toHttpSigningPlan(
+  signing: HttpSigningIdentity | HttpSigningPlan,
+): HttpSigningPlan {
+  return "keyId" in signing ? { rfc9421: signing, draft: signing } : signing;
+}
+
+function getPlanIdentity(
+  plan: HttpSigningPlan,
+  spec: HttpMessageSignaturesSpec,
+): HttpSigningIdentity | undefined {
+  return spec === "rfc9421" ? plan.rfc9421 : plan.draft;
+}
+
+/**
+ * Whether the plan can actually sign with the spec.  Unlike
+ * {@link getPlanIdentity}, which reflects only the signing policy, this also
+ * accounts for draft-cavage being able to sign only with RSASSA-PKCS1-v1_5
+ * keys.
+ */
+function canSignWith(
+  plan: HttpSigningPlan,
+  spec: HttpMessageSignaturesSpec,
+): boolean {
+  const identity = getPlanIdentity(plan, spec);
+  return (
+    identity != null &&
+    (spec === "rfc9421" ||
+      identity.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5")
+  );
+}
+
+function getOtherSpec(
+  spec: HttpMessageSignaturesSpec,
+): HttpMessageSignaturesSpec {
+  return spec === "rfc9421" ? "draft-cavage-http-signatures-12" : "rfc9421";
+}
+
+/**
  * Opens a fetch session for a hop of a double-knock request.
  * @param url The URL of the hop.
  * @returns The session.  It must be closed.
@@ -2323,7 +2673,7 @@ export async function doubleKnock(
 ): Promise<Response> {
   const { response } = await doubleKnockCore(
     request,
-    identity,
+    toHttpSigningPlan(identity),
     options,
     openGlobalFetchHop,
   );
@@ -2337,7 +2687,8 @@ export async function doubleKnock(
  * so `consume` must read or cancel the response body before it returns.
  * This is not exported from any entry point.
  * @param request The request to send.
- * @param identity The identity to use for signing the request.
+ * @param signing The identity to use for signing the request, or the
+ *                identities to use for each HTTP signature scheme.
  * @param options The options for double-knock requests.
  * @param openHop The function to open a session for each hop.  The session of
  *                a hop is closed before the next hop is opened.
@@ -2347,7 +2698,7 @@ export async function doubleKnock(
  */
 export async function doubleKnockScoped<T>(
   request: Request,
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  signing: HttpSigningIdentity | HttpSigningPlan,
   options: DoubleKnockOptions,
   openHop: DoubleKnockOpenHop,
   consume: (response: Response) => Promise<T>,
@@ -2355,7 +2706,7 @@ export async function doubleKnockScoped<T>(
 ): Promise<T> {
   const { response, session } = await doubleKnockCore(
     request,
-    identity,
+    toHttpSigningPlan(signing),
     options,
     openHop,
     observation,
@@ -2416,13 +2767,29 @@ function cancelResponseBody(response: Response, url: string): void {
 
 async function doubleKnockCore(
   request: Request,
-  identity: { keyId: URL; privateKey: CryptoKeyLike },
+  plan: HttpSigningPlan,
   options: DoubleKnockOptions,
   openHop: DoubleKnockOpenHop,
   observation?: DoubleKnockObservation,
 ): Promise<DoubleKnockHop> {
   const { specDeterminer, log, tracerProvider, signal } = options;
+  if (plan.rfc9421 == null && plan.draft == null) {
+    throw new TypeError("No identity to sign the request with.");
+  }
   signal?.throwIfAborted();
+  const signWith = (
+    target: Request,
+    spec: HttpMessageSignaturesSpec,
+    rfc9421?: Rfc9421SignRequestOptions,
+  ): Promise<Request> => {
+    const identity = getPlanIdentity(plan, spec)!;
+    return signRequest(target, identity.privateKey, identity.keyId, {
+      spec,
+      tracerProvider,
+      body,
+      ...(rfc9421 == null ? {} : { rfc9421 }),
+    });
+  };
   const maximumRedirection = options.maxRedirection ?? DEFAULT_MAX_REDIRECTION;
   const visited = new Set<string>();
 
@@ -2439,25 +2806,35 @@ async function doubleKnockCore(
     for (let redirected = 0; ; redirected++) {
       visited.add(request.url);
       const origin = new URL(request.url).origin;
-      // Only RSASSA-PKCS1-v1_5 keys can sign with draft-cavage, so other keys
-      // always start with RFC 9421, whatever spec the origin remembers:
-      const firstTrySpec: HttpMessageSignaturesSpec =
-        specDeterminer == null ||
-        identity.privateKey.algorithm.name !== "RSASSA-PKCS1-v1_5"
+      const determinedSpec: HttpMessageSignaturesSpec =
+        specDeterminer == null
           ? "rfc9421"
           : await observeDoubleKnockOperation(observation, "spec-lookup", () =>
               specDeterminer.determineSpec(origin),
             );
+      // A spec that the policy disables is ignored, and is not overwritten
+      // either, since it may become usable again once the policy changes:
+      const rememberable = getPlanIdentity(plan, determinedSpec) != null;
+      // Only RSASSA-PKCS1-v1_5 keys can sign with draft-cavage, so other keys
+      // start with RFC 9421, whatever spec the origin remembers; the spec
+      // they succeed with is remembered as usual.  A spec without any identity
+      // is never chosen, so that signing fails with a meaningful error:
+      const firstTrySpec =
+        canSignWith(plan, determinedSpec) ||
+        getPlanIdentity(plan, getOtherSpec(determinedSpec)) == null
+          ? determinedSpec
+          : getOtherSpec(determinedSpec);
+      const rememberSpec = (spec: HttpMessageSignaturesSpec) =>
+        observeDoubleKnockOperation(observation, "post-response", () =>
+          rememberable
+            ? (specDeterminer?.rememberSpec(origin, spec) ?? Promise.resolve())
+            : Promise.resolve(),
+        );
       signal?.throwIfAborted();
       let signedRequest = await observeDoubleKnockOperation(
         observation,
         "signing",
-        () =>
-          signRequest(request, identity.privateKey, identity.keyId, {
-            spec: firstTrySpec,
-            tracerProvider,
-            body,
-          }),
+        () => signWith(request, firstTrySpec),
       );
       signal?.throwIfAborted();
       log?.(signedRequest);
@@ -2486,24 +2863,47 @@ async function doubleKnockCore(
         // RFC 9421 §5: If the response includes an Accept-Signature header,
         // attempt a challenge-driven retry before falling back to spec-swap.
         const acceptSigHeader = response.headers.get("Accept-Signature");
-        if (acceptSigHeader != null) {
+        const challengeIdentity = plan.rfc9421;
+        const localAlg =
+          challengeIdentity == null
+            ? null
+            : getRfc9421Algorithm(challengeIdentity.privateKey);
+        if (
+          acceptSigHeader != null &&
+          challengeIdentity != null &&
+          localAlg != null
+        ) {
           const entries = validateAcceptSignature(
             parseAcceptSignature(acceptSigHeader),
             request,
           );
-          const localKeyId = identity.keyId.href;
-          const localAlg = getRfc9421SigningAlgorithm(identity.privateKey);
+          const localKeyId = challengeIdentity.keyId.href;
+          const compatible = entries.flatMap((entry) => {
+            const rfc9421 = fulfillAcceptSignature(entry, localKeyId, localAlg);
+            return rfc9421 == null ? [] : [{ entry, rfc9421 }];
+          });
           // RFC 9421 §5: "The target message of an Accept-Signature field MUST
           // include all labeled signatures indicated in the Accept-Signature
           // field."  We therefore accumulate every compatible entry's signature
           // into challengeRequest before sending a single retry, rather than
-          // stopping at the first success.
+          // stopping at the first success.  A policy that allows a single
+          // signature therefore cannot answer a challenge that asks for more,
+          // whether or not the local key could make all of them, since
+          // answering only some of them does not fulfill the challenge:
+          const declined =
+            plan.rfc9421Mode === "first-match" && entries.length > 1;
+          if (declined) {
+            logger.debug(
+              "Not answering the Accept-Signature challenge, which asks for " +
+                "{count} signatures, since the signature policy allows only " +
+                "one HTTP Message Signature per request.",
+              { count: entries.length },
+            );
+          }
           let fulfilled = false;
           let challengeRequest: Request | undefined;
-          for (const entry of entries) {
+          for (const { entry, rfc9421 } of declined ? [] : compatible) {
             signal?.throwIfAborted();
-            const rfc9421 = fulfillAcceptSignature(entry, localKeyId, localAlg);
-            if (rfc9421 == null) continue;
             logger.debug(
               "Received Accept-Signature challenge; accumulating " +
                 "label {label} and components {components}.",
@@ -2512,16 +2912,10 @@ async function doubleKnockCore(
             try {
               // Pass the previously-signed request so that Signature-Input /
               // Signature headers are appended to rather than overwritten.
-              challengeRequest = await signRequest(
+              challengeRequest = await signWith(
                 challengeRequest ?? request,
-                identity.privateKey,
-                identity.keyId,
-                {
-                  spec: "rfc9421",
-                  tracerProvider,
-                  body,
-                  rfc9421,
-                },
+                "rfc9421",
+                rfc9421,
               );
               fulfilled = true;
             } catch (error) {
@@ -2549,13 +2943,7 @@ async function doubleKnockCore(
           if (fulfilled && !isRedirectResponse(response)) {
             if (response.status < 300) {
               observation?.response(response, "final");
-              await observeDoubleKnockOperation(
-                observation,
-                "post-response",
-                () =>
-                  specDeterminer?.rememberSpec(origin, "rfc9421") ??
-                  Promise.resolve(),
-              );
+              await rememberSpec("rfc9421");
               return { response, session };
             }
             if (response.status !== 400 && response.status !== 401) {
@@ -2566,18 +2954,25 @@ async function doubleKnockCore(
           // Otherwise use the legacy fallback, or follow the redirect below.
         }
 
-        // The draft-cavage fallback can sign only with RSASSA-PKCS1-v1_5 keys:
-        if (
-          !isRedirectResponse(response) &&
-          identity.privateKey.algorithm.name === "RSASSA-PKCS1-v1_5"
-        ) {
+        const spec = getOtherSpec(firstTrySpec);
+        // The draft-cavage fallback can sign only with RSASSA-PKCS1-v1_5 keys,
+        // and neither spec is retried when the policy disables it:
+        if (!isRedirectResponse(response) && !canSignWith(plan, spec)) {
+          logger.debug(
+            "Failed to verify with the spec {spec} ({status} {statusText}); " +
+              "not retrying with spec {secondSpec}, which cannot be used for " +
+              "signing.",
+            {
+              spec: firstTrySpec,
+              secondSpec: spec,
+              status: response.status,
+              statusText: response.statusText,
+            },
+          );
+        } else if (!isRedirectResponse(response)) {
           observation?.response(response, "intermediate");
           // verification failed; retry with the other spec of HTTP Signatures
           // (double-knocking; see https://swicg.github.io/activitypub-http-signature/#how-to-upgrade-supported-versions)
-          const spec =
-            firstTrySpec === "draft-cavage-http-signatures-12"
-              ? "rfc9421"
-              : "draft-cavage-http-signatures-12";
           getLogger(["fedify", "sig", "http"]).debug(
             "Failed to verify with the spec {spec} ({status} {statusText}); retrying with spec {secondSpec}... (double-knocking)",
             {
@@ -2593,12 +2988,7 @@ async function doubleKnockCore(
           signedRequest = await observeDoubleKnockOperation(
             observation,
             "signing",
-            () =>
-              signRequest(request, identity.privateKey, identity.keyId, {
-                spec,
-                tracerProvider,
-                body,
-              }),
+            () => signWith(request, spec),
           );
           signal?.throwIfAborted();
           log?.(signedRequest);
@@ -2615,23 +3005,12 @@ async function doubleKnockCore(
             response.status !== 401
           ) {
             observation?.response(response, "final");
-            await observeDoubleKnockOperation(
-              observation,
-              "post-response",
-              () =>
-                specDeterminer?.rememberSpec(origin, spec) ?? Promise.resolve(),
-            );
+            await rememberSpec(spec);
           }
         }
       } else if (!firstRedirected) {
         observation?.response(response, "final");
-        await observeDoubleKnockOperation(
-          observation,
-          "post-response",
-          () =>
-            specDeterminer?.rememberSpec(origin, firstTrySpec) ??
-            Promise.resolve(),
-        );
+        await rememberSpec(firstTrySpec);
       }
       if (!isRedirectResponse(response)) {
         observation?.response(response, "final");

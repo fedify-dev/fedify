@@ -25,6 +25,7 @@ import {
   isPortableUri,
   isSamePublicKey,
 } from "./portable-key-id.ts";
+import type { SignaturePolicy } from "./policy.ts";
 import { verifyPortableObjectProofWithRoot } from "./proof.ts";
 
 const logger = getLogger(["fedify", "sig", "key"]);
@@ -75,6 +76,11 @@ export interface PortableGatewayKeyOptions {
   readonly keyCache?: KeyCache;
   readonly tracerProvider?: TracerProvider;
   readonly meterProvider?: MeterProvider;
+  /**
+   * The signature policy applied to the Object Integrity Proof of the
+   * portable actor's document.
+   */
+  readonly signaturePolicy?: SignaturePolicy;
 }
 
 /**
@@ -174,6 +180,7 @@ async function verifyPortableKeyDocument(
       keyCache: options.keyCache,
       tracerProvider: options.tracerProvider,
       meterProvider: options.meterProvider,
+      signaturePolicy: options.signaturePolicy,
     });
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;

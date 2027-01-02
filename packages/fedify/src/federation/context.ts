@@ -24,6 +24,7 @@ import type { MeterProvider, TracerProvider } from "@opentelemetry/api";
 import type { GetNodeInfoOptions } from "../nodeinfo/client.ts";
 import type { JsonValue, NodeInfo } from "../nodeinfo/types.ts";
 import type { GetKeyOwnerOptions } from "../sig/owner.ts";
+import type { SigningSettings } from "../sig/policy.ts";
 import type { ConstructorWithTypeId, Federation } from "./federation.ts";
 import type { InboxAuthenticationEvidence } from "./inbox-authentication.ts";
 import type { SenderKeyPair } from "./send.ts";
@@ -1917,6 +1918,41 @@ export interface SendActivityOptions {
   readonly normalizeExistingProofs?: boolean;
 
   /**
+   * How each signature scheme signs this send, in place of the `sign`
+   * settings of `FederationOptions.signaturePolicy`.  Each property takes
+   * what the `sign` setting of the scheme takes: `false` creates no
+   * signature of the scheme, `"default"` signs the way Fedify does by
+   * default, whatever the policy says, and a signing policy with a `prefer`
+   * list signs as it says.  A scheme that is omitted keeps the setting of
+   * the policy.  A scheme that is set here does not call its signing
+   * callback in the policy.
+   *
+   * ``` typescript
+   * await ctx.sendActivity({ identifier: "alice" }, recipient, activity, {
+   *   signing: {
+   *     // No Linked Data Signature for this activity:
+   *     linkedDataSignatures: false,
+   *     // One Object Integrity Proof with an Ed25519 key:
+   *     objectIntegrityProofs: { prefer: ["eddsa-jcs-2022"] },
+   *   },
+   * });
+   * ```
+   *
+   * The settings apply to the signatures that Fedify creates for the send.
+   * A signature or a proof that the activity already carries is handled as
+   * it is without them.  When the activity is enqueued, the settings are
+   * stored in the queued messages, so the workers that fan out and deliver
+   * the activity, including retries, sign as they say; workers have to run
+   * a version of Fedify that knows the settings before such messages are
+   * enqueued.
+   *
+   * @throws {TypeError} Thrown by `Context.sendActivity()` if the settings
+   *         are invalid, e.g., a `prefer` list is empty.
+   * @since 2.5.0
+   */
+  readonly signing?: SigningSettings;
+
+  /**
    * The base URIs to exclude from the recipients' inboxes.  It is useful
    * for excluding the recipients having the same shared inbox with the sender.
    *
@@ -1958,9 +1994,16 @@ export interface SendActivityOptionsForCollection extends SendActivityOptions {
 
 /**
  * Options for {@link InboxContext.forwardActivity} method.
+ *
+ * It has no {@link SendActivityOptions.signing} option: forwarding creates
+ * no Linked Data Signature or Object Integrity Proof, and signs its HTTP
+ * requests according to `FederationOptions.signaturePolicy`.
  * @since 1.0.0
  */
-export type ForwardActivityOptions = Omit<SendActivityOptions, "fanout"> & {
+export type ForwardActivityOptions = Omit<
+  SendActivityOptions,
+  "fanout" | "signing"
+> & {
   /**
    * Whether to skip forwarding the activity if it is not signed, i.e., it has
    * neither Linked Data Signatures nor Object Integrity Proofs.

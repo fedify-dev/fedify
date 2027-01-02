@@ -338,7 +338,9 @@ federation
     own proofs.  See the [*Portable actors* section](./inbox.md#portable-actors)
     and the [*Compound portable objects*
     section](./inbox.md#compound-portable-objects) of the *Inbox listeners*
-    chapter.
+    chapter.  So if the [`signaturePolicy`](./federation.md#signaturepolicy)
+    option turns off verifying Object Integrity Proofs, Fedify rejects every
+    activity of a portable actor.
  -  Accessors such as `~Follow.getActor()` verify the portable objects they
     fetch, since activities that inboxes receive use
     `~Context.verifyPortableObject` by default.  See the [*Default verifiers*
@@ -358,7 +360,9 @@ before sending them, as the `Accept` above is, and pass
 `normalizeExistingProofs: true` to `~Context.sendActivity()` so that the
 activity is sent in the form that the proof covers.  If an activity embeds a
 portable object, such as the `Note` of a `Create`, sign the object first, and
-then the activity:
+then the activity.  Fedify keeps these proofs even if
+the [`signaturePolicy`](./federation.md#signaturepolicy) option turns off
+creating Object Integrity Proofs:
 
 ~~~~ typescript twoslash
 import { type Context, signObject } from "@fedify/fedify";

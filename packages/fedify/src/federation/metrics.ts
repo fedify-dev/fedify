@@ -218,7 +218,9 @@ export type HttpSignatureMetricAlgorithm =
  */
 export type HttpSignatureMetricFailureReason =
   | "invalidSignature"
-  | "keyFetchError";
+  | "keyFetchError"
+  /** @since 2.5.0 */
+  | "policy-rejected";
 
 /**
  * The reason a custom background task terminated unsuccessfully, emitted as the

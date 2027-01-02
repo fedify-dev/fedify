@@ -29,8 +29,13 @@ import {
 } from "@std/assert";
 import { encodeBase64 } from "byte-encodings/base64";
 import fetchMock from "fetch-mock";
-import { signRequest, verifyRequestDetailed } from "../sig/http.ts";
+import {
+  type HttpMessageSignaturesSpec,
+  signRequest,
+  verifyRequestDetailed,
+} from "../sig/http.ts";
 import { signJsonLd } from "../sig/ld.ts";
+import type { SignaturePolicy } from "../sig/policy.ts";
 import { signObject } from "../sig/proof.ts";
 import {
   ed25519PrivateKey,
@@ -1242,12 +1247,12 @@ test("Federation.fetch() signs queued forwarded portable inbox deliveries with g
   assertEquals(queue.outbox.length, 2);
   const expectedKeyId = `${compatibleAliceId()}#key-2`;
   for (const message of queue.outbox) {
-    // Only the RSA key, which signs the request, is queued:
+    // All the gateway keys are queued, so that the worker chooses among them
+    // with the signature policy in effect when it delivers the activity:
     assertEquals(
       message.keys.map((k) => k.keyId),
-      [expectedKeyId],
+      [`${compatibleAliceId()}#main-key`, expectedKeyId],
     );
-    assertEquals(message.keys[0].privateKey.kty, "RSA");
   }
   const requests = captureGatewayRequests();
   try {
@@ -1261,6 +1266,187 @@ test("Federation.fetch() signs queued forwarded portable inbox deliveries with g
   const loader = await createGatewayLoader(aliceKeyPairs);
   for (const request of requests) {
     await assertSignedBy(request, expectedKeyId, loader);
+  }
+});
+
+const rsa3072GatewayKeyPair = (await crypto.subtle.generateKey(
+  {
+    name: "RSASSA-PKCS1-v1_5",
+    modulusLength: 3072,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  },
+  true,
+  ["sign", "verify"],
+)) as CryptoKeyPair;
+
+test("Federation.fetch() signs forwarded portable inbox deliveries according to the signature policy", async (t) => {
+  const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+  const rsa3072 = { ...rsa, minModulusLength: 3072 } as const;
+  const rsa4096 = { ...rsa, minModulusLength: 4096 } as const;
+  // The 2048-bit key is the first RSA key, which signs by default:
+  const aliceKeyPairs = [rsaGatewayKeyPair, rsa3072GatewayKeyPair];
+  const cases: [
+    string,
+    SignaturePolicy,
+    // The fragment of the expected key ID, or null if unsigned:
+    string | null,
+    HttpMessageSignaturesSpec | null,
+  ][] = [
+    [
+      "a preferred key that is not the first RSA key",
+      {
+        httpSignatures: { sign: { prefer: [rsa3072] } },
+        httpMessageSignatures: { sign: { prefer: [rsa3072] } },
+      },
+      "#key-2",
+      "rfc9421",
+    ],
+    [
+      "RFC 9421 turned off",
+      { httpMessageSignatures: { sign: false } },
+      "#main-key",
+      "draft-cavage-http-signatures-12",
+    ],
+    [
+      "no key matches",
+      {
+        httpSignatures: { sign: { prefer: [rsa4096] } },
+        httpMessageSignatures: { sign: { prefer: [rsa4096] } },
+      },
+      null,
+      null,
+    ],
+    [
+      "both HTTP signature schemes turned off",
+      {
+        httpSignatures: { sign: false },
+        httpMessageSignatures: { sign: false },
+      },
+      null,
+      null,
+    ],
+  ];
+  const loader = await createGatewayLoader(aliceKeyPairs);
+  const check = async (
+    requests: readonly CapturedRequest[],
+    fragment: string | null,
+    spec: HttpMessageSignaturesSpec | null,
+  ) => {
+    assertEquals(requests.length, 2);
+    for (const request of requests) {
+      if (fragment == null) {
+        assertEquals(signatureKeyId(request.headers), undefined);
+        continue;
+      }
+      assertEquals(request.headers.has("Signature-Input"), spec === "rfc9421");
+      await assertSignedBy(request, compatibleAliceId() + fragment, loader);
+    }
+  };
+  for (const [name, signaturePolicy, fragment, spec] of cases) {
+    await t.step(`${name} (immediate)`, async () => {
+      const requests = captureGatewayRequests();
+      try {
+        const { federation, received } = setup({
+          aliceKeyPairs,
+          mapPortableActorId: mapAlice,
+          // The mocked gateways are not resolved:
+          options: { allowPrivateAddress: true, signaturePolicy },
+        });
+        const response = await federation.fetch(
+          post(inboxUrl(), await signedFollow()),
+          { contextData: undefined },
+        );
+        assertEquals(response.status, 202);
+        assertEquals(received.length, 1);
+      } finally {
+        fetchMock.hardReset();
+      }
+      await check(requests, fragment, spec);
+    });
+    await t.step(`${name} (queued)`, async () => {
+      const queue = new RecordingQueue();
+      const { federation } = setup({
+        queue,
+        aliceKeyPairs,
+        mapPortableActorId: mapAlice,
+        // The mocked gateways are not resolved:
+        options: { allowPrivateAddress: true, signaturePolicy },
+      });
+      const response = await federation.fetch(
+        post(inboxUrl(), await signedFollow()),
+        { contextData: undefined },
+      );
+      assertEquals(response.status, 202);
+      assertEquals(queue.outbox.length, 2);
+      // All the gateway keys are queued, whatever the policy chooses, so
+      // that the worker can follow the policy in effect when it delivers:
+      for (const message of queue.outbox) {
+        assertEquals(
+          message.keys.map((k) => k.keyId),
+          ["#main-key", "#key-2"].map((f) => compatibleAliceId() + f),
+        );
+      }
+      const requests = captureGatewayRequests();
+      try {
+        for (const message of queue.outbox) {
+          await federation.processQueuedTask(undefined, message);
+        }
+      } finally {
+        fetchMock.hardReset();
+      }
+      await check(requests, fragment, spec);
+    });
+  }
+});
+
+test("Federation.fetch() signs queued forwarded portable inbox deliveries according to the worker's signature policy", async () => {
+  const rsa3072 = {
+    name: "RSASSA-PKCS1-v1_5",
+    hash: "SHA-256",
+    minModulusLength: 3072,
+  } as const;
+  // The default policy of the producer chooses the 2048-bit key:
+  const aliceKeyPairs = [rsaGatewayKeyPair, rsa3072GatewayKeyPair];
+  const queue = new RecordingQueue();
+  const { federation: producer } = setup({
+    queue,
+    aliceKeyPairs,
+    mapPortableActorId: mapAlice,
+    // The mocked gateways are not resolved:
+    options: { allowPrivateAddress: true },
+  });
+  const response = await producer.fetch(
+    post(inboxUrl(), await signedFollow()),
+    { contextData: undefined },
+  );
+  assertEquals(response.status, 202);
+  assertEquals(queue.outbox.length, 2);
+  // The worker's policy, which is in effect when it delivers the activity,
+  // requires 3072 bits in both HTTP signature schemes:
+  const { federation: worker } = setup({
+    aliceKeyPairs,
+    mapPortableActorId: mapAlice,
+    options: {
+      allowPrivateAddress: true,
+      signaturePolicy: {
+        httpSignatures: { sign: { prefer: [rsa3072] } },
+        httpMessageSignatures: { sign: { prefer: [rsa3072] } },
+      },
+    },
+  });
+  const requests = captureGatewayRequests();
+  try {
+    for (const message of queue.outbox) {
+      await worker.processQueuedTask(undefined, message);
+    }
+  } finally {
+    fetchMock.hardReset();
+  }
+  assertEquals(requests.length, 2);
+  const loader = await createGatewayLoader(aliceKeyPairs);
+  for (const request of requests) {
+    await assertSignedBy(request, `${compatibleAliceId()}#key-2`, loader);
   }
 });
 
@@ -1297,13 +1483,6 @@ test("Federation.fetch() forwards portable inbox deliveries unsigned without gat
       },
     ],
     ["without key pairs", { mapPortableActorId: mapAlice }],
-    [
-      "without an RSA key",
-      {
-        aliceKeyPairs: [otherKeyPair],
-        mapPortableActorId: mapAlice,
-      },
-    ],
   ];
   for (const [name, options] of cases) {
     await t.step(name, async () => {
@@ -1319,6 +1498,43 @@ test("Federation.fetch() forwards portable inbox deliveries unsigned without gat
       for (const message of queue.outbox) assertEquals(message.keys, []);
     });
   }
+  await t.step("without an RSA key", async () => {
+    const queue = new RecordingQueue();
+    const { federation, received } = setup({
+      queue,
+      aliceKeyPairs: [otherKeyPair],
+      mapPortableActorId: mapAlice,
+      // The mocked gateways are not resolved:
+      options: { allowPrivateAddress: true },
+    });
+    const response = await federation.fetch(
+      post(inboxUrl(), await signedFollow()),
+      { contextData: undefined },
+    );
+    assertEquals(response.status, 202);
+    assertEquals(received.length, 1);
+    assertEquals(queue.outbox.length, 2);
+    // The Ed25519 key is queued, since the worker's policy may prefer it for
+    // RFC 9421, but without such a policy nothing signs with it:
+    for (const message of queue.outbox) {
+      assertEquals(
+        message.keys.map((k) => k.keyId),
+        [`${compatibleAliceId()}#main-key`],
+      );
+    }
+    const requests = captureGatewayRequests();
+    try {
+      for (const message of queue.outbox) {
+        await federation.processQueuedTask(undefined, message);
+      }
+    } finally {
+      fetchMock.hardReset();
+    }
+    assertEquals(requests.length, 2);
+    for (const request of requests) {
+      assertEquals(signatureKeyId(request.headers), undefined);
+    }
+  });
 });
 
 test("Federation.fetch() signs forwarded portable inbox deliveries if the mapper returns an equivalent ID", async (t) => {
@@ -1562,11 +1778,13 @@ async function deliverToGateway(
     kv,
     maxTargets,
     maxHttpSignatures,
+    signaturePolicy,
   }: {
     loader: DocumentLoader;
     kv?: KvStore;
     maxTargets?: number;
     maxHttpSignatures?: number;
+    signaturePolicy?: SignaturePolicy;
   },
 ): Promise<{ response: Response; queue: RecordingQueue; kv: KvStore }> {
   const queue = new RecordingQueue();
@@ -1580,6 +1798,7 @@ async function deliverToGateway(
     options: {
       documentLoaderFactory: () => loader,
       maxHttpSignatures,
+      signaturePolicy,
       ...(maxTargets == null
         ? {}
         : { portableInboxForwarding: { maxTargets } }),
@@ -1632,6 +1851,35 @@ test("Federation.fetch() does not forward portable inbox deliveries back to the 
     );
     assertEquals(forwardedGateways(queue), [GATEWAY3]);
   });
+  await t.step(
+    "with an extraneous Signature-Input header while RFC 9421 is off",
+    async () => {
+      const signed = await signDelivery(await signedFollow());
+      // An extraneous Signature-Input header, which would make the request
+      // be verified as RFC 9421 unless the policy turns it off:
+      const headers = new Headers(signed.headers);
+      headers.set(
+        "Signature-Input",
+        'sig1=("@method");keyid="https://unrelated.example/key"',
+      );
+      const { response, queue } = await deliverToGateway(
+        new Request(signed.url, {
+          method: "POST",
+          headers,
+          body: await signed.text(),
+        }),
+        {
+          loader: gatewayLoader,
+          maxTargets: 1,
+          signaturePolicy: { httpMessageSignatures: { verify: false } },
+        },
+      );
+      assertEquals(response.status, 202);
+      // The sending gateway is identified by its draft-cavage signature, so
+      // it does not take the only forwarding slot:
+      assertEquals(forwardedGateways(queue), [GATEWAY3]);
+    },
+  );
   await t.step("with an unrelated signature first", async () => {
     const { loader, urls } = recordLoader(gatewayLoader);
     const json = await signedFollow();

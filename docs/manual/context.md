@@ -484,6 +484,13 @@ which is authenticated as the actor with an identifier of
 actor `2bd304f9-36b3-44f0-bf0b-29124aafcbb4` to see the following collection,
 the `getFollowing()` method returns the following collection.
 
+The [`signaturePolicy`](./federation.md#signaturepolicy) option decides which
+HTTP signature schemes sign the requests of the loader, and with which keys.
+If it has a [signing
+callback](./federation.md#deciding-how-to-sign-in-a-callback) for an HTTP
+signature scheme, the callback is called each time the loader is called, with
+the URL to load, so it can decide differently for each remote server.
+
 > [!TIP]
 > Inside a personal inbox listener, the `Context.documentLoader` property is
 > automatically set to an authenticated `DocumentLoader` object that is

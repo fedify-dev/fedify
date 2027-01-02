@@ -369,6 +369,73 @@ store.
 See the [*Getting an authenticated `DocumentLoader`*
 section](./context.md#getting-an-authenticated-documentloader) for details.
 
+If you set this property, the [`signaturePolicy`](#signaturepolicy) option
+chooses the key that the factory gets, and Fedify also puts the policy in
+the `signaturePolicy` property of the options that the factory gets, and
+the keys that the policy chooses for each HTTP signature scheme in their
+`signingKeys` property.  The policy can choose different keys for HTTP Message
+Signatures and HTTP Signatures, while the factory gets a single key: the one
+for HTTP Message Signatures, or for HTTP Signatures if the policy chooses no
+key for the former.  So the factory gets an Ed25519 key if the policy prefers
+one for HTTP Message Signatures, and a loader made with that key alone signs
+requests only with HTTP Message Signatures.  A factory that passes its options
+on to
+`getAuthenticatedDocumentLoader()` therefore signs requests with the same
+keys as the default loader, e.g., it does not sign requests with a scheme
+that the policy turns off:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import {
+  createFederation,
+  getAuthenticatedDocumentLoader,
+} from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  authenticatedDocumentLoaderFactory: (identity, options) => {
+    const loader = getAuthenticatedDocumentLoader(identity, options);
+    return (url, loaderOptions) => {
+      console.debug("Fetching %s as %s", url, identity.keyId.href);
+      return loader(url, loaderOptions);
+    };
+  },
+  signaturePolicy: {
+    httpMessageSignatures: { sign: false },
+  },
+});
+~~~~
+
+The options are typed as `AuthenticatedDocumentLoaderFactoryOptions`, so
+a factory can read their `signaturePolicy` and `signingKeys` properties
+without a type assertion.  A factory that signs requests in its own way
+decides how they are signed.  If it passes its options on to
+`getAuthenticatedDocumentLoader()` with another key than the one it gets,
+it should remove `signingKeys` from them, since the `signingKeys` take
+the place of the key that `getAuthenticatedDocumentLoader()` gets.
+
+If no key satisfies the `prefer` list of a scheme, which then does not sign
+the requests, `getAuthenticatedDocumentLoader()` logs a warning whenever it
+makes a loader.  Fedify has already diagnosed the `signaturePolicy` and
+`signingKeys` that it gives the factory, so a loader made with those very
+values, e.g., by passing the options on as they are, does not warn again,
+while one made with another policy or other keys does.
+
+If the policy has a [signing callback](#deciding-how-to-sign-in-a-callback)
+for an HTTP signature scheme, how to sign is decided for each document, after
+the factory has been called.  The factory then gets the key that would sign
+if every callback chose the default behavior, and `signingKeys` is a function
+that takes the URL of a document, calls the callbacks, and returns the keys
+that they choose.  `getAuthenticatedDocumentLoader()` calls the function each
+time its loader is called, and signs every request that follows from that
+call, i.e., redirects, alternate document links, and signature retries, with
+the keys that it returned, or with no signature if it returned none.
+So a factory that passes its options on still signs as the default loader
+does, while a factory that reads `signingKeys` has to tell the two forms
+apart.
+
 ### `contextLoaderFactory`
 
 *This API is available since Fedify 1.4.0.*
@@ -542,6 +609,9 @@ Available options are:
 
 Defaults to `"rfc9421"`.
 
+If the [`signaturePolicy`](#signaturepolicy) option turns off signing with
+the specification named here, Fedify starts with the other one instead.
+
 [HTTP Signatures]: https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12
 [RFC 9421]: https://www.rfc-editor.org/rfc/rfc9421
 
@@ -558,6 +628,495 @@ a single request make Fedify fetch any number of keys.
 
 Defaults to `3`.  See also the [*Requests with several RFC 9421 signatures*
 section](./inbox.md#requests-with-several-rfc-9421-signatures).
+
+### `signaturePolicy`
+
+*This API is available since Fedify 2.5.0.*
+
+Configures how Fedify signs what it sends and which signatures it accepts, for
+each of the four signature schemes of the fediverse, separately in each
+direction:
+
+`httpSignatures`
+:   [HTTP Signatures] (draft-cavage-http-signatures-12) of HTTP requests.
+
+`httpMessageSignatures`
+:   [RFC 9421] HTTP Message Signatures of HTTP requests.
+
+`linkedDataSignatures`
+:   [Linked Data Signatures](./send.md#linked-data-signatures) of activities.
+
+`objectIntegrityProofs`
+:   [Object Integrity Proofs](./send.md#object-integrity-proofs) of objects and
+    activities.
+
+Each scheme takes a `sign` and a `verify` setting:
+
+ -  `sign: false` makes Fedify send nothing signed with the scheme.
+    `sign: { prefer: [...] }` lists, in order of preference, what to sign
+    with; Fedify signs with the first of the actor's keys that matches the
+    first entry that any key matches.  `sign: "default"` is the same as
+    omitting the setting.  `sign` can also be
+    a [callback](#deciding-how-to-sign-in-a-callback), and
+    `~Context.sendActivity()` can override it for [a single
+    activity](./send.md#choosing-signatures-for-a-single-activity).
+ -  `verify: false` makes the scheme unable to authenticate anything.
+    `verify: { allow: [...] }` lists what the scheme accepts.
+ -  An omitted setting keeps the default behavior below.  So does omitting
+    the whole option or setting it to `null`.
+
+The entries of HTTP Signatures, HTTP Message Signatures, and the `algorithm` of
+a Linked Data Signature suite are Web Crypto style key algorithms, such as
+`{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }` and `{ name: "Ed25519" }`.
+Fedify signs and verifies draft cavage HTTP Signatures and Linked Data
+Signatures only with RSA keys, so `{ name: "Ed25519" }` is accepted only by
+HTTP Message Signatures, in both of their settings.  An RSA entry
+can have a `minModulusLength` in bits, which rules out smaller keys.  Fedify
+matches entries against the properties of the actual keys, not against the
+algorithm that a signature declares.  The entries of Linked Data Signatures are
+suites such as `{ signatureType: "RsaSignature2017" }`, and those of Object
+Integrity Proofs are cryptosuites such as `"eddsa-jcs-2022"`.
+
+The defaults are what Fedify did before this option existed:
+
+| Scheme                  | Signs with                                       | Accepts                             |
+| ----------------------- | ------------------------------------------------ | ----------------------------------- |
+| HTTP Signatures         | The first RSASSA-PKCS1-v1\_5 key                 | RSASSA-PKCS1-v1\_5 keys             |
+| HTTP Message Signatures | The first RSASSA-PKCS1-v1\_5 key                 | RSASSA-PKCS1-v1\_5 and Ed25519 keys |
+| Linked Data Signatures  | The first RSASSA-PKCS1-v1\_5 key                 | `RsaSignature2017` with RSA keys    |
+| Object Integrity Proofs | Every Ed25519 key, which makes one proof per key | `eddsa-jcs-2022`                    |
+
+Future versions of Fedify may change these defaults.  To keep the current
+behavior through upgrades, write it explicitly:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpSignatures: {
+      sign: { prefer: [rsa] },
+      verify: { allow: [rsa] },
+    },
+    httpMessageSignatures: {
+      sign: { prefer: [rsa] },
+      verify: { allow: [rsa, { name: "Ed25519" }] },
+    },
+    linkedDataSignatures: {
+      sign: { prefer: [{ signatureType: "RsaSignature2017" }] },
+      verify: { allow: [{ signatureType: "RsaSignature2017" }] },
+    },
+    objectIntegrityProofs: {
+      sign: { prefer: ["eddsa-jcs-2022"] },
+      verify: { allow: ["eddsa-jcs-2022"] },
+    },
+  },
+});
+~~~~
+
+This is not exactly the default for Object Integrity Proofs, though: with an
+explicit `prefer`, Fedify signs an activity with a single key, i.e., the first
+Ed25519 key, instead of every Ed25519 key.  The `mode` of a `sign` setting
+is `"first-match"`, which makes one proof, and no mode makes one proof per
+key yet.  So if your application intentionally sends several proofs per
+activity, it cannot pin that behavior yet; omit the `sign` setting of
+`objectIntegrityProofs` to keep it for now.  Likewise, an explicit `sign`
+setting of `httpMessageSignatures` makes a single signature per request.
+
+`createFederation()` throws a `TypeError` if the policy is invalid, e.g., if it
+has an empty `prefer` or `allow` list, or an unknown algorithm or cryptosuite.
+To turn a direction off, use `false` instead of an empty list.
+
+#### Stopping sending Linked Data Signatures
+
+An application that does not want to send Linked Data Signatures anymore, but
+still has to accept them from servers that send nothing else:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    linkedDataSignatures: { sign: false },
+  },
+});
+~~~~
+
+#### Raising the floor of RSA key sizes
+
+An application that signs with a 4096-bit RSA key, and accepts only RSA keys
+of at least 2048 bits:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+const rsa4096 = { ...rsa, minModulusLength: 4096 } as const;
+const rsa2048 = { ...rsa, minModulusLength: 2048 } as const;
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpSignatures: {
+      sign: { prefer: [rsa4096] },
+      verify: { allow: [rsa2048] },
+    },
+    httpMessageSignatures: {
+      sign: { prefer: [rsa4096] },
+      verify: { allow: [rsa2048, { name: "Ed25519" }] },
+    },
+    linkedDataSignatures: {
+      sign: {
+        prefer: [{ signatureType: "RsaSignature2017", algorithm: rsa4096 }],
+      },
+      verify: {
+        allow: [{ signatureType: "RsaSignature2017", algorithm: rsa2048 }],
+      },
+    },
+  },
+});
+~~~~
+
+If the 4096-bit key is not the actor's first key, the actor document has to
+publish it as well; see [*Publishing the keys that the policy
+chooses*](#publishing-the-keys-that-the-policy-chooses).
+
+#### Ed25519 keys for HTTP Message Signatures
+
+By default, Fedify signs HTTP Message Signatures with the first RSA key of
+an actor.  An application whose actors have Ed25519 keys can prefer them
+instead, while keeping RSA keys for actors that have no Ed25519 key:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpMessageSignatures: {
+      sign: {
+        prefer: [
+          { name: "Ed25519" },
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        ],
+      },
+    },
+  },
+});
+~~~~
+
+HTTP Signatures still sign with the first RSA key, so servers that do not
+accept HTTP Message Signatures yet get them through [double-knocking].
+The actor document has to publish the Ed25519 key as a `CryptographicKey`
+too, as described below.
+
+#### Publishing the keys that the policy chooses
+
+Every key that the policy can choose for HTTP Signatures, HTTP Message
+Signatures, or Linked Data Signatures has to be published in the actor
+document under its actual signing key ID.  Fedify names the keys of
+the [actor key pairs dispatcher](./actor.md#public-keys-of-an-actor)
+`#main-key`, `#key-2`, `#key-3`, and so on in their order (see
+[*Actor key pairs*](./context-advanced.md#actor-key-pairs), and
+[*Gateway keys of portable actors*](./actor.md#gateway-keys-of-portable-actors)
+for portable actors), and these signatures name the key by that ID.  Verifiers,
+including Fedify, look the ID up among the actor's `publicKey`s, i.e., its
+`CryptographicKey`s, not among its `assertionMethod`s, whose Multikey IDs are
+`#multikey-1`, `#multikey-2`, and so on.
+
+So if the policy can choose a key other than the first one, e.g., an Ed25519
+key that is not the first key, or a larger RSA key that comes after a smaller
+one, an actor dispatcher that publishes only the first key, as in the basic
+example of [*Public keys of an `Actor`*](./actor.md#public-keys-of-an-actor),
+makes the signatures with that key unverifiable.  Publish all the keys
+instead, keeping the first key first:
+
+~~~~ typescript twoslash
+import { type Federation } from "@fedify/fedify";
+import { Person } from "@fedify/vocab";
+const federation = null as unknown as Federation<void>;
+// ---cut-before---
+federation.setActorDispatcher("/users/{identifier}", async (ctx, identifier) => {
+  const keys = await ctx.getActorKeyPairs(identifier);
+  return new Person({
+    id: ctx.getActorUri(identifier),
+    preferredUsername: identifier,
+    // Every key under its signing key ID, i.e., #main-key, #key-2, ...:
+    publicKeys: keys.map((key) => key.cryptographicKey),
+    assertionMethods: keys.map((key) => key.multikey),
+  });
+});
+~~~~
+
+Keys whose IDs are DID URLs, such as the `did:key` key of a portable actor
+that you pass to `~Context.sendActivity()`, never sign HTTP requests,
+whatever the policy prefers, since their IDs do not lead verifiers to
+a `CryptographicKey`; they only make Object Integrity Proofs.
+
+#### Deciding how to sign in a callback
+
+The `sign` setting of a scheme can be a function, which decides the setting
+for each activity instead of once for the whole application.  E.g.,
+an application that moves its actors to Object Integrity Proofs in stages can
+keep some of them from attaching new proofs to their `Create` activities:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+import { Create } from "@fedify/vocab";
+
+interface AppData {
+  useLegacySignatures(identifier: string): Promise<boolean>;
+}
+
+const federation = createFederation<AppData>({
+  kv,
+  signaturePolicy: {
+    objectIntegrityProofs: {
+      async sign(ctx, { activity, sender }) {
+        if (
+          activity instanceof Create &&
+          sender.type === "actor" &&
+          await ctx.data.useLegacySignatures(sender.identifier)
+        ) {
+          return false;
+        }
+        return { prefer: ["eddsa-jcs-2022"] };
+      },
+    },
+  },
+});
+~~~~
+
+A callback gets the `Context` and what is about to be signed, and returns what
+the `sign` setting would otherwise be: `false`, `{ prefer: [...] }`, or
+`"default"`.  Returning `undefined` is the same as returning `"default"`.
+It can be asynchronous.  The `verify` settings cannot be callbacks.
+
+The callbacks of `linkedDataSignatures` and `objectIntegrityProofs` get
+the `activity` and its `sender`, which is either
+`{ type: "actor", identifier }` or, if key pairs were passed to
+`~Context.sendActivity()`, `{ type: "keys", keyIds }`.  Fedify calls
+the callback of each scheme once per `~Context.sendActivity()` call, after
+the [activity transformers](./send.md#activity-transformers) and before it
+creates any signature or proof.  A scheme that the call sets in
+its [`signing` option](./send.md#choosing-signatures-for-a-single-activity)
+does not have its callback called.
+
+The callbacks of `httpSignatures` and `httpMessageSignatures` are called for
+two kinds of requests, which the `kind` of their input tells apart:
+
+`"delivery"`
+:   The requests that deliver an activity.  The input has the `activity` and
+    its `sender` as above.
+
+`"document-fetch"`
+:   The requests of an [authenticated document
+    loader](./context.md#getting-an-authenticated-documentloader).  The input
+    has the `url` that the loader was called with and the `signer`, which has
+    the same shape as a `sender`.  Fedify calls the callbacks each time
+    the loader is called, and signs the redirects, alternate document links,
+    and signature retries that follow from that call as decided for that URL.
+
+E.g., an application can sign the documents that one of its actors fetches
+from a server that is known to accept Ed25519 keys with such a key, while
+deliveries and other fetches are signed as usual:
+
+~~~~ typescript twoslash
+import type { KvStore } from "@fedify/fedify";
+declare const kv: KvStore;
+// ---cut-before---
+import { createFederation } from "@fedify/fedify";
+
+const federation = createFederation<void>({
+  kv,
+  signaturePolicy: {
+    httpMessageSignatures: {
+      sign(_ctx, input) {
+        if (
+          input.kind === "document-fetch" &&
+          input.signer.type === "actor" &&
+          input.signer.identifier === "alice" &&
+          input.url.origin === "https://social.example"
+        ) {
+          return { prefer: [{ name: "Ed25519" }] };
+        }
+        return undefined;
+      },
+    },
+  },
+});
+~~~~
+
+What the callbacks decide for an activity is stored in its queued messages,
+with `undefined` stored as `"default"`, so
+[fan-out](./send.md#how-fan-out-works) and retries sign as decided without
+calling the callbacks again, even if the workers have another policy.  The
+workers therefore have to run Fedify 2.5.0 or later before such an activity is
+enqueued.
+
+If a callback returns an invalid setting, or throws, the call of
+`~Context.sendActivity()` or of the document loader fails with that error.
+
+A callback that is called for a document fetch is held to
+the [timeout](./context.md#timeouts) and the abort signal of that call of
+the loader, as the fetch itself is, so a callback that does not settle in time
+fails the call.  The callbacks are called even if the signer has no key that
+can sign HTTP requests; the document is then fetched without a signature.
+
+Fedify does not call the callbacks, so that their schemes sign by default,
+in these cases:
+
+ -  When `~InboxContext.forwardActivity()` or [portable inbox
+    forwarding](./portable.md) forwards an activity.
+ -  When a queue worker loads documents to parse a queued activity.
+ -  When a queue worker gets a message that stores no decision for a scheme,
+    e.g., one that was enqueued before the callback was added.
+
+> [!TIP]
+> TypeScript widens the type of the only literal that an `async` function
+> returns, so an `async` callback that returns nothing but `false`, or nothing
+> but `"default"`, does not type-check.  Write `return false as const;`,
+> declare the return type, or make the callback synchronous.
+
+#### How the policy applies
+
+When sending:
+
+ -  The policy chooses the keys among the ones that
+    the [actor key pairs dispatcher](./actor.md#public-keys-of-an-actor)
+    returns, or that you pass to `~Context.sendActivity()`.  Each HTTP
+    signature scheme may sign with a different key.
+ -  If no key matches an explicit `prefer`, e.g., if the actor has no key of
+    that kind at all, Fedify sends the message without that signature, and
+    logs a warning with the scheme, the policy, and the algorithms and sizes
+    of the actor's keys under the `["fedify", "federation", "signature-policy"]`
+    category.  The warning is logged once per activity rather than once per
+    recipient inbox, unless the activity is sent again with other keys.
+ -  If one of the two HTTP signature schemes is turned off, [double-knocking]
+    never retries with, nor remembers, the scheme that is turned off, even if
+    the [`firstKnock`](#firstknock) option or a remembered choice names it.
+    Fedify also does not answer an [`Accept-Signature`
+    challenge](./send.md#accept-signature-negotiation) if `sign` of
+    `httpMessageSignatures` is `false`, nor a challenge that asks for more
+    than one signature if it is an explicit setting, which allows only one.
+ -  If `prefer` of `httpMessageSignatures` chooses an Ed25519 key, HTTP
+    Signatures still sign with an RSA key, which draft cavage requires.
+    [Double-knocking] falls back to HTTP Signatures with that RSA key, and
+    uses it first for a server that is remembered to accept only them.
+    If HTTP Signatures are turned off, or the actor has no RSA key, a request
+    is signed only with the Ed25519 key, and is not retried with HTTP
+    Signatures.  An `Accept-Signature` challenge that asks for the `ed25519`
+    algorithm is answered with the Ed25519 key.
+ -  The policy also applies to queued deliveries, forwarded activities, and
+    the authenticated document loaders of `~Context.getDocumentLoader()`.
+    If you provide
+    the
+    [`authenticatedDocumentLoaderFactory`](#authenticateddocumentloaderfactory)
+    option, though, the factory gets the key that the policy chooses for
+    HTTP Message Signatures, or for HTTP Signatures if those are turned off,
+    and the policy and the keys that it chooses for each scheme in its
+    options.  The loader follows the policy only if the factory passes its
+    options on to `getAuthenticatedDocumentLoader()`.
+ -  `~InboxContext.forwardActivity()` and [portable inbox
+    forwarding](./portable.md) keep the Linked Data Signatures and Object
+    Integrity Proofs of the forwarded activity as they are, since Fedify does
+    not create them.  The policy only chooses how to sign the HTTP requests.
+ -  The settings that the [`signing`
+    option](./send.md#choosing-signatures-for-a-single-activity) of
+    `~Context.sendActivity()` or a [signing
+    callback](#deciding-how-to-sign-in-a-callback) gives for an activity are
+    stored in its queued messages.  Unlike the policy itself, they do not
+    change for the messages already in the queue when you change the policy.
+ -  Fedify creates Linked Data Signatures and Object Integrity Proofs before it
+    enqueues an activity for delivery, but signs HTTP requests when the queue
+    delivers them.  So if you change the policy and restart the server, the
+    messages already in the outbox queue keep the Linked Data Signatures and
+    Object Integrity Proofs that the old policy chose, while the new policy
+    chooses how to sign their HTTP requests.
+ -  An activity that is [fanned out](./send.md#how-fan-out-works) is
+    enqueued before Fedify creates its Linked Data Signature, though, so for
+    the fan-out messages already in the queue, the new policy chooses
+    the Linked Data Signature too.  Their Object Integrity Proofs, which are
+    created before they are enqueued, are kept as they are, but if the old
+    policy created none, e.g., because `sign` of `objectIntegrityProofs` was
+    `false`, the new policy may create them when the fan-out messages are
+    processed.
+
+> [!WARNING]
+> If `sign` of `objectIntegrityProofs` is `false`, Fedify does not create
+> proofs for the activities of [portable actors](./portable.md) either.
+> Receivers authenticate such activities only by their proofs, so they reject
+> them unless you sign them with `signObject()` before sending them; Fedify
+> keeps such proofs.  Fedify logs a warning when it sends a portable activity
+> without a proof.
+
+When receiving:
+
+ -  A scheme whose `verify` is `false`, or which does not allow the key or the
+    cryptosuite of a signature, cannot authenticate the request or activity.
+    If another scheme authenticates it, it is accepted.
+ -  If an object carries several Object Integrity Proofs, e.g., a proof set,
+    the proofs whose cryptosuite `verify` does not allow are skipped, and the
+    other proofs have to authenticate the object.  A proof that is allowed but
+    fails to verify still makes the object fail, and so does a proof that
+    names no cryptosuite, no verification method, or a purpose other than
+    `assertionMethod`.  Fedify does not require `created` or `proofValue` of
+    a proof that it skips, since what a proof has to contain depends on its
+    cryptosuite.
+ -  If `verify` of `httpMessageSignatures` is `false`, a request that carries
+    both a draft-cavage `Signature` header and a `Signature-Input` header is
+    verified as HTTP Signatures (draft-cavage).  Otherwise, the inbox
+    responds with `401 Unauthorized`, and
+    the [`onUnverifiedActivity()`](./inbox.md#handling-unverified-activities)
+    hook gets a reason whose `type` is `"policy-rejected"`.
+ -  Activities of portable actors are authenticated only by their Object
+    Integrity Proofs.  If `verify` of `objectIntegrityProofs` is `false`,
+    they are rejected.  Activities without an actor, which only listeners
+    that allow them get, need an authenticated principal, which any scheme
+    that the policy does not turn off, e.g., HTTP Signatures, can provide.
+ -  The inbox does not challenge senders with `Accept-Signature` if `verify` of
+    `httpMessageSignatures` is `false`.
+ -  `~RequestContext.getSignedKey()`, `~Context.verifyPortableObject`, and
+    `~Context.routeActivity()` apply the policy too.
+ -  Keys of [portable actors](./portable.md), which the Object Integrity Proofs
+    of their documents vouch for, are cached separately for each `verify`
+    setting of `objectIntegrityProofs`, so a key cached under one setting is
+    neither accepted nor rejected from the cache after you change it.
+
+`createFederation()` logs warnings about settings that are likely mistakes,
+e.g., when [`firstKnock`](#firstknock), or its default, names a scheme whose
+`sign` is `false`, when `sign` is `false` for both HTTP signature schemes,
+which makes Fedify send activities without HTTP signatures,
+or when every scheme's `verify` is `false`, which rejects every incoming
+activity unless `~FederationOptions.skipSignatureVerification` is turned on.
+
+> [!NOTE]
+> The low-level functions that verify signatures, such as `verifyRequest()`,
+> `verifyJsonLd()`, `verifyObject()`, and `verifyProof()`, take
+> the `signaturePolicy` option as well, but each of them applies only the
+> policy of its own scheme.  If you use them on their own, you have to
+> combine their results yourself: e.g., an activity whose Linked Data
+> Signature `verifyJsonLd()` rejects by the policy is not authenticated by
+> that signature, and it is up to you to require another scheme instead.
 
 ### `permanentFailureStatusCodes`
 
