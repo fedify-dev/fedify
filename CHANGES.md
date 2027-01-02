@@ -151,6 +151,12 @@ To be released.
     `"continuation-failed"` action carries the `error` that kept Fedify from
     scheduling the next round.  [[#1475], [#1496] by Hong Minhee\]
 
+ -  Changed `FedifySpanExporter` to accept spans through Fedify's own types.
+    `@fedify/fedify` no longer installs `@opentelemetry/sdk-trace-base` as a
+    runtime dependency.  Declare the SDK directly if your application imports
+    it, and use the SDK's `ReadableSpan` type if you need fields outside the
+    exporter's input contract.  [[#1343], [#1512] by Hong Minhee\]
+
  -  Changed compound portable-object verification to check each map's proof
     policy before resolving its key or verifying its signature, avoiding work
     for maps that will be rejected.  Policy-rejected maps now appear in
@@ -224,6 +230,7 @@ To be released.
 [#1316]: https://github.com/fedify-dev/fedify/issues/1316
 [#1318]: https://github.com/fedify-dev/fedify/issues/1318
 [#1328]: https://github.com/fedify-dev/fedify/pull/1328
+[#1343]: https://github.com/fedify-dev/fedify/issues/1343
 [#1353]: https://github.com/fedify-dev/fedify/pull/1353
 [#1359]: https://github.com/fedify-dev/fedify/pull/1359
 [#1361]: https://github.com/fedify-dev/fedify/issues/1361
@@ -240,6 +247,7 @@ To be released.
 [#1478]: https://github.com/fedify-dev/fedify/issues/1478
 [#1496]: https://github.com/fedify-dev/fedify/pull/1496
 [#1497]: https://github.com/fedify-dev/fedify/pull/1497
+[#1512]: https://github.com/fedify-dev/fedify/pull/1512
 
 ### @fedify/backfill
 

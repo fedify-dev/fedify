@@ -4,23 +4,26 @@ import { ok } from "node:assert/strict";
 import { checkExports, parseTarFileList } from "./package_exports.mjs";
 import spawn from "cross-spawn";
 import {
+  copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-function run(command, args, cwd = repo) {
+function run(command, args, cwd = repo, { env, includeStderr = true } = {}) {
   const result = spawn.sync(command, args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, NO_COLOR: "1" },
+    env: { ...process.env, NO_COLOR: "1", ...env },
     stdio: "pipe",
   });
   if (result.error || result.status !== 0) {
@@ -28,7 +31,7 @@ function run(command, args, cwd = repo) {
     process.stderr.write(result.stderr ?? "");
     throw result.error ?? new Error(`${command} failed: ${result.status}`);
   }
-  return result.stdout + result.stderr;
+  return includeStderr ? result.stdout + result.stderr : result.stdout;
 }
 function checkFiles(name, files) {
   ok(files.length > 0, `${name}: no files found`);
@@ -43,6 +46,71 @@ function checkFiles(name, files) {
       `${name}: repository test asset was packed: ${file}`,
     );
   }
+}
+
+function checkJsrOtel(filesByPackage, imports, cwd) {
+  const workspace = [
+    "fedify",
+    "uri-template",
+    "vocab",
+    "vocab-runtime",
+    "webfinger",
+  ].map((name) => `./packages/${name}`);
+  for (const member of workspace) {
+    const files = filesByPackage.get(member.split("/").at(-1));
+    ok(files?.length, `No publish files for ${member}`);
+    for (const file of ["deno.json", ...files]) {
+      const target = join(cwd, member, file);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(repo, member, file), target);
+    }
+  }
+  const runtimeImports = Object.fromEntries(
+    Object.entries(imports).filter(
+      ([name]) => name !== "@opentelemetry/sdk-trace-base",
+    ),
+  );
+  writeFileSync(
+    join(cwd, "deno.json"),
+    JSON.stringify({
+      workspace,
+      imports: runtimeImports,
+      nodeModulesDir: "none",
+      lock: false,
+    }),
+  );
+  copyFileSync(
+    join(repo, "scripts/otel_export_smoke.mjs"),
+    join(cwd, "otel_export_smoke.mjs"),
+  );
+  writeFileSync(
+    join(cwd, "consumer.ts"),
+    `
+import { MemoryKvStore } from "@fedify/fedify";
+import { FedifySpanExporter } from "@fedify/fedify/otel";
+import { checkOtelExport } from "./otel_export_smoke.mjs";
+
+await checkOtelExport(FedifySpanExporter, MemoryKvStore);
+`,
+  );
+  const env = { DENO_DIR: join(cwd, "deno-cache") };
+  const args = ["--config", "deno.json", "consumer.ts"];
+  const info = JSON.parse(
+    run("deno", ["info", "--json", ...args], cwd, {
+      env,
+      includeStderr: false,
+    }),
+  );
+  for (const name of Object.keys(info.npmPackages ?? {})) {
+    ok(
+      !/^@opentelemetry\/sdk-trace(?:-base)?@/.test(name),
+      `Unexpected trace SDK in the JSR consumer: ${name}`,
+    );
+  }
+  run("deno", ["run", "--check", "--allow-env", ...args], cwd, { env });
+  console.log(
+    "JSR OpenTelemetry entry point exported and queried SDK-free spans",
+  );
 }
 
 const options = process.argv.slice(2);
@@ -92,6 +160,7 @@ try {
       if (directory === "cli") ok(files.includes("src/bench/mod.ts"));
       console.log(`JSR ${manifest.name}: ${files.length} files checked`);
     }
+    checkJsrOtel(jsrFiles, workspace.imports, join(scratch, "jsr-otel"));
   }
   if (npm) {
     run("pnpm", [

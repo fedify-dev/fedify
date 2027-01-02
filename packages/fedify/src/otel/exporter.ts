@@ -1,7 +1,58 @@
 import { getLogger } from "@logtape/logtape";
-import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { ExportResultCode } from "@opentelemetry/core";
 import type { KvKey, KvStore, KvStoreSetOptions } from "../federation/kv.ts";
+
+/**
+ * The span data that {@link FedifySpanExporter} reads from a completed span.
+ * OpenTelemetry SDK spans can be passed directly.
+ * @since 2.5.0
+ */
+export interface ExportableSpan {
+  /** Identifies the trace and span. */
+  spanContext(): { readonly traceId: string; readonly spanId: string };
+
+  /** Identifies the parent span when one exists. */
+  readonly parentSpanContext?: { readonly spanId: string } | undefined;
+
+  /** The events recorded on the span. */
+  readonly events: readonly {
+    /** The event name. */
+    readonly name: string;
+
+    /** The event timestamp as seconds and nanoseconds since the Unix epoch. */
+    readonly time: readonly [seconds: number, nanoseconds: number];
+
+    /** The attributes recorded on the event. */
+    readonly attributes?: Readonly<Record<string, unknown>> | undefined;
+  }[];
+}
+
+/**
+ * The result passed to the span export callback.
+ * @since 2.5.0
+ */
+export interface SpanExportResult {
+  /** The OpenTelemetry result code: 0 for success or 1 for failure. */
+  code: 0 | 1;
+}
+
+/**
+ * The export and lifecycle operations used by OpenTelemetry span processors.
+ * @since 2.5.0
+ */
+export interface SpanExporter {
+  /** Exports a batch of spans and reports its result through the callback. */
+  export(
+    spans: readonly ExportableSpan[],
+    resultCallback: (result: SpanExportResult) => void,
+  ): void;
+
+  /** Waits for outstanding exports before shutdown. */
+  shutdown(): Promise<void>;
+
+  /** Waits for outstanding exports when supported. */
+  forceFlush?(): Promise<void>;
+}
 
 /**
  * The direction of an activity in the trace.
@@ -265,8 +316,8 @@ export class FedifySpanExporter implements SpanExporter {
    * @param resultCallback Callback to invoke with the export result.
    */
   export(
-    spans: ReadableSpan[],
-    resultCallback: (result: { code: ExportResultCode }) => void,
+    spans: readonly ExportableSpan[],
+    resultCallback: (result: SpanExportResult) => void,
   ): void {
     const completion = this.#exportAsync(spans)
       .then(
@@ -303,7 +354,7 @@ export class FedifySpanExporter implements SpanExporter {
     }
   }
 
-  async #exportAsync(spans: ReadableSpan[]): Promise<void> {
+  async #exportAsync(spans: readonly ExportableSpan[]): Promise<void> {
     const storeOperations: Promise<void>[] = [];
     for (const span of spans) {
       const records = this.#extractRecords(span);
@@ -323,7 +374,7 @@ export class FedifySpanExporter implements SpanExporter {
     }
   }
 
-  #extractRecords(span: ReadableSpan): TraceActivityRecord[] {
+  #extractRecords(span: ExportableSpan): TraceActivityRecord[] {
     const records: TraceActivityRecord[] = [];
     const spanContext = span.spanContext();
     const traceId = spanContext.traceId;
@@ -354,7 +405,7 @@ export class FedifySpanExporter implements SpanExporter {
   }
 
   #extractInboundRecord(
-    event: ReadableSpan["events"][number],
+    event: ExportableSpan["events"][number],
     traceId: string,
     spanId: string,
     parentSpanId?: string,
@@ -444,7 +495,7 @@ export class FedifySpanExporter implements SpanExporter {
   }
 
   #extractOutboundRecord(
-    event: ReadableSpan["events"][number],
+    event: ExportableSpan["events"][number],
     traceId: string,
     spanId: string,
     parentSpanId?: string,

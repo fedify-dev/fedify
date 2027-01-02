@@ -167,7 +167,6 @@
     "@opentelemetry/api": "catalog:",
     "@opentelemetry/core": "catalog:",
     "@opentelemetry/sdk-metrics": "catalog:",
-    "@opentelemetry/sdk-trace-base": "catalog:",
     "@opentelemetry/semantic-conventions": "catalog:",
     "@standard-schema/spec": "catalog:",
     "byte-encodings": "catalog:",
@@ -182,6 +181,7 @@
   "devDependencies": {
     "@fedify/fixture": "workspace:*",
     "@fedify/vocab-tools": "workspace:^",
+    "@opentelemetry/sdk-trace-base": "catalog:",
     "@std/assert": "jsr:^0.226.0",
     "@types/node": "catalog:",
     "fetch-mock": "catalog:",

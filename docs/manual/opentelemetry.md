@@ -1284,7 +1284,18 @@ this shared storage to display complete traces.
 ### Setting up `FedifySpanExporter`
 
 To use `FedifySpanExporter`, import it from the `@fedify/fedify/otel` module
-and configure it with a [`KvStore`](./kv.md):
+and configure it with a [`KvStore`](./kv.md).
+
+Since Fedify 2.5.0, the exporter accepts the span data it needs through
+Fedify's own types. Install any trace SDK that your application imports
+directly using the
+[SDK 2.x installation instructions](#setting-up-opentelemetry). If you derived
+your own span type from the exporter's signature and use SDK-specific fields
+such as `span.name`, import `ReadableSpan` from your trace SDK instead. The
+exporter type also fits the SDK 3.x span processor, while the application-wide
+Fedify 2.x setup uses SDK 2.x and its API version requirements.
+
+The following examples use SDK 2.x:
 
 ::: code-group
 
